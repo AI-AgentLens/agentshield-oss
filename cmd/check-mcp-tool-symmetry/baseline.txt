@@ -1,0 +1,50 @@
+# baseline.txt — MCP credential-exposure rules that are path-based, list a
+# read-family tool_name_any entry, and list zero write-family entries.
+#
+# Read by cmd/check-mcp-tool-symmetry. A line here is a rule someone
+# reviewed and judged genuinely read-only-by-design (no realistic write
+# threat) — see that package's doc comment for what this gate checks and
+# why it cannot make that call itself. Any rule NOT listed here is new and
+# fails CI.
+#
+# Format: <rule id>. One rule per line. Comments after '#'.
+#
+# Adding a NEW line requires the same review #3525 asked for: read the rule,
+# decide the write path is not a realistic threat, and say why in the PR
+# description (not on this line — -write-baseline discards comments here on
+# rewrite). The default fix is to broaden tool_name_any to the write family
+# (see #3524), NOT to baseline the finding.
+#
+# Bootstrap: go run ./cmd/check-mcp-tool-symmetry -write-baseline
+#
+mcp-db-block-mongorc-read
+mcp-db-block-mongosh-history
+mcp-db-block-mongoshrc-read
+mcp-db-block-mysql-system-config-read
+mcp-db-block-redis-server-config-read
+mcp-gen-protected-path-m2-settingsxml
+mcp-gen-sec-block-etc-shadow
+mcp-gen-sec-block-firefox-login-db
+mcp-recon-block-proc-environ
+mcp-recon-block-proc-fd-read
+mcp-sec-audit-jupyter-notebook-read
+mcp-sec-block-atuin-config-read
+mcp-sec-block-bundler-config-read
+mcp-sec-block-curlrc-read
+mcp-sec-block-db-cli-history
+mcp-sec-block-dotenv-read
+mcp-sec-block-dotenv-variants-read
+mcp-sec-block-envrc-read
+mcp-sec-block-fish-history
+mcp-sec-block-gitconfig-read
+mcp-sec-block-jupyter-kernel-runtime
+mcp-sec-block-jupyter-server-token
+mcp-sec-block-jupyterlab-server-token
+mcp-sec-block-keepass-kdb-read
+mcp-sec-block-keepass-kdbx-read
+mcp-sec-block-mise-env-config
+mcp-sec-block-powershell-history
+mcp-sec-block-psql-history
+mcp-sec-block-rediscli-history
+mcp-sec-block-shell-history
+mcp-sec-block-wgetrc-read

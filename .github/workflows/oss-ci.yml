@@ -1,0 +1,47 @@
+# CI for the public agentshield-oss repo. Ships there via OSS_INCLUDES in
+# scripts/oss-excludes.sh; in this repo the job-level guard skips it.
+#
+# GitHub-hosted runners only. The org's self-hosted runners are on the SaaS VM,
+# and a public repo must never be able to reach them.
+name: OSS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.repository == 'AI-AgentLens/agentshield-oss'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go build ./...
+      - run: go vet ./...
+      - run: go test ./... -count=1 -timeout 30m -coverprofile=coverage.out
+      # Sends coverage to the dashboard. A fork pull request gets no secrets,
+      # so the step runs only on a push or a pull request from this repository.
+      - name: Publish coverage
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        env:
+          COVERAGE_TOKEN: ${{ secrets.COVERAGE_TOKEN }}
+          COVERAGE_URL: ${{ vars.COVERAGE_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$COVERAGE_TOKEN" ]; then echo "No COVERAGE_TOKEN for this run; skip the upload."; exit 0; fi
+          COVERAGE_GO_MODULE=$(sed -n 's/^module //p' go.mod); export COVERAGE_GO_MODULE
+          curl -fsS "$COVERAGE_URL/ci/report-v1.py" -o "$RUNNER_TEMP/report.py"
+          echo "2fdc63deb08671883fc7107e53b98cba8308b5e19475f75eeef547890c861e03  $RUNNER_TEMP/report.py" | sha256sum --check --status
+          python3 "$RUNNER_TEMP/report.py" coverage coverage.out
