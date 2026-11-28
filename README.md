@@ -1,5 +1,7 @@
 # AgentShield for Claude Code & Codex CLI
 
+[![Coverage](https://coverage.aiagentlens.com/v1/repos/agentshield-oss/badge.svg)](https://coverage.aiagentlens.com/v1/admin/repos/agentshield-oss)
+
 **Sees every AI-agent tool call before it runs, and blocks the dangerous ones once you turn enforcement on.**
 
 Claude Code and OpenAI Codex CLI can use your shell, files, and MCP tools with
