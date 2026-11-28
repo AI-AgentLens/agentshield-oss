@@ -1,6 +1,6 @@
 # AgentShield for Claude Code & Codex CLI
 
-[![Coverage](https://coverage.aiagentlens.com/v1/repos/agentshield-oss/badge.svg)](https://coverage.aiagentlens.com/v1/admin/repos/agentshield-oss)
+[![Coverage](https://coverage.aiagentlens.com/v1/repos/agentshield-oss/badge.svg)](https://coverage.aiagentlens.com/v1/admin/repos/agentshield-oss) [![Security](https://coverage.aiagentlens.com/v1/repos/agentshield-oss/security.svg)](https://coverage.aiagentlens.com/v1/admin/repos/agentshield-oss/security)
 
 **Sees every AI-agent tool call before it runs, and blocks the dangerous ones once you turn enforcement on.**
 
