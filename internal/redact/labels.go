@@ -46,9 +46,9 @@ import (
 // is in it, otherwise the label's [LABEL:<id>]. Redact then runs once over
 // the result, so a secret that Redact's own sequence of patterns finds there
 // is found too.
-func RedactWithLabels(text string, labels func(string) []datalabel.Span) string {
+func redactWithLabelsEarly(text string, labels func(string) []datalabel.Span) string {
 	if labels == nil || text == "" {
-		return Redact(text)
+		return redactEarly(text)
 	}
 	return redactSpans(text, labels(text))
 }
@@ -56,10 +56,10 @@ func RedactWithLabels(text string, labels func(string) []datalabel.Span) string 
 // redactSpans is RedactWithLabels for text whose label spans are known.
 func redactSpans(text string, labels []datalabel.Span) string {
 	if len(labels) == 0 {
-		return Redact(text)
+		return redactEarly(text)
 	}
 	spans, _ := maskSpans(text, labels, 0, nil, 1)
-	return Redact(mask(text, spans))
+	return redactEarly(mask(text, spans))
 }
 
 // maskSpans appends to dst, shifted by off, the spans the record of text
@@ -90,9 +90,9 @@ func maskSpans(text string, labels []datalabel.Span, off int, dst []span, passes
 // every range main's RedactArgs hid, its line pass included. As in
 // RedactArgs, the result is the per-argument list when the line finds
 // nothing more, and otherwise the masked line split on whitespace.
-func RedactArgsWithLabels(args []string, labels func(string) []datalabel.Span) []string {
+func redactArgsWithLabelsEarly(args []string, labels func(string) []datalabel.Span) []string {
 	if labels == nil {
-		return RedactArgs(args)
+		return redactArgsEarly(args)
 	}
 	line := strings.Join(args, " ")
 	var spans []span
@@ -113,7 +113,7 @@ func RedactArgsWithLabels(args []string, labels func(string) []datalabel.Span) [
 		off += len(a) + 1
 	}
 	if len(spans) == 0 {
-		return RedactArgs(args)
+		return redactArgsEarly(args)
 	}
 
 	// The line's own secrets and labels; each argument's spans, main's
@@ -140,7 +140,7 @@ func RedactArgsWithLabels(args []string, labels func(string) []datalabel.Span) [
 			for k, sp := range argSpans {
 				local[k] = span{start: sp.start - off, end: sp.end - off, placeholder: sp.placeholder}
 			}
-			result[i] = Redact(mask(a, local))
+			result[i] = redactEarly(mask(a, local))
 		}
 		spans = append(spans, argSpans...)
 		if i > 0 {
@@ -152,7 +152,7 @@ func RedactArgsWithLabels(args []string, labels func(string) []datalabel.Span) [
 		off += len(a) + 1
 	}
 	_, spans = origins{text: jb.String(), lo: jlo, hi: jhi}.redact(spans)
-	whole := Redact(mask(line, spans))
+	whole := redactEarly(mask(line, spans))
 	if whole == strings.Join(result, " ") {
 		return result
 	}
@@ -164,7 +164,7 @@ func RedactArgsWithLabels(args []string, labels func(string) []datalabel.Span) [
 // string under a key that names a secret is replaced whole when the key
 // judges it a secret with its label spans replaced (as before #4813) or as
 // written. With no label span in any string it is RedactArguments(args).
-func RedactArgumentsWithLabels(args map[string]interface{}, labels func(string) []datalabel.Span) map[string]interface{} {
+func redactArgumentsWithLabelsEarly(args map[string]interface{}, labels func(string) []datalabel.Span) map[string]interface{} {
 	return redactor{labels: labels}.object("", args)
 }
 

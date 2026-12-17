@@ -100,11 +100,13 @@ func (a *StructuralAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 	// structural-override tag that can suppress a regex BLOCK — never does.
 	// Whether Git Bash's reading of a word can differ (#5049) is known once
 	// per command, so each rule's second evaluation runs only where it can.
+	// A tilde pattern also reads the home folder's other spellings (#5354).
 	tw, twv := readsTwoWays(parsed), pv != nil && readsTwoWays(pv)
+	home := newHomeSpelling(ctx.Home)
 	for _, rule := range a.userRules {
 		abandon.Checkpoint()
-		if matchStructuralRuleGated(parsed, rule, tw) ||
-			(pv != nil && restrictingDecision(rule.Decision) && !rule.Negate && matchStructuralRuleGated(pv, rule, twv)) {
+		if matchStructuralRuleHome(parsed, rule, tw, home) ||
+			(pv != nil && restrictingDecision(rule.Decision) && !rule.Negate && matchStructuralRuleHome(pv, rule, twv, home)) {
 			f := Finding{
 				AnalyzerName: "structural",
 				RuleID:       rule.ID,

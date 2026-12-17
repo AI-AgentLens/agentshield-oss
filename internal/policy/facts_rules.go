@@ -314,6 +314,10 @@ func (e *Engine) factsRuleResult(r EvalResult, f facts.Facts, cwd string) EvalRe
 	}
 	r.Decision, r.TriggeredRules, r.Reasons = dec, ids, reasons
 	r.TaxonomyRefs = append([]string{}, tax...)
+	r.deciders = nil
+	if dec == DecisionBlock {
+		blockDecidedBy(&r, false, ids...) // the winning severity's rules (#5302)
+	}
 	return r
 }
 

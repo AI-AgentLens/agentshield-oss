@@ -25,15 +25,24 @@ import (
 // mode is the enforcement mode. "audit-only" downgrades BLOCK and
 // REQUIRE_APPROVAL to AUDIT inside the engine, so every caller gets the same
 // behaviour without repeating the downgrade (#1952), except a self-protection
-// BLOCK, which blocks in either mode (#4337 review B1, mcp.ShellSelfProtectionKeep).
+// BLOCK, which blocks in either mode (#4337 review B1, mcp.ShellSelfProtectionKeep),
+// and a BLOCK a rule in the policy's enforce_rules decided (#5302), which the
+// engine reads from pol.
 //
 // The execution context is detected from this process's environment (#3291),
 // so context-scoped rules (match.context.ci) tighten posture when the
 // evaluating process runs inside a CI/CD runner.
-func ShellEngine(pol *policy.Policy, maxParseDepth int, mode string) (*policy.Engine, error) {
+//
+// The dry-run reading layer (#3798, policy.Engine.EvaluateDryRun) is on
+// unless a caller passes DryRun(false): every surface with a config passes
+// its analyzer.dry_run, the kill switch.
+func ShellEngine(pol *policy.Policy, maxParseDepth int, mode string, opts ...ShellOption) (*policy.Engine, error) {
 	engine, err := policy.NewEngineWithAnalyzers(pol, maxParseDepth)
 	if err != nil {
 		return nil, err
+	}
+	for _, opt := range opts {
+		opt(engine)
 	}
 	// Settings that load leniently instead of failing (an invalid
 	// network.enforce_allowlist value, #4437) are reported here, the one place
@@ -49,6 +58,14 @@ func ShellEngine(pol *policy.Policy, maxParseDepth int, mode string) (*policy.En
 	engine.SetSelfProtectionKeep(mcp.ShellSelfProtectionKeep(pol))
 	engine.SetExecContext(execenv.Detect(os.Getenv))
 	return engine, nil
+}
+
+// ShellOption adjusts an engine ShellEngine builds.
+type ShellOption func(*policy.Engine)
+
+// DryRun turns the dry-run reading layer on or off (config.AnalyzerConfig.DryRun).
+func DryRun(on bool) ShellOption {
+	return func(e *policy.Engine) { e.SetDryRun(on) }
 }
 
 // configWarnings is where ShellEngine reports Policy.ConfigWarnings. A
@@ -76,9 +93,16 @@ var configWarnings io.Writer = os.Stderr
 //     self-protection) keep the policy as loaded (PolicyEvaluator.
 //     DisableRules). The caller passes the list its shell side applies:
 //     where that side ignores a managed host's local list, so does the caller.
+//   - shell.EnforceRules: in audit-only mode a tool-call BLOCK a rule it lists
+//     decided is kept, as a shell BLOCK is (#5302). The evaluator applies it
+//     wherever the mode is applied to its verdicts
+//     (ApplyModeKeepingSelfProtection, the proxies' applyToolCallMode). No
+//     surface drops it on a managed host: it only keeps a BLOCK enforce mode
+//     makes.
 func MCPEvaluator(pol *mcp.MCPPolicy, shell policy.ToolCallInputs, mode string) *mcp.PolicyEvaluator {
 	evaluator := mcp.NewPolicyEvaluator(pol)
 	evaluator.DisableRules(shell.DisableRules)
+	evaluator.EnforceRules(shell.EnforceRules)
 	evaluator.SetMode(mode)
 	evaluator.SetProtectedPaths(policy.CustomerProtectedPaths(shell.ProtectedPaths))
 	return evaluator

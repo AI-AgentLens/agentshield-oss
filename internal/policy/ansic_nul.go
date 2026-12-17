@@ -78,10 +78,12 @@ func (e *Engine) EvaluateANSICNUL(command string, paths []string, parsed *analyz
 	// normalize gives it its own argv paths and its own tree. parsed is the
 	// as-written tree and is never reused for it.
 	n := normalize.NormalizeCommand(reading, cwd)
-	cut := e.EvaluateHomeTilde(reading, n.Paths, n.Parsed, cwd, HomeTildeStricter)
-	if mode == ANSICNULOn {
-		return cut
+	cut := func(r *Engine) EvalResult {
+		return r.EvaluateHomeTilde(reading, n.Paths, n.Parsed, cwd, HomeTildeStricter)
+	}
+	if mode == ANSICNULOn || e.readingsAllOn {
+		return cut(e)
 	}
 	asWritten := e.EvaluateHomeTilde(command, paths, parsed, cwd, HomeTildeStricter)
-	return stricterResult(asWritten, cut)
+	return e.withReading(asWritten, cut)
 }

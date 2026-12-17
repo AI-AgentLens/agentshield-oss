@@ -53,6 +53,12 @@ type RegexRule struct {
 	// fires on a form only where a match's directory is under ctx.Cwd, or
 	// cannot be resolved (#4850, CaptureInScope). Empty: no gate.
 	CaptureUnderCwd string
+	// CaptureKeyMaterial names the regex group holding a value; the rule
+	// matches a form only where some value the group captures is key
+	// material (#5210, KeyMaterialCaptured). Applied inside
+	// matchRegexRuleForm, so every caller (the forms, the per-statement
+	// retry, intent attribution) reads one definition. Empty: no gate.
+	CaptureKeyMaterial string
 }
 
 // RegexAnalyzer wraps the existing regex/prefix/exact rule matching logic
@@ -71,6 +77,9 @@ type RegexAnalyzer struct {
 	// the per-statement retry in Analyze can possibly change its verdict.
 	// Parallel to rules; see isPositionSensitive.
 	positionSensitive []bool
+	// windowEligible[i]: rules[i] is decided by its regex alone, so a window
+	// around an alternative's changed lines can stand in for it (ADR-007).
+	windowEligible []bool
 }
 
 // isPositionSensitive reports whether a rule's verdict depends on WHERE in the
@@ -173,14 +182,17 @@ func NewRegexAnalyzer(rules []RegexRule) *RegexAnalyzer {
 		}
 	}
 	posSensitive := make([]bool, len(rules))
+	eligible := make([]bool, len(rules))
 	for i, r := range rules {
 		posSensitive[i] = isPositionSensitive(r)
+		eligible[i] = windowEligible(r)
 	}
 	return &RegexAnalyzer{
 		rules:             rules,
 		regexCache:        cache,
 		classifier:        NewIntentClassifier(),
 		positionSensitive: posSensitive,
+		windowEligible:    eligible,
 	}
 }
 
@@ -214,9 +226,63 @@ func (a *RegexAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 	foldCtx := NewStatementFoldContext(ctx.RawCommand)
 
 	// Alternative renderings of the WHOLE command, checked for every rule; see
-	// buildWholeCommandForms, which redactedForms shares (#4400).
-	wholeCommandForms := buildWholeCommandForms(ctx.RawCommand, dequotedCommand, ifsNormalized)
+	// buildWholeCommandFormsWithBases, which redactedForms shares (#4400).
+	wholeCommandForms, formBases := buildWholeCommandFormsWithBases(ctx.RawCommand, dequotedCommand, ifsNormalized)
 	abandon.Checkpoint()
+	// ADR-007: for each brace or glob alternative, the lines where it differs
+	// from its base, and which base. A line-bounded rule whose regex does not
+	// match the base can match the alternative only on those lines.
+	type formWindow struct {
+		ok    bool
+		base  string
+		lines []string
+	}
+	windows := make([]formWindow, len(wholeCommandForms))
+	for i, form := range wholeCommandForms {
+		base, ok := formBases[form]
+		if !ok {
+			continue
+		}
+		if lines, same := changedWindows(form, base); same {
+			windows[i] = formWindow{ok: true, base: base, lines: lines}
+		}
+	}
+	// baseMatch[base][rule]: 0 not asked yet, 1 the rule's regex does not
+	// match that base, 2 it does. Allocated per base on first use.
+	baseMatch := map[string][]int8{}
+	regexMatchesBase := func(ruleIdx int, rule RegexRule, base string) bool {
+		m := baseMatch[base]
+		if m == nil {
+			m = make([]int8, len(a.rules))
+			baseMatch[base] = m
+		}
+		if v := m[ruleIdx]; v != 0 {
+			return v == 2
+		}
+		re := a.regexCache[rule.Regex]
+		matched := re == nil || re.MatchString(base)
+		m[ruleIdx] = 1
+		if matched {
+			m[ruleIdx] = 2
+		}
+		return matched
+	}
+	// cannotFire reports whether the window shows form i cannot fire for a
+	// window-eligible rule: the regex misses the form's base and every window
+	// around its changed lines (ADR-007, line_window.go).
+	cannotFire := func(ruleIdx int, rule RegexRule, i int) bool {
+		w := windows[i]
+		if wholeTextAlternatives || !w.ok || !a.windowEligible[ruleIdx] || regexMatchesBase(ruleIdx, rule, w.base) {
+			return false
+		}
+		re := a.regexCache[rule.Regex]
+		for _, line := range w.lines {
+			if re.MatchString(line) {
+				return false
+			}
+		}
+		return true
+	}
 
 	// Per-statement match candidates, memoized for this evaluation.
 	// StatementMatchCandidates costs several AST parses per statement and has
@@ -253,12 +319,14 @@ func (a *RegexAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 		return f
 	}
 	// restrictFoldCtx is foldCtx with PositionExcluded's redacted forms
-	// widened to the restrict candidates. Handed ONLY to restricting rules: a
-	// surviving redacted match cancels an exclusion, which tightens a BLOCK
-	// rule and LOOSENS an ALLOW rule (Codex pass 2 on #3993, R1).
-	restrictFoldCtx := foldCtx
+	// widened to the group alternatives (#5413) and, in the ON evaluation,
+	// the restrict candidates: what the per-statement retry matches for a
+	// restricting rule. Handed ONLY to restricting rules: a surviving
+	// redacted match cancels an exclusion, which tightens a BLOCK rule and
+	// LOOSENS an ALLOW rule (Codex pass 2 on #3993, R1).
+	restrictFoldCtx := foldCtx.withGroupForms()
 	if ctx.ResolveProgramPaths {
-		restrictFoldCtx = foldCtx.withRestrictForms()
+		restrictFoldCtx = restrictFoldCtx.withRestrictForms()
 	}
 
 	// statementMatcher builds the per-statement predicate that
@@ -297,24 +365,51 @@ func (a *RegexAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 	// withdrawMatcher is the predicate IntentExcludedForStatementsWithdrawing
 	// asks one question with: does the rule's match lie inside a substitution
 	// that runs, which withdraws a statement's inertness label (#3814)? A yes
-	// can only keep a finding, so for a restricting rule in the ON evaluation
-	// it reads the restrict candidates, program-name renderings included
+	// can only keep a finding, so for a restricting rule it reads more than
+	// statementMatcher. In the ON evaluation that is the restrict candidates,
+	// program-name renderings included
 	// (#5168): `echo "Done: $(/bin/chmod -R 755 /etc)"` fires only once
 	// /bin/chmod reads as chmod, and the as-written candidates then said the
 	// match lay outside the substitution, so echo's is_doc_text downgraded it.
 	// Everything that earns an excuse still asks statementMatcher. An ALLOW
 	// rule keeps statementMatcher here too: withdrawing its exclusion relaxes.
+	//
+	// It also reads the text's group alternatives (groupAlternativeForms,
+	// #5413): `echo "$(cat ~/.{ssh,' '}/id_rsa)"` fires only on an
+	// alternative of the whole command, and no statement candidate resolves
+	// the group, so echo's is_doc_text downgraded a key read that runs. Only
+	// here, never in statementMatcher: there a new match on a labelled
+	// statement could excuse a finding no statement explained before.
+	groupForms := map[string][]string{}
+	groupCandidates := func(s string) []string {
+		if f, ok := groupForms[s]; ok {
+			return f
+		}
+		f := groupAlternativeForms(s)
+		groupForms[s] = f
+		return f
+	}
 	withdrawMatcher := func(rule RegexRule) func(string) bool {
-		if !ctx.ResolveProgramPaths || !restrictingDecision(rule.Decision) {
+		if !restrictingDecision(rule.Decision) {
 			return nil // IntentExcludedForStatementsWithdrawing: statementMatcher
+		}
+		candidates := statementCandidates
+		if ctx.ResolveProgramPaths {
+			candidates = restrictCandidates
 		}
 		return func(stmt string) bool {
 			if a.matchRegexRule(stmt, rule) {
 				return true
 			}
-			for _, cand := range restrictCandidates(stmt) {
+			for _, cand := range candidates(stmt) {
 				abandon.Checkpoint()
 				if a.matchRegexRule(cand, rule) {
+					return true
+				}
+			}
+			for _, cand := range groupCandidates(stmt) {
+				abandon.Checkpoint()
+				if cand != "" && a.matchRegexRule(cand, rule) {
 					return true
 				}
 			}
@@ -403,6 +498,19 @@ func (a *RegexAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 		if ifsNormalized != "" {
 			seen[ifsNormalized] = true
 		}
+		// The group alternatives of a statement or executed body (#5413,
+		// #5416), so "^" also means the start of `chmod -R 755 /{etc,' '}`
+		// inside `echo "$( )"`. Fire-only, like the restrict candidates:
+		// attribution (statementMatcher) never reads them.
+		addGroupCandidates := func(s string) {
+			for _, f := range groupCandidates(s) {
+				if f == "" || seen[f] {
+					continue
+				}
+				seen[f] = true
+				candidates = append(candidates, f)
+			}
+		}
 		for _, s := range shellparse.SplitSequencedStatements(ctx.RawCommand) {
 			// A statement's source span keeps its trailing separator
 			// ("curl ... | deno run -;" inside a brace group). Rules anchored at
@@ -423,6 +531,7 @@ func (a *RegexAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 				seen[f] = true
 				candidates = append(candidates, f)
 			}
+			addGroupCandidates(s)
 		}
 		// Text the shell will RUN that is not a top-level statement (#3938):
 		// what an echo/printf/heredoc emits when the command pipes it into a
@@ -441,6 +550,7 @@ func (a *RegexAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 				seen[f] = true
 				candidates = append(candidates, f)
 			}
+			addGroupCandidates(body)
 		}
 		return candidates
 	}
@@ -507,8 +617,11 @@ func (a *RegexAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 		if fires(ctx.RawCommand, rule) {
 			return true
 		}
-		for _, form := range wholeCommandForms {
+		for i, form := range wholeCommandForms {
 			abandon.Checkpoint()
+			if cannotFire(ruleIdx, rule, i) {
+				continue
+			}
 			if fires(form, rule) {
 				return true
 			}
@@ -675,7 +788,13 @@ func (a *RegexAnalyzer) matchRegexRuleForm(command string, rule RegexRule) bool 
 	if rule.Regex != "" {
 		re := a.cachedRegex(rule.Regex)
 		if re != nil && re.MatchString(command) {
-			return !excluded()
+			if excluded() {
+				return false
+			}
+			if rule.CaptureKeyMaterial != "" {
+				return KeyMaterialCaptured(re.Regexp(), command, rule.CaptureKeyMaterial)
+			}
+			return true
 		}
 	}
 
@@ -732,7 +851,13 @@ func matchRegexRule(command string, rule RegexRule) bool {
 	if rule.Regex != "" {
 		re, err := regexp.Compile(rule.Regex)
 		if err == nil && re.MatchString(command) {
-			return !excluded()
+			if excluded() {
+				return false
+			}
+			if rule.CaptureKeyMaterial != "" {
+				return KeyMaterialCaptured(re, command, rule.CaptureKeyMaterial)
+			}
+			return true
 		}
 	}
 	return false

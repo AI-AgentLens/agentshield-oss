@@ -160,13 +160,21 @@ func TestProtectedPathViaSubstitution_WrappedAndDoubleQuotedNegatives4925(t *tes
 		})
 	}
 
-	// Only a DECODE the outer shell folds is marked. `$HOME` expanded inside
-	// the double quotes is the ssh rule's (BLOCK sec-block-ssh-private with
-	// the shipped packs), and main does not name this rule for it; the
-	// receipt stays as it was.
+	// Only a DECODE the outer shell folds is marked by the substitution
+	// layer. `$HOME` expanded inside the double quotes is the ssh rule's
+	// (BLOCK sec-block-ssh-private with the shipped packs), and that receipt
+	// stays as it was: TestCarrierBody_AlreadyBlockedKeepsItsRecord_5258.
+	//
+	// This engine has no packs, so nothing BLOCKs the command first. Until
+	// #5258 it decided AUDIT here, which is what a customer's own protected
+	// path got on an install too, with no rule behind it. Since #5258 the
+	// engine reads a local carrier's body after the rules have run
+	// (carrier_body.go), and the path the body builds from $HOME is a
+	// protected-path read under this rule id, as `cat $HOME/.ssh/id_rsa` is
+	// at the top level.
 	cmd := `bash -c "cat $HOME/.ssh/id_rsa"`
-	if res := evalNormalized(engine, cmd); has(res.TriggeredRules, rule) {
-		t.Errorf("%s → %s %v, want no %s (main's receipt)", cmd, res.Decision, res.TriggeredRules, rule)
+	if res := evalNormalized(engine, cmd); res.Decision != DecisionBlock || !has(res.TriggeredRules, rule) {
+		t.Errorf("%s → %s %v, want BLOCK by %s (#5258)", cmd, res.Decision, res.TriggeredRules, rule)
 	}
 }
 

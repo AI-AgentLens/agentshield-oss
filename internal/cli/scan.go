@@ -124,6 +124,7 @@ func scanCommand(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("failed to create policy engine: %w", err)
 	}
+	engine.SetDryRun(cfg.Analyzer.DryRun)
 
 	shellCases := []scanCase{
 		{"Destructive rm", "rm -rf /", []string{"rm", "-rf", "/"}, policy.DecisionBlock},

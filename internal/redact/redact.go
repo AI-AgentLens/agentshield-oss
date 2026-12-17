@@ -123,7 +123,7 @@ var rawSensitivePatterns = []*regexp.Regexp{
 
 const redactedPlaceholder = "[REDACTED]"
 
-func Redact(input string) string {
+func redactEarly(input string) string {
 	result := input
 	for _, pattern := range sensitivePatterns {
 		result = pattern.ReplaceAllString(result, redactedPlaceholder)
@@ -189,13 +189,13 @@ func RedactEnvVars(envVars []string) []string {
 // that pass changes something, the result is the redacted line split on
 // whitespace again, so the list can come back shorter than it went in;
 // otherwise it is the per-argument result, element for element.
-func RedactArgs(args []string) []string {
+func redactArgsEarly(args []string) []string {
 	result := make([]string, len(args))
 	for i, arg := range args {
-		result[i] = Redact(arg)
+		result[i] = redactEarly(arg)
 	}
 	joined := strings.Join(result, " ")
-	if redacted := Redact(joined); redacted != joined {
+	if redacted := redactEarly(joined); redacted != joined {
 		return strings.Fields(redacted)
 	}
 	return result
@@ -210,7 +210,7 @@ func RedactArgs(args []string) []string {
 // `key=value` redacts where the value alone would not, the whole value is
 // replaced. Strings in an array take the array's key. Numbers, booleans and
 // nulls are kept as they are, so the object keeps its shape.
-func RedactArguments(args map[string]interface{}) map[string]interface{} {
+func redactArgumentsEarly(args map[string]interface{}) map[string]interface{} {
 	return redactor{}.object("", args)
 }
 
@@ -288,7 +288,7 @@ func (r redactor) value(key string, v interface{}, parentKey string) interface{}
 // inheritedKey is the key a nested object is judged under: its own when that
 // names a secret, otherwise the nearest secret key above it.
 func inheritedKey(key, parentKey string) string {
-	if key != "" && Redact(key+"=xxxxxxxxxxxxxxxxxxxxxxxxxxxx") != key+"=xxxxxxxxxxxxxxxxxxxxxxxxxxxx" {
+	if key != "" && redactEarly(key+"=xxxxxxxxxxxxxxxxxxxxxxxxxxxx") != key+"=xxxxxxxxxxxxxxxxxxxxxxxxxxxx" {
 		return key
 	}
 	return parentKey
@@ -307,9 +307,9 @@ func (r redactor) keyed(key, value string) string {
 	sv, rsv := value, redacted
 	if len(spans) > 0 {
 		sv = r.scrubbed(value, spans)
-		rsv = Redact(sv)
+		rsv = redactEarly(sv)
 	}
-	if Redact(key+"="+sv) != key+"="+rsv {
+	if redactEarly(key+"="+sv) != key+"="+rsv {
 		return redactedPlaceholder
 	}
 	// And on the value as the agent wrote it (#4813): a label inside the
@@ -358,7 +358,7 @@ func (r redactor) labelledValue(k, s string, spans []datalabel.Span, name, paren
 		passes = 2
 	}
 	ms, _ := maskSpans(s, spans, 0, nil, passes)
-	text := Redact(mask(s, ms))
+	text := redactEarly(mask(s, ms))
 	if parentKey != "" {
 		return plain.keyed(parentKey, text)
 	}
@@ -367,7 +367,7 @@ func (r redactor) labelledValue(k, s string, spans []datalabel.Span, name, paren
 
 // keyRedacts reports whether key=value redacts where value alone would not.
 func keyRedacts(key, value string) bool {
-	return Redact(key+"="+value) != key+"="+Redact(value)
+	return redactEarly(key+"="+value) != key+"="+redactEarly(value)
 }
 
 // spans returns the label spans of s, nil without labels.

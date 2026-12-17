@@ -29,7 +29,15 @@ import (
 // so subtraction has to see exactly the renderings the matcher matched. A
 // hand-kept subset drifted three times in one PR, the last time on the ORDER
 // of two passes rather than a missing name.
-func buildWholeCommandForms(raw, dequotedCommand, ifsNormalized string) []string {
+//
+// It also returns, for each form a brace or glob alternative produced (and
+// each form a later pass derived from one), the base it was derived from:
+// raw for the alternative itself, dequotedCommand for its dequoted form,
+// ifsNormalized for its IFS-normalized form, the same derivation of the
+// parent's base for derived forms (ADR-007, line_window.go). Every other form
+// has no base and is tested on its whole text. redactedForms ignores the bases.
+func buildWholeCommandFormsWithBases(raw, dequotedCommand, ifsNormalized string) ([]string, map[string]string) {
+	bases := map[string]string{}
 	var wholeCommandForms []string
 	seen := map[string]bool{raw: true}
 	addForm := func(s string) {
@@ -38,6 +46,38 @@ func buildWholeCommandForms(raw, dequotedCommand, ifsNormalized string) []string
 		}
 		seen[s] = true
 		wholeCommandForms = append(wholeCommandForms, s)
+	}
+	// addAlt adds a form derived from base by one brace or glob alternative.
+	// A text some earlier pass already added keeps no base: it is tested on
+	// its whole text, as that pass meant.
+	addAlt := func(s, base string) {
+		if s == "" || seen[s] {
+			return
+		}
+		addForm(s)
+		bases[s] = base
+	}
+	// baseOf is the base for a form derived from f by fn: fn of f's own base
+	// when f is an alternative, or f's base itself when fn leaves the base
+	// unchanged. Any base with the same lines but the changed ones keeps the
+	// window exact (line_window.go); "" when f has no base.
+	baseOf := func(f string, fn func(string) string) string {
+		b, ok := bases[f]
+		if !ok {
+			return ""
+		}
+		if bout := fn(b); bout != "" {
+			return bout
+		}
+		return b
+	}
+	// addDerived adds a derived form, with its base when it has one.
+	addDerived := func(s, base string) {
+		if base != "" {
+			addAlt(s, base)
+			return
+		}
+		addForm(s)
 	}
 	addForm(dequotedCommand)
 	addForm(ifsNormalized)
@@ -116,7 +156,7 @@ func buildWholeCommandForms(raw, dequotedCommand, ifsNormalized string) []string
 	// gets a shot at each resolved alternative, not just anchored ones (#3085).
 	for _, alt := range shellparse.ExpandBraces(raw) {
 		abandon.Checkpoint() // #4785: each alternative re-parses the whole command
-		addForm(alt)
+		addAlt(alt, raw)
 		// Compose with the other static transforms, same as every other
 		// candidate source above (indirect-exec, line-continuation): a
 		// brace-expanded alternative can ITSELF still carry a quote-splice
@@ -126,8 +166,45 @@ func buildWholeCommandForms(raw, dequotedCommand, ifsNormalized string) []string
 		// appears as literal text. Without this, composing brace-expansion
 		// hiding with any other encoding reopens the gap each fix closed
 		// individually (issue #3099 follow-up).
-		addForm(shellparse.DequoteCommand(alt))
-		addForm(shellparse.NormalizeIFS(alt))
+		addAlt(shellparse.DequoteCommand(alt), dequotedCommand)
+		addAlt(shellparse.NormalizeIFS(alt), ifsNormalized)
+	}
+	// Each text's inline-code payloads, parsed once per build: the group scan
+	// below and the unset-parameter pass both read raw's, and that pass also
+	// reads each alternative's base, which is raw for most of them.
+	fragMemo := map[string][]string{}
+	fragmentsOf := func(s string) []string {
+		if f, ok := fragMemo[s]; ok {
+			return f
+		}
+		f := shellparse.InlineCodeFragments(s)
+		fragMemo[s] = f
+		return f
+	}
+	// A group whose item holds a quoted part or an expansion
+	// ("~/.{ssh,' '}/id_rsa") is one ExpandBraces cannot see, because no
+	// single literal part holds it (#5413). A glob group around literal text
+	// (zsh "~/.(ssh)/", bash extglob "~/.@(ssh)/") matches that text, so each
+	// branch is one more reading (#5416). Both are scanned at the top level,
+	// and in each inline-code payload (bash -c, eval, a shell heredoc): a
+	// payload's own quotes and groups become parts only once it is re-read as
+	// code.
+	groupAlternatives := func(s string) []string {
+		return append(shellparse.ExpandBracesAcrossParts(s), shellparse.ResolveGlobGroups(s)...)
+	}
+	for _, alt := range groupAlternatives(raw) {
+		abandon.Checkpoint()
+		addAlt(alt, raw)
+		addAlt(shellparse.DequoteCommand(alt), dequotedCommand)
+		addAlt(shellparse.NormalizeIFS(alt), ifsNormalized)
+	}
+	for _, frag := range fragmentsOf(raw) {
+		for _, alt := range groupAlternatives(frag) {
+			abandon.Checkpoint()
+			addAlt(alt, frag)
+			addAlt(shellparse.DequoteCommand(alt), shellparse.DequoteCommand(frag))
+			addAlt(shellparse.NormalizeIFS(alt), shellparse.NormalizeIFS(frag))
+		}
 	}
 	// A '?'/'*' pathname-expansion wildcard hides a sensitive path segment
 	// one shell-expansion phase after brace expansion — same "unmodeled
@@ -135,9 +212,9 @@ func buildWholeCommandForms(raw, dequotedCommand, ifsNormalized string) []string
 	// (not just anchored ones) needs a shot at each resolution (#3102).
 	for _, alt := range shellparse.DeglobSensitivePaths(raw) {
 		abandon.Checkpoint()
-		addForm(alt)
-		addForm(shellparse.DequoteCommand(alt))
-		addForm(shellparse.NormalizeIFS(alt))
+		addAlt(alt, raw)
+		addAlt(shellparse.DequoteCommand(alt), dequotedCommand)
+		addAlt(shellparse.NormalizeIFS(alt), ifsNormalized)
 	}
 	// An unset-parameter splice ("cur${zqx}l", "${zqx:-curl}") is a
 	// whole-command concern for the same reason line continuations are:
@@ -155,8 +232,9 @@ func buildWholeCommandForms(raw, dequotedCommand, ifsNormalized string) []string
 	for _, f := range append([]string{raw}, wholeCommandForms...) {
 		abandon.Checkpoint()
 		if folded := shellparse.NormalizeUnsetParamExp(f); folded != "" {
-			addForm(folded)
-			addForm(shellparse.DequoteCommand(folded))
+			fb := baseOf(f, shellparse.NormalizeUnsetParamExp)
+			addDerived(folded, fb)
+			addDerived(shellparse.DequoteCommand(folded), pairedBase(fb, shellparse.DequoteCommand))
 		}
 		// A SINGLE-QUOTED inline-code body — `trap 'cat /${zqx}etc/shadow'
 		// EXIT`, `eval '...'`, `bash -c '...'` — contains no ParamExp node
@@ -170,8 +248,19 @@ func buildWholeCommandForms(raw, dequotedCommand, ifsNormalized string) []string
 		// rule is one) never saw the folded text. Only the folded fragment
 		// is promoted here, never the raw one, so this cannot widen what
 		// unanchored rules match for any command that has no splice.
-		for _, frag := range shellparse.InlineCodeFragments(f) {
-			addForm(shellparse.NormalizeUnsetParamExp(frag))
+		frags := fragmentsOf(f)
+		var baseFrags []string
+		if b, ok := bases[f]; ok {
+			if bf := fragmentsOf(b); len(bf) == len(frags) {
+				baseFrags = bf
+			}
+		}
+		for k, frag := range frags {
+			fragBase := ""
+			if baseFrags != nil {
+				fragBase = baseFrags[k]
+			}
+			addDerived(shellparse.NormalizeUnsetParamExp(frag), pairedBase(fragBase, shellparse.NormalizeUnsetParamExp))
 			// The comment just above — "only the folded fragment is
 			// promoted, never the raw one" — rested on an assumption that
 			// held right up until #3241: that a reconstructed payload is
@@ -191,8 +280,8 @@ func buildWholeCommandForms(raw, dequotedCommand, ifsNormalized string) []string
 			// unanchored rules match is byte-for-byte unchanged. The gate
 			// is what keeps this from being a blanket widening.
 			if !strings.Contains(f, frag) {
-				addForm(frag)
-				addForm(shellparse.DequoteCommand(frag))
+				addDerived(frag, fragBase)
+				addDerived(shellparse.DequoteCommand(frag), pairedBase(fragBase, shellparse.DequoteCommand))
 			}
 		}
 	}
@@ -210,9 +299,10 @@ func buildWholeCommandForms(raw, dequotedCommand, ifsNormalized string) []string
 	for _, f := range append([]string{raw}, wholeCommandForms...) {
 		abandon.Checkpoint()
 		if expanded := shellparse.NormalizeBraceWordList(f); expanded != "" {
-			addForm(expanded)
-			addForm(shellparse.DequoteCommand(expanded))
-			addForm(shellparse.NormalizeIFS(expanded))
+			eb := baseOf(f, shellparse.NormalizeBraceWordList)
+			addDerived(expanded, eb)
+			addDerived(shellparse.DequoteCommand(expanded), pairedBase(eb, shellparse.DequoteCommand))
+			addDerived(shellparse.NormalizeIFS(expanded), pairedBase(eb, shellparse.NormalizeIFS))
 		}
 	}
 	// A split-concat assignment ("P1=~/.ssh; P2=id_rsa; cat $P1/$P2") reads
@@ -226,14 +316,15 @@ func buildWholeCommandForms(raw, dequotedCommand, ifsNormalized string) []string
 	for _, f := range append([]string{raw}, wholeCommandForms...) {
 		abandon.Checkpoint()
 		if materialized := shellparse.MaterializeAssignments(f); materialized != "" {
-			addForm(materialized)
-			addForm(shellparse.DequoteCommand(materialized))
-			addForm(shellparse.NormalizeIFS(materialized))
+			mb := baseOf(f, shellparse.MaterializeAssignments)
+			addDerived(materialized, mb)
+			addDerived(shellparse.DequoteCommand(materialized), pairedBase(mb, shellparse.DequoteCommand))
+			addDerived(shellparse.NormalizeIFS(materialized), pairedBase(mb, shellparse.NormalizeIFS))
 		}
 		// The same fold with $'...' bodies decoded first (#4591), so a value
 		// like $'rm\t-rf\t/' splits on its tabs the way bash splits it.
 		if materialized := shellparse.MaterializeAssignmentsANSIC(f); materialized != "" {
-			addForm(materialized)
+			addDerived(materialized, baseOf(f, shellparse.MaterializeAssignmentsANSIC))
 		}
 	}
 	// Command-execution literals recovered from inside an interpreter
@@ -249,5 +340,17 @@ func buildWholeCommandForms(raw, dequotedCommand, ifsNormalized string) []string
 		addForm(cand)
 		addForm(shellparse.DequoteCommand(cand))
 	}
-	return wholeCommandForms
+	return wholeCommandForms, bases
+}
+
+// pairedBase is fn of a derived form's base, or the base itself when fn
+// leaves it unchanged; "" when there is no base (ADR-007).
+func pairedBase(base string, fn func(string) string) string {
+	if base == "" {
+		return ""
+	}
+	if out := fn(base); out != "" {
+		return out
+	}
+	return base
 }

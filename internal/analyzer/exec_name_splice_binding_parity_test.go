@@ -1,6 +1,9 @@
 package analyzer_test
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+)
 
 // TestExecNameSpliceBindingParity covers #3848 class A end to end: a builtin
 // that binds a variable from stdin or the positional list (read, mapfile,
@@ -194,7 +197,7 @@ func TestBindingInvalidatorsClosed(t *testing.T) {
 	engine, _ := blockingBaseline(t)
 	decide := func(c string) string { return string(engine.Evaluate(c, nil).Decision) }
 
-	for _, row := range []struct{ control, closed string }{
+	rows := []struct{ control, closed string }{
 		// (a) read at EOF keeps the unset-parameter fold
 		{`true </dev/null; r${zqx}m -rf /`, `read zqx </dev/null; r${zqx}m -rf /`},
 		{`true </dev/null; r${zqx}m -rf /`, `r\ead zqx </dev/null; r${zqx}m -rf /`},
@@ -213,7 +216,23 @@ func TestBindingInvalidatorsClosed(t *testing.T) {
 		// to rm after a read at EOF (verified on 3.2 and 5.3).
 		{`true </dev/null; ${zq:-rm} -rf /`, `read zq </dev/null; ${zq+rm} -rf /`},
 		{`true </dev/null; ${zq:-rm} -rf /`, `read zq </dev/null; ${zq:-rm} -rf /`},
-	} {
+	}
+	if runtime.GOOS != "windows" {
+		// Closed by the dry-run reading layer (#5364, moved here from
+		// TestBindingInvalidatorsFailOpen_KnownGap): it runs the binding
+		// with nothing executing, so the words bash runs are the words
+		// judged. A shift that moves the words, a shift in a subshell, and a
+		// read from a here-string of an unset variable (the dry run's
+		// environment sets only the variables dryrun.Env names). The dry run
+		// does not run on Windows, where these decide as before #5364.
+		rows = append(rows, []struct{ control, closed string }{
+			{`set -- rm -rf /; "$@"`, `set -- x rm -rf /; shift; "$@"`},
+			{`set -- rm -rf /; "$@"`, `set -- x rm -rf /; shift 1; "$@"`},
+			{`set -- rm -rf /; "$@"`, `set -- rm -rf /; ( shift ); "$@"`},
+			{`true </dev/null; r${zqx}m -rf /`, `read zqx <<< "$x"; r${zqx}m -rf /`},
+		}...)
+	}
+	for _, row := range rows {
 		if got := decide(row.control); got != "BLOCK" {
 			t.Fatalf("CONTROL %q = %s, want BLOCK — the row measures nothing until this holds", row.control, got)
 		}
@@ -244,15 +263,19 @@ func TestBindingInvalidatorsClosed(t *testing.T) {
 // TestBindingInvalidatorsFailOpen_KnownGap pins the gaps #3876 deliberately
 // RETAINS; it does not endorse them:
 //
-//   - a `read` from a plausible non-empty source (a file, a non-literal
-//     here-string, a heredoc, a pipe, `-u N`) may bind NAME to anything, so
-//     the unset-parameter fold is still switched off for NAME. bash reads the
-//     file's first line, and the corpus has no benign command whose
-//     read-bound name splits a word run, so this stays open until a value
-//     model for the source exists;
-//   - a `shift` that really moves the words is not modelled: the table cannot
-//     renumber, so positional resolution still bails. bash runs the payload
-//     in the row below (`set -- x rm -rf /; shift; "$@"` executes `rm -rf /`).
+//   - a `read` from a plausible non-empty source (a file, a heredoc, a pipe,
+//     `-u N`) may bind NAME to anything, so the unset-parameter fold is
+//     still switched off for NAME. bash reads the file's first line, and the
+//     corpus has no benign command whose read-bound name splits a word run,
+//     so this stays open until a value model for the source exists (the
+//     dry run reads a file's content as unknown, not empty, so it keeps
+//     this row too);
+//   - a non-literal shift count is not modelled.
+//
+// Closed since by the dry-run reading layer (#5364) and moved to
+// TestBindingInvalidatorsClosed: a shift that really moves the words
+// (`set -- x rm -rf /; shift; "$@"` executes `rm -rf /`), `( shift )`, and a
+// read from the here-string of an unset variable.
 //
 // Residual shapes (Codex review of #3962; 0 corpus flips over 6,785 rows,
 // accepted as documented gaps), one representative of each direction pinned:
@@ -280,11 +303,7 @@ func TestBindingInvalidatorsFailOpen_KnownGap(t *testing.T) {
 
 	for _, row := range []struct{ control, gap, why string }{
 		{`true </etc/hostname; r${zqx}m -rf /`, `read zqx </etc/hostname; r${zqx}m -rf /`, "read from a plausible source disables the fold"},
-		{`true </etc/hostname; r${zqx}m -rf /`, `read zqx <<< "$x"; r${zqx}m -rf /`, "read from a non-literal here-string disables the fold"},
-		{`set -- rm -rf /; "$@"`, `set -- x rm -rf /; shift; "$@"`, "a shift that moves the words is not modelled"},
-		{`set -- rm -rf /; "$@"`, `set -- x rm -rf /; shift 1; "$@"`, "a shift that moves the words is not modelled"},
 		{`set -- rm -rf /; "$@"`, `set -- rm -rf /; shift $n; "$@"`, "a non-literal shift count is not modelled"},
-		{`set -- rm -rf /; "$@"`, `set -- rm -rf /; ( shift ); "$@"`, "residual bypass: a subshell shift moves nothing outside, the walk still bails"},
 	} {
 		if got := decide(row.control); got != "BLOCK" {
 			t.Fatalf("CONTROL %q = %s, want BLOCK — the row measures nothing until this holds", row.control, got)

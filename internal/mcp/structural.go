@@ -50,6 +50,23 @@ type MCPStructuralMatch struct {
 	// recovered form"). An empty clause never excludes.
 	ExcludeWhen *StructuralExcludeClause `yaml:"exclude_when,omitempty"`
 
+	// ExcludeWhenHarnessTool is exclude_when for the harness's own built-in
+	// tools only (#5324). The rule is skipped when the clause matches exactly
+	// as exclude_when's would AND the calling surface says the call is the
+	// harness's own tool (PolicyEvaluator.EvaluateHarnessToolCall). Only the
+	// Claude Code hook and mcp-eval, which predicts it, say so, and only for a
+	// name the harness sent without the mcp__ prefix. The proxies, shield-server
+	// and the hook's bare reading of mcp__<server>__<tool> never do: there a
+	// name is an MCP server's tool, whatever it is.
+	//
+	// A sibling key, not a field of exclude_when, because of older binaries.
+	// A premium pack reaches binaries that predate this key, and they drop
+	// keys they do not know. Dropped, this key leaves no exclusion, so they
+	// decide as before. A dropped field inside exclude_when would have left
+	// the tool-name part behind as an exclusion on every surface, which is the
+	// design #5324's first fix was rejected for.
+	ExcludeWhenHarnessTool *StructuralExcludeClause `yaml:"exclude_when_harness_tool,omitempty"`
+
 	// Argument field predicates — keyed by argument name (supports dot notation for nesting)
 	ArgsMatch map[string]ArgFieldMatch `yaml:"args_match,omitempty"`
 
@@ -181,6 +198,16 @@ func (c *StructuralExcludeClause) matches(toolName string, arguments map[string]
 	return hasCondition
 }
 
+// excusedAsHarnessTool reports whether m's exclude_when_harness_tool clause
+// skips its rule for this call (#5324): the evaluating surface says the call
+// is the harness's own built-in tool (harnessTool), and the clause matches as
+// an exclude_when clause would. Same matcher, so the same guarantees: an empty
+// clause never excuses, and a non-ASCII wire name never satisfies its
+// tool_name_regex.
+func excusedAsHarnessTool(m MCPStructuralMatch, harnessTool bool, toolName string, arguments map[string]interface{}) bool {
+	return harnessTool && m.ExcludeWhenHarnessTool != nil && m.ExcludeWhenHarnessTool.matches(toolName, arguments)
+}
+
 // MCPStructuralRule is a complete structural rule including decision metadata.
 type MCPStructuralRule struct {
 	ID       string `yaml:"id"`
@@ -196,6 +223,14 @@ type MCPStructuralRule struct {
 	Decision     policy.Decision    `yaml:"decision"`
 	Reason       string             `yaml:"reason"`
 	Confidence   float64            `yaml:"confidence,omitempty"`
+	// AuditOnFileWrite makes a BLOCK or REQUIRE_APPROVAL rule decide AUDIT,
+	// under its own id and node, on a file write (isFileWrite) when it is the
+	// only thing restricting the call: no other rule blocks it and, for a
+	// harness's own Write or Edit, an MCP write to its target is not blocked
+	// by the path alone (#4933, file_write_audit.go). It never changes
+	// whether the rule fires. A binary that predates the field ignores it and
+	// keeps the rule's decision.
+	AuditOnFileWrite bool `yaml:"audit_on_file_write,omitempty"`
 	// Tests holds inline TP/TN test cases. Same shape as MCPRuleTest so the
 	// rule_yaml_test runner can validate structural-rule packs as well as
 	// flat-pattern rules. Without this field, YAML `tests:` blocks under a

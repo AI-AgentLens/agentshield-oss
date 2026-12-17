@@ -72,6 +72,11 @@ var shippedProtectedPaths = map[string]bool{
 	"~/.config/pip/**":     true,
 	"~/.yarnrc":            true,
 	"~/.cargo/config.toml": true,
+	// packs/premium/secrets-pii-advanced.yaml (#5150). File tools on these are
+	// decided by mcp-prem-block-agentshield-credential-file-arg, which carries
+	// its own taxonomy, not by this customer-path pass.
+	"~/.agentshield/credentials.json": true,
+	"~/.agentshield/managed.json":     true,
 	// a managed host's own config directory (#3620)
 	ManagedConfigProtectedPath: true,
 }
@@ -125,6 +130,11 @@ type ToolCallInputs struct {
 	// as a shell rule it lists does not (#5001): rule ids are unique across
 	// both kinds, so one list serves both.
 	DisableRules []string
+	// EnforceRules is the shell policy's enforce_rules (#5302): in audit-only
+	// mode a tool-call BLOCK that a listed rule decided is kept, as a shell
+	// BLOCK is. One list for both kinds, as for DisableRules. No surface drops
+	// it on a managed host: it only keeps a BLOCK enforce mode makes.
+	EnforceRules []string
 }
 
 // ForToolCalls returns p's ToolCallInputs, for a surface that holds the merged
@@ -133,6 +143,7 @@ func (p *Policy) ForToolCalls() ToolCallInputs {
 	return ToolCallInputs{
 		ProtectedPaths: append([]string(nil), p.Defaults.ProtectedPaths...),
 		DisableRules:   append([]string(nil), p.DisableRules...),
+		EnforceRules:   append([]string(nil), p.EnforceRules...),
 	}
 }
 
@@ -140,7 +151,7 @@ func (p *Policy) ForToolCalls() ToolCallInputs {
 // outside the binary for the tool-call surfaces: the protected_paths of the
 // user policy file (layered over DefaultPolicy, as Load does) and of every
 // enabled pack LoadPacks reads from packsDir, in LoadPacks's order, and the
-// policy file's disable_rules. The embedded community packs are left out:
+// policy file's disable_rules and enforce_rules. The embedded community packs are left out:
 // every pattern they declare is shipped, so CustomerProtectedPaths would drop
 // it anyway. Only the policy file declares disable_rules: a pack has no such
 // key (Pack), so no pack adds to the list, as none adds to the shell's.
@@ -165,8 +176,9 @@ func LoadDeclaredToolCallInputs(policyPath, packsDir string) (ToolCallInputs, []
 	}
 	paths := append([]string(nil), pol.Defaults.ProtectedPaths...)
 	disable := append([]string(nil), pol.DisableRules...)
+	enforce := append([]string(nil), pol.EnforceRules...)
 	if packsDir == "" {
-		return ToolCallInputs{ProtectedPaths: paths, DisableRules: disable}, nil, loadErr
+		return ToolCallInputs{ProtectedPaths: paths, DisableRules: disable, EnforceRules: enforce}, nil, loadErr
 	}
 	infos, err := walkShellPackTree(packsDir, PackLoadHooks[declaredPack]{
 		Parse: func(data []byte, label string) (*declaredPack, error) {
@@ -182,7 +194,7 @@ func LoadDeclaredToolCallInputs(policyPath, packsDir string) (ToolCallInputs, []
 	if err != nil && os.IsNotExist(err) {
 		err = nil
 	}
-	return ToolCallInputs{ProtectedPaths: paths, DisableRules: disable}, infos, errors.Join(loadErr, err)
+	return ToolCallInputs{ProtectedPaths: paths, DisableRules: disable, EnforceRules: enforce}, infos, errors.Join(loadErr, err)
 }
 
 // declaredPack is one pack as LoadDeclaredToolCallInputs reads it.

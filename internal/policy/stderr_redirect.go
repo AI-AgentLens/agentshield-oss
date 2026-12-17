@@ -77,10 +77,18 @@ func (e *Engine) EvaluateStderrRedirect(command string, paths []string, parsed *
 	if paths == nil {
 		strippedPaths = nil
 	}
-	stripped := e.EvaluateANSICNUL(reading, strippedPaths, n.Parsed, cwd, ANSICNULStricter)
+	stripped := func(r *Engine) EvalResult {
+		return r.EvaluateANSICNUL(reading, strippedPaths, n.Parsed, cwd, ANSICNULStricter)
+	}
 	if mode == StderrRedirectOn {
-		return stripped
+		return stripped(e)
 	}
 	asWritten := e.EvaluateANSICNUL(command, paths, parsed, cwd, ANSICNULStricter)
-	return stricterResult(asWritten, stripped)
+	// The all-rewrites pass (ADR-005) keeps both texts at this layer: its
+	// rewrite can remove what a rule matches, which broke that pass in the
+	// review (TestReadingBudget_AllRewritesPassNeverBelowTheTree).
+	if e.readingsAllOn {
+		return stricterOf(asWritten, func() EvalResult { return stripped(e) })
+	}
+	return e.withReading(asWritten, stripped)
 }

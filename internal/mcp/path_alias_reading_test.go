@@ -548,7 +548,9 @@ func TestPathAliasReading_HarnessFileToolsAsOnMain(t *testing.T) {
 		"full": {
 			"traversal":   {true: {policy.DecisionAudit, traversal}, false: {policy.DecisionAudit, traversal}},
 			"orch-config": {true: {policy.DecisionAudit, none}, false: {policy.DecisionAudit, []string{"mcp-agentic-block-orchestration-config-write"}}},
-			"credential":  {true: {policy.DecisionBlock, []string{"mcp-prem-block-cred-path-filepath-key"}}, false: {policy.DecisionBlock, []string{"mcp-prem-block-cred-path-filepath-key"}}},
+			// A read of the key file is also named by the precise
+			// mcp-prem-block-ssh-key-file-read (reads only, added 2026-12-11).
+			"credential": {true: {policy.DecisionBlock, []string{"mcp-prem-block-cred-path-filepath-key", "mcp-prem-block-ssh-key-file-read"}}, false: {policy.DecisionBlock, []string{"mcp-prem-block-cred-path-filepath-key"}}},
 		},
 	}
 	evs := map[string]*PolicyEvaluator{"community": aliasCommunityEvaluator(t)}
@@ -614,8 +616,12 @@ func TestPathAliasReading_HarnessFileToolsAsOnMain(t *testing.T) {
 					}
 				}
 			case "full":
-				if got.Decision != policy.DecisionBlock || !slices.Equal(got.TriggeredRules, []string{"mcp-prem-block-cred-path-filepath-key"}) {
-					t.Errorf("full both-present %s: got %s %v, want main's BLOCK [mcp-prem-block-cred-path-filepath-key]", tool, got.Decision, got.TriggeredRules)
+				want := []string{"mcp-prem-block-cred-path-filepath-key"}
+				if tool == "Read" || tool == "view" {
+					want = append(want, "mcp-prem-block-ssh-key-file-read")
+				}
+				if got.Decision != policy.DecisionBlock || !slices.Equal(got.TriggeredRules, want) {
+					t.Errorf("full both-present %s: got %s %v, want BLOCK %v", tool, got.Decision, got.TriggeredRules, want)
 				}
 			}
 		}

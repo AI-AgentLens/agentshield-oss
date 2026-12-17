@@ -9,6 +9,27 @@ import "github.com/AI-AgentLens/agentshield/internal/abandon"
 type Registry struct {
 	analyzers []Analyzer
 	combiner  *Combiner
+	// trustedSource lowers the download-and-run family's findings for a
+	// command that downloads only from trusted hosts (#4317). nil lowers
+	// nothing.
+	trustedSource *TrustedSource
+}
+
+// SetTrustedSource attaches the trusted-download lowering (#4317).
+func (r *Registry) SetTrustedSource(t *TrustedSource) {
+	r.trustedSource = t
+}
+
+// WithoutTrustedSource is r with the trusted-download lowering off: the same
+// analyzers and combiner, and every finding combined as it was produced. r
+// itself when it lowers nothing.
+func (r *Registry) WithoutTrustedSource() *Registry {
+	if r == nil || r.trustedSource == nil {
+		return r
+	}
+	c := *r
+	c.trustedSource = nil
+	return &c
 }
 
 // NewRegistry creates an analyzer registry with the given analyzers and combiner.
@@ -36,6 +57,11 @@ func (r *Registry) RunAll(ctx *AnalysisContext, defaultDecision string) Combined
 		findings := a.Analyze(ctx)
 		allFindings = append(allFindings, findings...)
 	}
+
+	// #4317: before the findings are combined, the download-and-run family's
+	// own findings are lowered when the command only downloads from trusted
+	// hosts. Every other finding is untouched.
+	allFindings = r.trustedSource.Lower(ctx, allFindings)
 
 	return r.combiner.Combine(allFindings, defaultDecision)
 }

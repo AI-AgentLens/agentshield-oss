@@ -118,13 +118,8 @@ if [ "$PACKS" != deployed ]; then
   mkdir -p "$A/packs" "$A/mcp-packs"
   [ -d "$HOME/.agentshield/packs" ] && cp -R "$HOME/.agentshield/packs/." "$A/packs/"
   [ -d "$HOME/.agentshield/mcp-packs" ] && cp -R "$HOME/.agentshield/mcp-packs/." "$A/mcp-packs/"
-  # Mirrors the Makefile deploy target, step for step.
-  rm -rf "$A/packs/community" "$A/packs/premium" "$A/packs/mcp"
-  rm -f "$A/packs"/mcp-*.yaml "$A/packs/packs.go" "$A/packs/packs_premium.go"
-  cp "$PACKS"/community/*.yaml "$A/packs/" 2>/dev/null || true
-  cp "$PACKS"/premium/*.yaml "$A/packs/" 2>/dev/null || true
-  cp "$PACKS"/community/mcp/*.yaml "$A/mcp-packs/" 2>/dev/null || true
-  cp "$PACKS"/premium/mcp/*.yaml "$A/mcp-packs/" 2>/dev/null || true
+  # The deploy's own pack step, so the two cannot drift.
+  bash "$(dirname "$0")/deploy-packs.sh" "$PACKS" "$A" || exit 1
   echo "replay-audit: packs from $PACKS (as the deploy will install them)"
 else
   echo "replay-audit: packs as deployed now (--packs deployed)"

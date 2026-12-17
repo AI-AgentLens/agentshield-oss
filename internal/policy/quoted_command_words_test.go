@@ -2,6 +2,7 @@ package policy
 
 import (
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -88,6 +89,16 @@ func TestEvaluateQuotedCommandWords_ReadingOnlyRaises(t *testing.T) {
 	}
 }
 
+// emitterRows4873 are the #4873 rows a piped emitter hands a shell: carrier
+// BLOCK rows where the dry-run reading (#5364) runs, pinned residuals on
+// Windows, where it does not.
+func emitterRows4873(src string) [][2]string {
+	return [][2]string{
+		{`echo 'echo CLAUDE.md; "cp" ` + src + ` CLAUDE.md' | bash`, `echo 'echo CLAUDE.md; cp ` + src + ` CLAUDE.md' | bash`},
+		{`printf '"cp" ` + src + ` CLAUDE.md' | sh`, `printf 'cp ` + src + ` CLAUDE.md' | sh`},
+	}
+}
+
 // TestQuotedCommandWordRows_4873 pins the rows of #4873 on the shipped packs,
 // evaluated the way the hook evaluates them (normalized paths and tree, the
 // full reading chain).
@@ -166,11 +177,19 @@ func TestQuotedCommandWordRows_4873(t *testing.T) {
 		// folds the payload's command words in place (shellparse.
 		// FoldQuotedCommandWordsInPayloads). The three carriers below are the
 		// issue's; TestQuotedCommandWordCarrierRows_4920 has the full matrix.
-		for _, c := range [][2]string{
+		rows := [][2]string{
 			{`bash -c '"cp" ` + src + ` CLAUDE.md'`, `bash -c 'cp ` + src + ` CLAUDE.md'`},
 			{`bash -s <<< 'echo CLAUDE.md; "cp" ` + src + ` CLAUDE.md'`, `bash -s <<< 'echo CLAUDE.md; cp ` + src + ` CLAUDE.md'`},
 			{`bash < <(echo 'echo CLAUDE.md; "cp" ` + src + ` CLAUDE.md')`, `bash < <(echo 'echo CLAUDE.md; cp ` + src + ` CLAUDE.md')`},
-		} {
+		}
+		if runtime.GOOS != "windows" {
+			// Moved here from the pinned residual below: the dry-run reading
+			// layer (#5364) reads what the emitter hands the shell, the text
+			// bash runs, so the quoted verb decides as its bare twin. It does
+			// not run on Windows, where they stay residuals.
+			rows = append(rows, emitterRows4873(src)...)
+		}
+		for _, c := range rows {
 			quoted, bare := c[0], c[1]
 			if r := decide(bare); r.Decision != DecisionBlock || !has(r.TriggeredRules, rule) {
 				t.Fatalf("control: bare %q decided %v rules=%v; want BLOCK by %s", bare, r.Decision, r.TriggeredRules, rule)
@@ -195,12 +214,16 @@ func TestQuotedCommandWordRows_4873(t *testing.T) {
 		// sweep went over budget (#4929). What closes it: compose the fold
 		// with the escape-decoding reading (shellparse decodeEscapes), so
 		// both spellings are read; these rows then fail and move to the
-		// carrier BLOCK rows above.
-		for _, c := range [][2]string{
-			{`echo 'echo CLAUDE.md; "cp" ` + src + ` CLAUDE.md' | bash`, `echo 'echo CLAUDE.md; cp ` + src + ` CLAUDE.md' | bash`},
-			{`printf '"cp" ` + src + ` CLAUDE.md' | sh`, `printf 'cp ` + src + ` CLAUDE.md' | sh`},
+		// carrier BLOCK rows above. The echo and printf rows did, closed by
+		// the dry-run reading layer (#5364); `cat` is a program the dry run
+		// does not model, so what it pipes into bash stays unread.
+		residuals := [][2]string{
 			{"cat <<'EOF' | bash\n\"cp\" " + src + " CLAUDE.md\nEOF", "cat <<'EOF' | bash\ncp " + src + " CLAUDE.md\nEOF"},
-		} {
+		}
+		if runtime.GOOS == "windows" {
+			residuals = append(residuals, emitterRows4873(src)...)
+		}
+		for _, c := range residuals {
 			quoted, bare := c[0], c[1]
 			if r := decide(bare); r.Decision != DecisionBlock || !has(r.TriggeredRules, rule) {
 				t.Fatalf("control: bare %q decided %v rules=%v; want BLOCK by %s", bare, r.Decision, r.TriggeredRules, rule)

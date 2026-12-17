@@ -30,6 +30,8 @@ var agentshieldSubcommandIsRead = map[string]bool{
 	"rule":              false, // not runnable; its other children write
 	"rule allow":        false, // rewrites policy.yaml
 	"rule disable":      false,
+	"rule enforce":      false, // rewrites policy.yaml (#5302)
+	"rule unenforce":    false,
 	"audit-flush":       false, // sends queued events to the SaaS
 	"connect":           false, // writes credentials
 	"login":             false,

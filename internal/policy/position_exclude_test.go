@@ -115,6 +115,21 @@ func TestPositionExcludeSearchNeedleParityAcrossEvaluationPaths(t *testing.T) {
 			DecisionBlock,
 		},
 		{
+			"after an end-of-flags --: the same substitution still executes, must BLOCK",
+			`grep -- "$(frida -n chrome)" notes.txt`,
+			DecisionBlock,
+		},
+		{
+			"after an end-of-flags --: boolean flags first, must BLOCK",
+			`grep -rn -- "$(frida -n chrome)" notes.txt`,
+			DecisionBlock,
+		},
+		{
+			"after an end-of-flags --: a literal pattern is still an inert needle",
+			`grep -i -- "frida -n <process>" -r docs/`,
+			DecisionAudit,
+		},
+		{
 			"#3725: unset-param-splice real attach + needle-position sibling — must BLOCK, not be laundered by the sibling's excluded position",
 			`f${zqx}rida -n chrome; grep -i "frida -n <process>" -r docs/`,
 			DecisionBlock,

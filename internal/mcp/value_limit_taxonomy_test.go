@@ -54,11 +54,13 @@ func TestApplyValueLimits_Taxonomy(t *testing.T) {
 		wantTax   []string
 	}{
 		{
-			// The matcher's node first, then each finding's in finding order,
-			// deduped: rule ids and taxonomy are read in the same order.
+			// What decided the BLOCK first (#5320): the label and the BLOCK
+			// findings with their node, then the matcher's AUDIT rule and
+			// node, then the AUDIT finding's, deduped: rule ids and taxonomy
+			// are read in the same order.
 			name: "BLOCK over an AUDIT rule", tool: "pay", amount: 500, wantDec: policy.DecisionBlock,
-			wantRules: []string{"audit-payments-rule", "value-limit", "cap-amount", "audit-amount", "cap-amount-same-node"},
-			wantTax:   []string{"node/rule", "node/cap", "node/audit"},
+			wantRules: []string{"value-limit", "cap-amount", "cap-amount-same-node", "audit-payments-rule", "audit-amount"},
+			wantTax:   []string{"node/cap", "node/rule", "node/audit"},
 		},
 		{
 			name: "AUDIT-level finding only", tool: "pay", amount: 20, wantDec: policy.DecisionAudit,

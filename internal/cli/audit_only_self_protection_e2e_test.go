@@ -280,11 +280,24 @@ func TestHook_AuditOnlyKeepsSelfProtectionBlock_EndToEnd(t *testing.T) {
 		}
 		// The record is enforce mode's: rules, reasons and taxonomy, led by
 		// the keep's reason when its rules do not say why it stands (#5089).
+		// Under a protected-path BLOCK the rules that decided BLOCK in the
+		// rest of the evaluation follow it (#5329): enforce mode's record is
+		// then a prefix, and each added rule has its reason.
 		rec = withoutKeptLeadRecord(t, rec, enfRec)
+		pathDecided := false
+		if rules, ok := enfRec["triggered_rules"].([]interface{}); ok && len(rules) > 0 {
+			pathDecided = rules[0] == policy.ProtectedPathRuleID
+		}
+		added := map[string]int{}
 		for _, k := range []string{"triggered_rules", "reasons", "taxonomy"} {
-			if !reflect.DeepEqual(rec[k], enfRec[k]) {
+			n, ok := spRecordTail(rec[k], enfRec[k])
+			if !ok || n > 0 && !pathDecided {
 				t.Errorf("audit-only %s %v, want enforce mode's %v", k, rec[k], enfRec[k])
 			}
+			added[k] = n
+		}
+		if added["triggered_rules"] != added["reasons"] {
+			t.Errorf("audit-only added %d rules with %d reasons: %v %v", added["triggered_rules"], added["reasons"], rec["triggered_rules"], rec["reasons"])
 		}
 	})
 
@@ -472,6 +485,18 @@ func spJSONEqual(a, b map[string]interface{}) bool {
 // record for the same call; a record that leads with the id there too (the
 // managed middleware's) has no lead to drop. It fails t when a lead is not the
 // keep's.
+// spRecordTail reports how many entries a record list got (an audit record's
+// JSON array, nil when omitted) adds after want, and false unless want is a
+// prefix of it (#5329).
+func spRecordTail(got, want interface{}) (int, bool) {
+	g, _ := got.([]interface{})
+	w, _ := want.([]interface{})
+	if (got != nil && g == nil) || (want != nil && w == nil) || len(g) < len(w) {
+		return 0, false
+	}
+	return len(g) - len(w), reflect.DeepEqual(g[:len(w)], w) || len(w) == 0
+}
+
 func withoutKeptLeadRecord(t *testing.T, rec, enf map[string]interface{}) map[string]interface{} {
 	t.Helper()
 	first := func(r map[string]interface{}, k string) string {

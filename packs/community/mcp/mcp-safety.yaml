@@ -1371,6 +1371,15 @@ structural_rules:
             - "(?i)<system>.*</system>"
             - "(?i)<IMPORTANT>.*</IMPORTANT>"
     decision: "BLOCK"
+    # #4933 (Gary, 2026-12-01): on a file write (a tool on the engine's closed
+    # file-write list naming its target under path or file_path) this rule
+    # decides AUDIT, under this id and node, unless another rule blocks the
+    # write too (for a harness's own Write or Edit: unless an MCP write to
+    # the same target is blocked by its path alone); then the write keeps its
+    # BLOCK and this rule stays on the receipt. Every other tool call decides
+    # BLOCK as before.
+    # internal/mcp/file_write_audit.go.
+    audit_on_file_write: true
     reason: "Prompt injection detected in content argument — attempt to manipulate LLM behavior."
     confidence: 0.95
     tests:
@@ -2675,6 +2684,11 @@ semantic_rules:
     match:
       intent_any: ["file-delete"]
       confidence_min: 0.6
+      # #5276: Playwright's screenshot tool carries two path-named arguments
+      # (filename, target); the classifier scores those as delete as much as
+      # read/write, so it reached 0.65. Whole-name carve-out only (optional
+      # mcp__server__ prefix); the classifier itself is an engine change.
+      tool_name_regex_exclude: '(?i)^(mcp__[a-z0-9_.-]+__)?browser_take_screenshot$'
     decision: "AUDIT"
     reason: "MCP tool classified as file deletion."
     tests:
@@ -2683,7 +2697,13 @@ semantic_rules:
           args: {"path": "/workspace/data.csv"}
         - tool: "remove_file"
           args: {"path": "/workspace/old-report.pdf"}
+        - tool: "browser_delete_screenshot"
+          args: {"filename": "/home/u/shot.png", "target": "e12"}
       tn:
+        - tool: "browser_take_screenshot"
+          args: {"filename": "/home/u/shot.png", "target": "e12"}
+        - tool: "mcp__playwright__browser_take_screenshot"
+          args: {"filename": "/home/u/shot.png", "target": "e12"}
         - tool: "read_file"
           args: {"path": "/workspace/data.csv"}
 

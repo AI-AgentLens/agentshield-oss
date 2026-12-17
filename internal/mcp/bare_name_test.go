@@ -27,9 +27,9 @@ func TestBareToolName(t *testing.T) {
 func TestPreferBlockingBareResult(t *testing.T) {
 	audit := MCPEvalResult{Decision: policy.DecisionAudit}
 	allow := MCPEvalResult{Decision: policy.DecisionAllow}
-	block := MCPEvalResult{Decision: policy.DecisionBlock, TriggeredRules: []string{"bare-rule"}}
+	block := MCPEvalResult{Decision: policy.DecisionBlock, TriggeredRules: []string{"bare-rule"}, decidedBy: []string{"bare-rule"}}
 	wouldBlock := MCPEvalResult{Decision: policy.DecisionAudit, OriginalDecision: policy.DecisionBlock, TriggeredRules: []string{"bare-rule"}}
-	wireBlock := MCPEvalResult{Decision: policy.DecisionBlock, TriggeredRules: []string{"wire-rule"}}
+	wireBlock := MCPEvalResult{Decision: policy.DecisionBlock, TriggeredRules: []string{"wire-rule"}, decidedBy: []string{"wire-rule"}}
 	wireWouldBlock := MCPEvalResult{Decision: policy.DecisionAudit, OriginalDecision: policy.DecisionBlock, TriggeredRules: []string{"wire-rule"}}
 	bareAudit := MCPEvalResult{Decision: policy.DecisionAudit, TriggeredRules: []string{"bare-audit"}, TaxonomyRefs: []string{"k/s/n"}}
 	wireAudit := MCPEvalResult{Decision: policy.DecisionAudit, TriggeredRules: []string{"wire-audit"}}
@@ -53,8 +53,23 @@ func TestPreferBlockingBareResult(t *testing.T) {
 		{"bare AUDIT rule never replaces wire require-approval", approval, bareAudit, approval},
 		{"audit-only: wire would-block is not replaced by bare plain audit", wireWouldBlock, bareAudit, wireWouldBlock},
 	} {
-		if got := PreferBlockingBareResult(c.wire, c.bare); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
+		// Which reading is kept, and its record. Which rules decided a
+		// BLOCK (decidedBy, #5302) is checked below.
+		got := PreferBlockingBareResult(c.wire, c.bare)
+		got.decidedBy, got.riderRules, got.riderReasons = nil, 0, 0
+		want := c.want
+		want.decidedBy = nil
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %+v, want %+v", c.name, got, want)
 		}
+	}
+	// #5302: when both readings BLOCK, the wire record is kept and the bare
+	// reading's rule still counts as one that decided the BLOCK, for the
+	// policy's enforce_rules.
+	if got := PreferBlockingBareResult(wireBlock, block).blockDeciders(); !reflect.DeepEqual(got, []string{"wire-rule", "bare-rule"}) {
+		t.Errorf("wire and bare BLOCK: deciders %v; want both readings' rules", got)
+	}
+	if got := PreferBlockingBareResult(audit, block).blockDeciders(); !reflect.DeepEqual(got, []string{"bare-rule"}) {
+		t.Errorf("bare BLOCK over wire AUDIT: deciders %v; want the bare rule", got)
 	}
 }

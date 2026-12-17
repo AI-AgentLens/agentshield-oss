@@ -3,6 +3,7 @@ package analyzer_test
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -305,6 +306,10 @@ func runPipelineTestCases(t *testing.T, cases []testdata.TestCase) {
 			for _, tag := range tc.Tags {
 				if tag == "premium" {
 					t.Skipf("PREMIUM — requires premium rule pack")
+					return
+				}
+				if tag == "dry-run" && runtime.GOOS == "windows" {
+					t.Skipf("DRY RUN — decided by the dry-run reading, which does not run on Windows (#5364)")
 					return
 				}
 			}

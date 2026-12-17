@@ -69,12 +69,54 @@ func MatchStructuralRule(parsed *ParsedCommand, rule StructuralRule) bool {
 func matchStructuralRuleGated(parsed *ParsedCommand, rule StructuralRule, twoWays bool) bool {
 	twoWays = twoWays || globsHaveBackslash(rule.ArgsAny, rule.ArgsNone)
 	return combineReadingsIf(twoWays, restrictingDecision(rule.Decision), func(r quoteReading) bool {
-		return matchStructuralRuleAs(parsed, rule, r)
+		return matchStructuralRuleAs(parsed, rule, r, nil)
 	})
 }
 
-// matchStructuralRuleAs is MatchStructuralRule under one reading.
-func matchStructuralRuleAs(parsed *ParsedCommand, rule StructuralRule, r quoteReading) bool {
+// matchStructuralRuleHome is matchStructuralRuleGated with the home folder
+// read in its other spellings (#5354). The structural analyzer calls it with
+// the evaluation's home folder.
+//
+// The packs write a path under the home folder as `~/…`. The shell reaches
+// the same file through `$HOME/…`, `${HOME}/…` and the folder's absolute
+// path, and a tilde pattern matched none of them: on an install that enforces
+// by list, `cat $HOME/.ssh/id_rsa` was recorded where `cat ~/.ssh/id_rsa` was
+// stopped (0 of 36 respelled rows of the starter list held).
+//
+// So a rule with a tilde pattern is evaluated a second time. There each tilde
+// pattern is compared with the argument's leading home folder written `~`
+// (homeSpelling.read). Every other pattern, and every argument that does not
+// start with the home folder, reads as written, so the second evaluation
+// differs from the first only where a tilde pattern meets one of those
+// spellings.
+//
+// The two are joined as combineReadings joins: a restricting rule fires if
+// either fires, an ALLOW only if both do. Negation, an ALLOW's every-argument
+// check and args_none's carve-out and veto all sit inside one evaluation. The
+// first is main's, byte for byte, so no rule decides weaker than it did.
+//
+// What it does not read: another account's home folder, a home folder the
+// engine does not know written as an absolute path, a variable holding the
+// path whose own value starts with $HOME (`K=$HOME/x; cat $K`: the
+// materializer binds constants only), and on Windows the MSYS drive form.
+func matchStructuralRuleHome(parsed *ParsedCommand, rule StructuralRule, twoWays bool, home *homeSpelling) bool {
+	got := matchStructuralRuleGated(parsed, rule, twoWays)
+	adds := restrictingDecision(rule.Decision)
+	if got == adds || home == nil || !hasTildeGlob(rule.ArgsAny, rule.ArgsNone) {
+		// A firing that adds is already "either", and a miss that would have
+		// taken a finding away already fails "both".
+		return got
+	}
+	twoWays = twoWays || globsHaveBackslash(rule.ArgsAny, rule.ArgsNone)
+	return combineReadingsIf(twoWays, adds, func(r quoteReading) bool {
+		return matchStructuralRuleAs(parsed, rule, r, home)
+	})
+}
+
+// matchStructuralRuleAs is MatchStructuralRule under one reading. home is nil
+// for the evaluation as written, and the home folder for the second one
+// (matchStructuralRuleHome).
+func matchStructuralRuleAs(parsed *ParsedCommand, rule StructuralRule, r quoteReading, home *homeSpelling) bool {
 	if parsed == nil {
 		return false
 	}
@@ -97,7 +139,7 @@ func matchStructuralRuleAs(parsed *ParsedCommand, rule StructuralRule, r quoteRe
 
 	// Check each segment for command-level predicates.
 	for _, seg := range segments {
-		if matchSegment(seg, rule, r) {
+		if matchSegment(seg, rule, r, home) {
 			matched = true
 			break
 		}
@@ -112,8 +154,9 @@ func matchStructuralRuleAs(parsed *ParsedCommand, rule StructuralRule, r quoteRe
 // so that under-specified rules (e.g. MCP-only rules loaded into the shell
 // pipeline) do not spuriously match every command.
 //
-// r is the reading the argument globs take (#5049).
-func matchSegment(seg CommandSegment, rule StructuralRule, r quoteReading) bool {
+// r is the reading the argument globs take (#5049), and home the home folder
+// a tilde glob also reads in its other spellings (#5354), nil for as written.
+func matchSegment(seg CommandSegment, rule StructuralRule, r quoteReading, home *homeSpelling) bool {
 	// Guard: a structural rule with no shell constraints defined should not
 	// match any shell command. This prevents MCP-pack rules whose non-shell
 	// fields (args_match, tool_name_regex, etc.) are silently dropped by the
@@ -192,7 +235,7 @@ func matchSegment(seg CommandSegment, rule StructuralRule, r quoteReading) bool 
 		for _, arg := range seg.Args {
 			ok := false
 			for _, pattern := range rule.ArgsAny {
-				if matchArgGlobAs(arg, pattern, r) {
+				if matchArgGlobHome(arg, pattern, r, home) {
 					ok = true
 					break
 				}
@@ -215,10 +258,10 @@ func matchSegment(seg CommandSegment, rule StructuralRule, r quoteReading) bool 
 	if len(rule.ArgsAny) > 0 {
 		found := false
 		for _, arg := range seg.Args {
-			if operandCarveOut && argMatchesAny(arg, rule.ArgsNone, r) {
+			if operandCarveOut && argMatchesAny(arg, rule.ArgsNone, r, home) {
 				continue
 			}
-			if argMatchesAny(arg, rule.ArgsAny, r) {
+			if argMatchesAny(arg, rule.ArgsAny, r, home) {
 				found = true
 				break
 			}
@@ -232,7 +275,7 @@ func matchSegment(seg CommandSegment, rule StructuralRule, r quoteReading) bool 
 	if len(rule.ArgsNone) > 0 && !operandCarveOut {
 		for _, arg := range seg.Args {
 			for _, pattern := range rule.ArgsNone {
-				if matchArgGlobAs(arg, pattern, r) {
+				if matchArgGlobHome(arg, pattern, r, home) {
 					return false
 				}
 			}
@@ -492,9 +535,9 @@ func stringInList(s string, list []string) bool {
 	return false
 }
 
-func argMatchesAny(arg string, patterns []string, r quoteReading) bool {
+func argMatchesAny(arg string, patterns []string, r quoteReading, home *homeSpelling) bool {
 	for _, pattern := range patterns {
-		if matchArgGlobAs(arg, pattern, r) {
+		if matchArgGlobHome(arg, pattern, r, home) {
 			return true
 		}
 	}

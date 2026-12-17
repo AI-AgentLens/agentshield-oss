@@ -86,6 +86,10 @@ const configGuardRuleID = "config-file-guard"
 // shell's does (#5095, policy.LeadKeptRecord), and keeps the rules, reasons
 // and taxonomy that fired after it. Evidence only: the decision is the same
 // selfProtectionDecided reading as before.
+//
+// After self-protection, the policy's enforce_rules (#5302): a BLOCK a listed
+// rule decided stays BLOCK, led by policy.EnforceRulesRuleID
+// (applyModeKeepingEnforced).
 func (e *PolicyEvaluator) ApplyModeKeepingSelfProtection(r MCPEvalResult, mode, toolName string, arguments map[string]interface{}) MCPEvalResult {
 	if mode == "audit-only" && r.Decision == policy.DecisionBlock {
 		if keep, why := e.selfProtectionDecided(toolName, arguments, r.TriggeredRules); keep {
@@ -93,7 +97,7 @@ func (e *PolicyEvaluator) ApplyModeKeepingSelfProtection(r MCPEvalResult, mode, 
 			return r
 		}
 	}
-	return applyMCPModeDowngrade(r, mode)
+	return e.applyModeKeepingEnforced(r, mode)
 }
 
 // selfProtectionDecided is the keep's reading for the tool-call surfaces: a

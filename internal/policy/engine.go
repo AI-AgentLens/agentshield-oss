@@ -27,6 +27,10 @@ type Engine struct {
 	// command just as the analyzer pipeline does.
 	regexCache       map[string]*regexlit.Matcher
 	intentClassifier *analyzer.IntentClassifier // honored by matchRule's regex-fallback path
+	// trustedSource is the trusted-download lowering (#4317) for the
+	// regex-only fallback path; the pipeline path carries its own on the
+	// registry (BuildAnalyzerPipeline).
+	trustedSource *analyzer.TrustedSource
 	// mode controls whether interrupting decisions (BLOCK / REQUIRE_APPROVAL)
 	// actually fire or get downgraded to AUDIT. Empty or "enforce" preserves
 	// the historical behavior. "audit-only" downgrades — see issue #1952.
@@ -47,6 +51,16 @@ type Engine struct {
 	// psRules are the rules with a powershell match (ADR-001 step 5), which
 	// only EvaluateFacts reads. Compiled once, here, by NewEngine.
 	psRules []factsRule
+	// dryRunOff turns the dry-run reading off (#3798, EvaluateDryRun). The
+	// zero value is on: SetDryRun(false) is the kill switch.
+	dryRunOff bool
+	// readingsUsed is how many reading layers have rewritten the text on
+	// the path that reached this engine copy, and readingsAllOn marks the
+	// one pass that applies every rewrite (ADR-005, #5396). Both live on a
+	// per-branch copy of the engine (withReading, evaluateReadings), never
+	// on the shared engine, so nothing outlives an evaluation.
+	readingsUsed  int
+	readingsAllOn bool
 }
 
 // SelfProtectionKeep is the audit-only keep rule's signature (#4337 review
@@ -72,6 +86,7 @@ func NewEngine(p *Policy) (*Engine, error) {
 		homeDir:          homeDir,
 		regexCache:       make(map[string]*regexlit.Matcher),
 		intentClassifier: analyzer.NewIntentClassifier(),
+		trustedSource:    trustedSource(p),
 	}
 	// A powershell rule that cannot load fails the engine, as an unknown
 	// intent label fails the pipeline: a silently dropped rule decides
@@ -232,6 +247,20 @@ func (e *Engine) WithoutProtectedPath(pattern string) *Engine {
 	return &c
 }
 
+// withoutTrustedSource is e with the trusted-download lowering (#4317) off on
+// both evaluation paths: the registry's and the regex-only fallback's.
+//
+// The lowering reads the command as written and lowers only when that text
+// is nothing but a plain download and its interpreter. An evaluation of text
+// that is not the command as written (a text the dry run recovered) cannot
+// make that claim for the command, so it is made with this engine.
+func (e *Engine) withoutTrustedSource() *Engine {
+	c := *e
+	c.trustedSource = nil
+	c.registry = e.registry.WithoutTrustedSource()
+	return &c
+}
+
 func (e *Engine) Evaluate(command string, paths []string) EvalResult {
 	return e.EvaluateWithParsed(command, paths, nil)
 }
@@ -253,9 +282,15 @@ func (e *Engine) EvaluateWithParsed(command string, paths []string, parsed *anal
 // EvaluateCaseFold, #4289's, see EvaluateQuotedFlags, #4873's, see
 // EvaluateQuotedCommandWords, #4387's, see EvaluatePrivateAlias, #4540's, see
 // EvaluateANSICNUL, #4610's, see EvaluateStderrRedirect, #4598's, see
-// EvaluateZshReading, and #5093's, see EvaluateLiteralDollar.
+// EvaluateZshReading, #5093's, see EvaluateLiteralDollar, #5339's, see
+// EvaluateLeadingComment, and #3798's, see EvaluateDryRun, the outermost.
+//
+// The rules beneath a protected-path BLOCK are appended here, to the result
+// the outermost reading layer returned, and nowhere below (#5329, see
+// withRulesBeneath): the record EvaluateDryRun returns is a prefix of this
+// one, and the decision is the same.
 func (e *Engine) EvaluateWithParsedCwd(command string, paths []string, parsed *analyzer.ParsedCommand, cwd string) EvalResult {
-	return e.EvaluateLiteralDollar(command, paths, parsed, cwd, LiteralDollarStricter)
+	return withRulesBeneath(e.EvaluateDryRun(command, paths, parsed, cwd, e.dryRunMode()))
 }
 
 // PrivateAliasMode selects how an evaluation treats the macOS `/private`
@@ -331,7 +366,7 @@ func (e *Engine) EvaluatePrivateAlias(command string, paths []string, parsed *an
 		return e.EvaluateQuotedCommandWords(command, paths, parsed, cwd, QuotedCommandWordsStricter)
 	}
 	short, shortPaths, shortCwd, changed := privateAliasReading(command, paths, cwd)
-	if mode == PrivateAliasOn {
+	if mode == PrivateAliasOn || e.readingsAllOn {
 		if !changed {
 			return e.EvaluateQuotedCommandWords(command, paths, parsed, cwd, QuotedCommandWordsStricter)
 		}
@@ -342,7 +377,9 @@ func (e *Engine) EvaluatePrivateAlias(command string, paths []string, parsed *an
 		return asWritten
 	}
 	// parsed is the tree of the as-written text; every analyzer re-parses.
-	return stricterResult(asWritten, e.EvaluateQuotedCommandWords(short, shortPaths, nil, shortCwd, QuotedCommandWordsStricter))
+	return e.withReading(asWritten, func(r *Engine) EvalResult {
+		return r.EvaluateQuotedCommandWords(short, shortPaths, nil, shortCwd, QuotedCommandWordsStricter)
+	})
 }
 
 // privateAliasReading is the input of the short reading: command, paths and
@@ -449,22 +486,60 @@ const (
 // Both evaluation paths get it, because the rewrite is text: the analyzer
 // pipeline and the regex-only fallback (an engine with no registry).
 func (e *Engine) EvaluateQuotedFlags(command string, paths []string, parsed *analyzer.ParsedCommand, cwd string, mode QuotedFlagsMode) EvalResult {
-	asWritten := e.EvaluateCaseFold(command, paths, parsed, cwd, CaseFoldStricter)
 	if mode == QuotedFlagsOff {
-		return asWritten
+		return e.EvaluateCaseFold(command, paths, parsed, cwd, CaseFoldStricter)
 	}
-	result := asWritten
+	var readings []func(*Engine) EvalResult
 	// parsed is the tree of the as-written text; every analyzer re-parses.
 	// paths stay the as-written argv paths: the rewrites touch no path word,
 	// and these readings can only raise the result.
 	if bare := shellparse.UnquoteFlagWords(command); bare != "" {
-		result = stricterResult(result, e.EvaluateCaseFold(bare, paths, nil, cwd, CaseFoldStricter))
+		readings = append(readings, func(r *Engine) EvalResult { return r.EvaluateCaseFold(bare, paths, nil, cwd, CaseFoldStricter) })
 	}
 	// #4623: git's `-C <dir>` / `-c k=v` put a separate word before the
 	// subcommand, so `git -C /repo commit -n` read as subcommand "/repo". The
 	// same stricter-of-two construction, on the text without those options.
-	if noGlobals := shellparse.StripGitGlobalOptions(command); noGlobals != "" {
-		result = stricterResult(result, e.EvaluateCaseFold(noGlobals, paths, nil, cwd, CaseFoldStricter))
+	//
+	// #5297: every other subcommand program's value-taking global options do
+	// the same (`kubectl -n prod delete namespace prod` read as subcommand
+	// "prod"). One parse gives both readings. gitOnly is exactly the #4623
+	// reading and is evaluated as before; the reading that also cuts the other
+	// programs' options runs only when it differs, so a command with options
+	// of one kind pays one evaluation (git's alone: main's, unchanged; two
+	// when an option sits inside another's value, see
+	// shellparse.outermostGlobalOptionSpans) and a command with both kinds
+	// keeps main's git reading byte for byte (stricterResult is not monotone
+	// across two different texts, so dropping it could decide below main).
+	//
+	// The #5297 reading gets no argv paths. It cuts path words
+	// (`--kubeconfig <file>`), and the as-written paths would then be checked
+	// against a text that no longer shows the slot that consumes them: the
+	// designated consumer `kubectl --kubeconfig ~/.kube/config get pods`
+	// (AUDIT, protected-path-consumer) read as a protected-path BLOCK. Every
+	// path decision is the as-written evaluation's, which still runs on the
+	// real argv; this reading exists for the rules that read the subcommand.
+	all, gitOnly := shellparse.StripSubcommandGlobalOptions(command)
+	if gitOnly != "" {
+		readings = append(readings, func(r *Engine) EvalResult { return r.EvaluateCaseFold(gitOnly, paths, nil, cwd, CaseFoldStricter) })
+	}
+	if all != "" && all != gitOnly {
+		readings = append(readings, func(r *Engine) EvalResult { return r.EvaluateCaseFold(all, nil, nil, cwd, CaseFoldStricter) })
+	}
+	// The all-rewrites pass (ADR-005) takes this layer's readings and the
+	// as-written text: stripping a value-taking option can remove what a rule
+	// matches (`kubectl --kubeconfig <file>`), which broke that pass in the
+	// review. The readings stay siblings, as in the tree: no path ever
+	// applies two of them.
+	if e.readingsAllOn && len(readings) > 0 {
+		result := e.EvaluateCaseFold(command, paths, parsed, cwd, CaseFoldStricter)
+		for _, rd := range readings {
+			result = stricterOf(result, func() EvalResult { return rd(e) })
+		}
+		return result
+	}
+	result := e.EvaluateCaseFold(command, paths, parsed, cwd, CaseFoldStricter)
+	for _, rd := range readings {
+		result = e.withReading(result, rd)
 	}
 	return result
 }
@@ -549,6 +624,20 @@ func (e *Engine) EvaluateCaseFold(command string, paths []string, parsed *analyz
 		return e.evaluateProgramPaths(command, paths, parsed, cwd, ProgramPathsStricter, false)
 	}
 	folded := pathnorm.FoldPathCase(command)
+	// The all-rewrites pass (ADR-005) keeps both spellings here. Folding is
+	// the rewrite that can break a match the other rewrites made: rules that
+	// match a vendor's capitals (`.azure/accessTokens.json`) or macOS's
+	// `/System/Volumes/Data`. With the folded text alone, the pass lowered
+	// `scp$'\0x' ~<login>/.azure/accessTokens.json …; : ${(U)HOME}` from
+	// BLOCK to AUDIT (ADR-005 review). So it reads both and combines them
+	// with caseFoldResult, as the tree does: one more evaluation.
+	if e.readingsAllOn && mode == CaseFoldStricter {
+		asWritten := e.evaluateProgramPaths(command, paths, parsed, cwd, ProgramPathsStricter, false)
+		if folded == "" {
+			return asWritten
+		}
+		return caseFoldResult(asWritten, e.evaluateProgramPaths(folded, paths, nil, cwd, ProgramPathsStricter, true))
+	}
 	if mode == CaseFoldOn {
 		if folded == "" {
 			return e.evaluateProgramPaths(command, paths, parsed, cwd, ProgramPathsStricter, true)
@@ -563,7 +652,17 @@ func (e *Engine) EvaluateCaseFold(command string, paths []string, parsed *analyz
 	// the folded reading compares them to protected_paths case-insensitively,
 	// which is the same answer folding them would give. parsed is dropped: it
 	// is the tree of the as-written text, and every analyzer re-parses.
-	return caseFoldResult(asWritten, e.evaluateProgramPaths(folded, paths, nil, cwd, ProgramPathsStricter, true))
+	//
+	// The folded reading spends one rewrite of the path's budget (ADR-005).
+	// It is combined by caseFoldResult, not withReading's stricterOf: on a
+	// BLOCK tie it can keep the folded reading's richer record (ADR-004).
+	if !unboundedReadings && e.readingsUsed >= maxRewritesPerPath {
+		asWritten.readingsCut = true
+		return asWritten
+	}
+	child := *e
+	child.readingsUsed++
+	return caseFoldResult(asWritten, child.evaluateProgramPaths(folded, paths, nil, cwd, ProgramPathsStricter, true))
 }
 
 // caseFoldResult picks between the as-written and the folded evaluation. The
@@ -579,6 +678,12 @@ func (e *Engine) EvaluateCaseFold(command string, paths []string, parsed *analyz
 // is identical by construction, so this can only add evidence to a receipt,
 // never change a verdict or drop a rule the as-written evaluation named.
 func caseFoldResult(asWritten, folded EvalResult) EvalResult {
+	r := pickCaseFold(asWritten, folded)
+	r.readingsCut = asWritten.readingsCut || folded.readingsCut
+	return r
+}
+
+func pickCaseFold(asWritten, folded EvalResult) EvalResult {
 	ra, rf := preDowngradeRank(asWritten), preDowngradeRank(folded)
 	if ra >= 0 && rf > ra {
 		return folded // == stricterResult(asWritten, folded)
@@ -686,6 +791,13 @@ func (e *Engine) EvaluateProgramPaths(command string, paths []string, parsed *an
 // tokens case-insensitively. Only EvaluateCaseFold sets it, and only for the
 // folded text.
 func (e *Engine) evaluateProgramPaths(command string, paths []string, parsed *analyzer.ParsedCommand, cwd string, mode ProgramPathMode, foldCase bool) EvalResult {
+	if e.readingsAllOn && mode == ProgramPathsStricter {
+		if e.registry == nil || !mayHaveProgramPaths(command, parsed) {
+			mode = ProgramPathsOff
+		} else {
+			mode = ProgramPathsOn
+		}
+	}
 	switch mode {
 	case ProgramPathsOff:
 		return e.evaluate(command, paths, parsed, cwd, false, foldCase)
@@ -698,8 +810,7 @@ func (e *Engine) evaluateProgramPaths(command string, paths []string, parsed *an
 	if e.registry == nil || !mayHaveProgramPaths(command, parsed) {
 		return off
 	}
-	on := e.evaluate(command, paths, parsed, cwd, true, foldCase)
-	return stricterResult(off, on)
+	return e.withReading(off, func(r *Engine) EvalResult { return r.evaluate(command, paths, parsed, cwd, true, foldCase) })
 }
 
 // stricterResult returns on when its decision is STRICTLY more restrictive than
@@ -721,12 +832,113 @@ func (e *Engine) evaluateProgramPaths(command string, paths []string, parsed *an
 // because the downgrade is monotone, the returned Decision still never falls
 // below OFF's.
 func stricterResult(off, on EvalResult) EvalResult {
+	r := pickStricter(off, on)
+	r.readingsCut = off.readingsCut || on.readingsCut
+	return r
+}
+
+func pickStricter(off, on EvalResult) EvalResult {
 	ro, rn := preDowngradeRank(off), preDowngradeRank(on)
 	if ro < 0 || rn <= ro {
 		return keptOnTie(off, on)
 	}
 	return on
 }
+
+// stricterOf is stricterResult(off, on()) that does not evaluate on when off
+// is a BLOCK that stands: Decision BLOCK and no OriginalDecision, the same
+// test LiteralDollar's layer has made since #5093 (#5397).
+//
+// It returns exactly what stricterResult would, whatever on would have been,
+// so no decision and no record changes. For such an off, preDowngradeRank is
+// 3, the top of the order, so stricterResult can never pick on (rn <= ro) and
+// returns keptOnTie(off, on). keptOnTie returns picked unchanged unless
+// picked.OriginalDecision is BLOCK, and off's is empty. That holds in every
+// mode: in enforce mode nothing carries an OriginalDecision, and in
+// audit-only a BLOCK with none is one the keep or enforce_rules already let
+// stand. An audit-only BLOCK that was lowered arrives as AUDIT with
+// OriginalDecision BLOCK and is not short-cut, because keptOnTie may still
+// raise it from on's keep.
+//
+// Why it matters: the reading layers are nested, so each one that applies
+// evaluates both texts through every layer below it, and a command padded
+// with statements that trip the layers costs 2^k full evaluations. Before
+// this, ten of the twelve layers kept evaluating after the as-written text
+// had already BLOCKed, and a 1,705-byte command that BLOCKs on its first
+// statement outlasted Codex's hook budget, whose fail-safe answer is AUDIT.
+//
+// Not for caseFoldResult: on a BLOCK tie it can return the folded reading's
+// record (a strict superset), so the folded evaluation is needed there.
+func stricterOf(off EvalResult, on func() EvalResult) EvalResult {
+	if !eagerReadings && off.Decision == DecisionBlock && off.OriginalDecision == "" {
+		return off
+	}
+	return stricterResult(off, on())
+}
+
+// maxRewritesPerPath bounds how many reading layers may rewrite the text on
+// one evaluation path (ADR-005, #5396). The layers are nested, so without a
+// bound a command that trips k of them cost 2^k full evaluations: 513 for a
+// 170-byte command built to trip them all, and an evasion only a reading
+// catches, padded to about 450 bytes, outlasted Codex's hook budget. With
+// the bound, the paths with at most two rewrites are evaluated as before,
+// and evaluateReadings adds the one path that applies every rewrite: about
+// k*k/2 evaluations, and a new layer adds k, not a doubling.
+//
+// Measured before choosing 2 (ADR-005): on 50,886 probes that stack two or
+// three evasions on every BLOCK rule's true positives (19,106 of them raised
+// by a reading), singles alone lowered 3,989 decisions, singles plus the
+// all-rewrites path 18, and pairs plus the all-rewrites path none; pairs
+// alone lowered 28 of a 1-in-7 sample. The inline tests and 3,417 recorded
+// commands lowered nothing under any of them. A command that trips at most
+// two layers on every path is evaluated exactly as without a bound.
+const maxRewritesPerPath = 2
+
+// unboundedReadings lifts maxRewritesPerPath, so a test can compare the
+// bounded composition with the full tree (reading_budget_test.go).
+var unboundedReadings bool
+
+// withReading is a reading layer's combine step: asWritten, the layer's
+// as-written result, and rewritten, its reading evaluated through the
+// layers below on the engine copy it is handed. The copy has spent one
+// rewrite. A path that has spent maxRewritesPerPath does not evaluate the
+// reading: it returns asWritten marked readingsCut, and evaluateReadings
+// covers what was cut with the all-rewrites pass.
+func (e *Engine) withReading(asWritten EvalResult, rewritten func(*Engine) EvalResult) EvalResult {
+	if !unboundedReadings && e.readingsUsed >= maxRewritesPerPath {
+		asWritten.readingsCut = true
+		return asWritten
+	}
+	child := *e
+	child.readingsUsed++
+	return stricterOf(asWritten, func() EvalResult { return rewritten(&child) })
+}
+
+// evaluateReadings evaluates one text through the reading layers: the
+// bounded tree, then, only when the bound cut a reading, the path that
+// applies every rewrite (each layer in its On mode), keeping the stricter
+// result. A text whose paths all stay within the bound is evaluated exactly
+// as before ADR-005. The dry run calls it for the command and for each text
+// it recovers.
+func (e *Engine) evaluateReadings(command string, paths []string, parsed *analyzer.ParsedCommand, cwd string) EvalResult {
+	r := e.EvaluateLeadingComment(command, paths, parsed, cwd, LeadingCommentSkip)
+	if !r.readingsCut {
+		return r
+	}
+	r.readingsCut = false
+	return stricterOf(r, func() EvalResult {
+		all := *e
+		all.readingsAllOn = true
+		a := all.EvaluateLeadingComment(command, paths, parsed, cwd, LeadingCommentSkip)
+		a.readingsCut = false
+		return a
+	})
+}
+
+// eagerReadings makes stricterOf evaluate on every time, as every layer did
+// before #5397. Only the equivalence test sets it, to show the short cut
+// returns what the full evaluation returns (reading_block_shortcut_test.go).
+var eagerReadings bool
 
 // keptOnTie is the audit-only tie rule of every layer that picks one of two
 // readings of a command (stricterResult, caseFoldResult). picked is the
@@ -742,7 +954,9 @@ func stricterResult(off, on EvalResult) EvalResult {
 // same way, picks the same one on the tie and returns it as BLOCK with the
 // same record. So it never reaches above enforce, and in enforce mode,
 // where nothing carries an OriginalDecision, it never applies. Any other
-// pair is returned as picked.
+// pair is returned as picked. other may also be a BLOCK the policy's
+// enforce_rules kept (#5302): a listed rule decided it in other's reading
+// only, and with the listed rules alone that reading still BLOCKs.
 //
 // The record names why picked's BLOCK stands (#5089). picked was lowered, so
 // the keep accepted none of its rules: it stands for what kept other, which
@@ -759,7 +973,9 @@ func keptOnTie(picked, other EvalResult) EvalResult {
 		return picked
 	}
 	picked.Decision, picked.OriginalDecision = DecisionBlock, ""
-	picked = keptForSelfProtection(picked, other.kept.why)
+	// Under other's lead id: a BLOCK the policy's enforce_rules kept raises
+	// picked under EnforceRulesRuleID, not as self-protection (#5302).
+	picked = keptUnder(picked, other.kept.by, other.kept.why)
 	picked.Explanation = buildExplanation(picked)
 	return picked
 }
@@ -972,21 +1188,44 @@ func (e *Engine) evaluate(command string, paths []string, parsed *analyzer.Parse
 // decided: the pipeline already saw every rule. The second result is the
 // reason r is kept, for its record (maskedKeptReason, #5089): r's own rule is
 // the protected-path one, which is not why it stands.
-func (e *Engine) keepsMaskedSelfProtectionBlock(command string, r EvalResult, paths []string, parsed *analyzer.ParsedCommand, cwd string, resolve, foldCase bool) (bool, string) {
-	if e.mode != "audit-only" || r.Decision != DecisionBlock || e.selfProtectionKeep == nil {
-		return false, ""
+//
+// The rest of the evaluation applies the policy's enforce_rules too (#5302),
+// so m also stands when a listed rule decided it there: the returned keptFor
+// says which keep held (by), and why.
+//
+// The third result is the rules that decided BLOCK in m, kept or lowered, for
+// r's record (#5329): it is returned whenever m was evaluated, and is empty
+// when it was not.
+func (e *Engine) keepsMaskedSelfProtectionBlock(command string, r EvalResult, paths []string, parsed *analyzer.ParsedCommand, cwd string, resolve, foldCase bool) (keptFor, bool, rulesBeneath) {
+	if e.mode != "audit-only" || r.Decision != DecisionBlock || (e.selfProtectionKeep == nil && len(e.policy.EnforceRules) == 0) {
+		return keptFor{}, false, rulesBeneath{}
 	}
 	m := e.evaluateFrom(command, paths, parsed, cwd, resolve, foldCase, false)
+	beneath := rulesBeneathOf(m)
 	if m.Decision != DecisionBlock {
-		return false, ""
+		return keptFor{}, false, beneath
 	}
-	return true, e.maskedKeptReason(command, m)
+	if m.kept.by == EnforceRulesRuleID {
+		return keptFor{why: m.kept.why, by: EnforceRulesRuleID}, true, beneath
+	}
+	return keptFor{why: e.maskedKeptReason(command, m)}, true, beneath
 }
 
 // evaluateFrom is evaluate. protectedFirst false skips the protected-path
 // check that returns before the pipeline, for keepsMaskedSelfProtectionBlock
 // alone; the post-pass on materialized paths still runs.
+// fullEvaluationSeen, when set, is called once for each full evaluation: each
+// call of evaluateFrom, the leaf every reading layer ends in. A reading that
+// applies evaluates the as-written and the rewritten text through every layer
+// below it, so the number of full evaluations per command doubles with each
+// nested reading that fires. Only the reading-cost fitness function sets it
+// (reading_cost_fitness_test.go, #5396); production leaves it nil.
+var fullEvaluationSeen func()
+
 func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.ParsedCommand, cwd string, resolve, foldCase, protectedFirst bool) EvalResult {
+	if fullEvaluationSeen != nil {
+		fullEvaluationSeen()
+	}
 	// Every return path goes through finish() so the issue #1952 mode
 	// downgrade and the explanation-building are applied uniformly. Doing
 	// this inside the function (rather than at each return site) is what
@@ -997,6 +1236,10 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 		TriggeredRules: []string{},
 		Reasons:        []string{},
 		TaxonomyRefs:   []string{},
+	}
+	if result.Decision == DecisionBlock {
+		// A policy whose default is BLOCK: no rule decided (#5302).
+		blockDecidedBy(&result, false)
 	}
 	// A protected path used only by its designated consumer (ssh -i, kubectl
 	// --kubeconfig, …) is recorded, not blocked — see consumers.go. Decided
@@ -1025,7 +1268,7 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 	// closure that reads them, because a Go closure cannot forward-reference
 	// a variable declared later in the same function body.
 	var uniDecision Decision
-	var uniRules, uniReasons []string
+	var uniRules, uniReasons, uniBlockRules []string
 	// protectedOn is the path list a protected_paths match decided a BLOCK on
 	// (the argv paths, or the substitution analyzer's materialized paths), for
 	// the audit-only keep rule (#4424). nil when no such match decided.
@@ -1050,6 +1293,10 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 		// The taxonomy follows the rule ids: a Unicode rule that has a node
 		// (unicodeTaxonomy, #4560 — today only unicode-zero-width) carries it
 		// wherever its id is recorded, and the rest contribute none.
+		//
+		// Only the block-severity categories decide a Unicode BLOCK
+		// (uniBlockRules, #5302): the audit-severity ones are recorded under
+		// it.
 		if len(uniRules) > 0 {
 			switch {
 			case decisionSeverity(uniDecision) > decisionSeverity(r.Decision):
@@ -1057,10 +1304,17 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 				r.TriggeredRules = append([]string{}, uniRules...)
 				r.Reasons = append([]string{}, uniReasons...)
 				r.TaxonomyRefs = addUnicodeTaxonomy(nil, uniRules)
+				r.deciders = nil
+				if r.Decision == DecisionBlock {
+					blockDecidedBy(&r, false, uniBlockRules...)
+				}
 			case decisionSeverity(uniDecision) == decisionSeverity(r.Decision):
 				r.TriggeredRules = append(r.TriggeredRules, uniRules...)
 				r.Reasons = append(r.Reasons, uniReasons...)
 				r.TaxonomyRefs = addUnicodeTaxonomy(r.TaxonomyRefs, uniRules)
+				if r.Decision == DecisionBlock {
+					blockDecidedBy(&r, true, uniBlockRules...)
+				}
 			}
 		}
 		// Read before applyModeDowngrade: in audit-only mode a BLOCK arrives
@@ -1089,15 +1343,33 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 		// command, the keep is asked of the rest of the evaluation (#4429).
 		// A BLOCK kept for a reason none of its rules states leads with that
 		// reason (keptForSelfProtection, #5089).
+		//
+		// The policy's enforce_rules keep a BLOCK a listed rule decided
+		// (#5302), after self-protection: a BLOCK both keep is recorded as
+		// self-protection. A listed rule among r's own deciders comes before
+		// one the masked evaluation found, so the record names r's own.
 		kept, why := e.keepsSelfProtectionBlock(command, r, protectedOn, cwd, foldCase)
+		var masked keptFor
+		var beneath rulesBeneath
+		maskedKept := false
 		if !kept && decidedBeforePipeline {
-			kept, why = e.keepsMaskedSelfProtectionBlock(command, r, paths, parsed, cwd, resolve, foldCase)
+			masked, maskedKept, beneath = e.keepsMaskedSelfProtectionBlock(command, r, paths, parsed, cwd, resolve, foldCase)
+			if maskedKept && masked.by == "" {
+				kept, why = true, masked.why
+			}
 		}
-		if kept {
+		switch {
+		case kept:
 			r = e.keptRecord(command, r, why)
-		} else {
-			r = applyModeDowngrade(r, e.mode)
+		case maskedKept && len(e.enforcedDeciders(r)) == 0:
+			r = keptUnder(r, masked.by, masked.why)
+		default:
+			r = e.applyMode(r)
 		}
+		// The rules the rest of the evaluation decided BLOCK with ride along
+		// for EvaluateWithParsedCwd to append, once the reading layers have
+		// picked a result (#5329, rules_beneath.go). Nothing reads them here.
+		r.beneath = beneath
 		notes := make([]string, 0, 2)
 		if consumerNote != "" {
 			notes = append(notes, consumerNote)
@@ -1126,6 +1398,16 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 	// restrictive-wins against the protected-path check and RunAll/fallback,
 	// instead of short-circuiting them.
 	uniScan := unicheck.Scan(command)
+	if pos := bareCarriageReturn(command); pos >= 0 {
+		uniScan.Clean = false
+		uniScan.Threats = append(uniScan.Threats, unicheck.Threat{
+			Category:    "control-char",
+			Description: "Carriage return U+000D inside a line: a shell reads it as an ordinary character, so text after it that looks like a comment still runs, and a terminal draws over what came before",
+			Position:    pos,
+			Codepoint:   "U+000D",
+			Severity:    "block",
+		})
+	}
 	if !uniScan.Clean {
 		hasBlockLevel := false
 		for _, threat := range uniScan.Threats {
@@ -1133,6 +1415,7 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 			uniReasons = append(uniReasons, threat.Description)
 			if threat.Severity == "block" {
 				hasBlockLevel = true
+				uniBlockRules = append(uniBlockRules, "unicode-"+threat.Category)
 			}
 		}
 		if hasBlockLevel {
@@ -1156,6 +1439,7 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 					on, rule = besides, r
 				}
 			}
+			blockDecidedBy(&result, false, ProtectedPathRuleID)
 			result.Decision = DecisionBlock
 			result.TriggeredRules = append(result.TriggeredRules, ProtectedPathRuleID)
 			result.Reasons = append(result.Reasons, fmt.Sprintf("Access to protected path denied: %s", rule))
@@ -1186,6 +1470,12 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 		// the audit event. The protected-path post-pass below can add a rule
 		// with no taxonomy — that's fine, it just contributes no ref.
 		result.TaxonomyRefs = combined.TaxonomyRefs
+		// The combiner records only the winning decision's rules, so at a
+		// BLOCK they are its deciders (#5302).
+		result.deciders = nil
+		if result.Decision == DecisionBlock {
+			blockDecidedBy(&result, false, combined.TriggeredRules...)
+		}
 		// #3995: the notes the stages left on the context ride out with the
 		// verdict. Read after RunAll; nothing decides on them.
 		result.Notes = ctx.Notes
@@ -1215,12 +1505,27 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 				}
 			}
 			if blocked {
+				// It raises onto whatever the pipeline decided: onto an AUDIT
+				// record its rules only recorded, so this id alone decides
+				// (#5302); onto a BLOCK it adds to the deciders.
+				blockDecidedBy(&result, result.Decision == DecisionBlock, "protected-path-via-substitution")
 				result.Decision = DecisionBlock
 				result.TriggeredRules = append(result.TriggeredRules, "protected-path-via-substitution")
 				result.Reasons = append(result.Reasons, fmt.Sprintf("Access to protected path denied (resolved via variable substitution): %s", rule))
 				result.TaxonomyRefs = addProtectedPathTaxonomy(result.TaxonomyRefs, rule, e.sshReceiptHits(parsed, e.protectedPathHits(on, rule, cwd, true), cwd))
 				protectedOn = on
 			}
+		}
+		// The text a local shell carrier runs gets the same two checks
+		// (#5258, carrier_body.go): `bash -c "cat <protected>"` reads the
+		// file exactly as `cat <protected>` does. Asked only of a command
+		// nothing above BLOCKed, so a command main already BLOCKs keeps its
+		// record as it is. It can only raise.
+		if on, ok := e.raiseForCarrierBody(&result, command, parsed, cwd, resolve, foldCase); ok {
+			// The block is the event; a "recorded, not blocked" note for a
+			// slot elsewhere in the command would contradict it.
+			consumerNote = ""
+			protectedOn = on
 		}
 
 		// Assignment half of the consumer table (#3630): naming a protected
@@ -1427,6 +1732,19 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 			stmts, _ := analyzer.AttributionStatements(matchedCmd)
 			notes = analyzer.AppendNote(notes, analyzer.Note{Kind: analyzer.NoteDowngraded, Rule: rule.ID, Detail: "intent:" + strings.Join(analyzer.MatchedIntentLabels(e.intentClassifier, matchedCmd, stmts, analyzer.UnionIntentLabels(rule.Match.CommandIntentDowngrade, rule.Match.CommandIntentExclude)), ",")})
 		}
+		// Trusted download source (#4317), the twin of Registry.RunAll's pass
+		// on the pipeline path: a download-and-run rule is lowered to AUDIT,
+		// on the record, when the command only downloads from trusted hosts.
+		// It reads the whole command, never the form that matched: a rule
+		// can match one statement of a line whose other statements download
+		// from somewhere else.
+		if (dec == DecisionBlock || dec == DecisionRequireApproval) && e.trustedSource.Covers(rule.ID) {
+			if hosts, ok := e.trustedSource.TrustedHosts(command); ok {
+				dec = DecisionAudit
+				reason += analyzer.TrustedSourceReason(hosts)
+				notes = analyzer.AppendNote(notes, analyzer.Note{Kind: analyzer.NoteDowngraded, Rule: rule.ID, Detail: analyzer.TrustedSourceDetail(hosts)})
+			}
+		}
 		if !matched || decisionSeverity(dec) > decisionSeverity(bestDecision) {
 			bestDecision = dec
 			bestRules = []string{rule.ID}
@@ -1450,8 +1768,21 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 		result.TriggeredRules = bestRules
 		result.Reasons = bestReasons
 		result.TaxonomyRefs = analyzer.NormalizeTaxonomyRefs(bestTaxonomy)
+		// The winning severity's rules, as the combiner's (#5302).
+		result.deciders = nil
+		if result.Decision == DecisionBlock {
+			blockDecidedBy(&result, false, bestRules...)
+		}
 	}
 	result.Notes = notes
+
+	// The regex-only path's share of #5258 (carrier_body.go): without it,
+	// disabling the pipeline reopens the wrapped read. The variable-built half
+	// needs the substitution analyzer, here as at the top level.
+	if on, ok := e.raiseForCarrierBody(&result, command, parsed, cwd, resolve, foldCase); ok {
+		consumerNote = ""
+		protectedOn = on
+	}
 
 	return finish(result)
 }
@@ -1677,6 +2008,11 @@ func (e *Engine) matchRulePatternForm(command string, rule Rule) bool {
 				if reExcl := e.compiledRegex(excl); reExcl != nil && reExcl.MatchString(command) {
 					return false
 				}
+			}
+			// capture_key_material (#5210): the fallback twin of
+			// RegexAnalyzer.matchRegexRuleForm's gate, one definition.
+			if g := rule.Match.CaptureKeyMaterial; g != "" {
+				return analyzer.KeyMaterialCaptured(re.Regexp(), command, g)
 			}
 			return true
 		}

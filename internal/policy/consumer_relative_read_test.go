@@ -189,13 +189,15 @@ func TestConsumerSlotAccountsForItsOwnWordOnly_5021(t *testing.T) {
 	}
 }
 
-// Finding Z (#5021 P-c, pass 2) is a pinned gap, not closed here: a read
-// inside an executor whose text normalize does not read (`bash -c`) is no
-// protected-path read on its own, so a slot beside it decides the consumer's
-// AUDIT. `bash -c 'cat <key>'` alone from ~/.ssh is AUDIT too. Closing it is
-// Gary's decision (the options are in the PR); this pins today's behaviour so
-// a change to it is deliberate.
-func TestConsumerSlotBesideAnOpaqueExecutorIsAGap_5021(t *testing.T) {
+// Finding Z (#5021 P-c, pass 2) was a pinned gap: a read inside an executor
+// whose text normalize does not read (`bash -c`) was no protected-path read
+// on its own, so a slot beside it decided the consumer's AUDIT, and
+// `bash -c 'cat <key>'` alone from ~/.ssh was AUDIT too. Closing it was
+// Gary's decision, and he made it on 2026-12-05 (#5258): the engine now reads
+// the body of a local shell carrier (carrier_body.go), so both rows BLOCK as
+// the same read outside the executor does. The rows stay here so the gap
+// cannot reopen quietly.
+func TestConsumerSlotBesideALocalExecutorBlocks_5021(t *testing.T) {
 	home := t.TempDir()
 	testhome.Set(t, home)
 	ssh, key := "."+"ssh", "id_"+"rsa"
@@ -214,13 +216,16 @@ func TestConsumerSlotBesideAnOpaqueExecutorIsAGap_5021(t *testing.T) {
 		cmd  string
 		want Decision
 	}{
-		{"ssh -i ~/" + ssh + "/" + key + " host; bash -c 'cat " + key + "'", DecisionAudit},
-		{"bash -c 'cat " + key + "'", DecisionAudit},
-		// Positive control: the same read outside the executor.
+		{"ssh -i ~/" + ssh + "/" + key + " host; bash -c 'cat " + key + "'", DecisionBlock},
+		{"bash -c 'cat " + key + "'", DecisionBlock},
+		// The same read outside the executor, which BLOCKed before #5258 too.
 		{"ssh -i ~/" + ssh + "/" + key + " host; cat " + key, DecisionBlock},
+		// Control: the slot alone is still the consumer's AUDIT, wrapped or not.
+		{"ssh -i ~/" + ssh + "/" + key + " host", DecisionAudit},
+		{"bash -c 'ssh -i ~/" + ssh + "/" + key + " host'", DecisionAudit},
 	} {
 		if got := evalAt(engine, c.cmd, sshDir); got.Decision != c.want {
-			t.Errorf("%q from ~/.ssh: %v %v; want %v (the pinned gap; change it deliberately)", c.cmd, got.Decision, got.TriggeredRules, c.want)
+			t.Errorf("%q from ~/.ssh: %v %v; want %v", c.cmd, got.Decision, got.TriggeredRules, c.want)
 		}
 	}
 }

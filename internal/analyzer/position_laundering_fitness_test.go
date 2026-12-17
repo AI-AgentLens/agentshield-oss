@@ -272,7 +272,14 @@ func TestPositionExclusionCannotBeLaundered(t *testing.T) {
 	// same needle. The rule needs heredoc_body for the cat-heredoc note shape
 	// (an in_heredoc label would also downgrade its `tee <log> <<EOF` TP), and
 	// that is what puts it in this sweep.
-	const maxGrepUnseen = 60
+	//
+	// +35 (#5277): ts-block-history-tamper's seven TPs via each of the five
+	// channels. Its alternatives (`unset HISTFILE`, `^HISTSIZE=0`) are not
+	// something a needle shows: the selected lines carry them, the pattern does
+	// not, and the probe decides AUDIT with positions stripped too. The rule
+	// takes search_needle for `grep 'history -c' testdata/`, which no layer
+	// should treat as a run.
+	const maxGrepUnseen = 95
 	if grepUnseen > maxGrepUnseen {
 		t.Errorf("%d grep-needle probes the pattern cannot see, ceiling %d — see the \"not a position leak\" lines above", grepUnseen, maxGrepUnseen)
 	}

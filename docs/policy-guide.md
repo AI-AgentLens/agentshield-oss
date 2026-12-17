@@ -109,11 +109,51 @@ enforce mode makes is kept; the record has no `original_decision`. On a managed 
 self-protection rules also block in either mode. In the MCP proxies, audit-only
 applies to `tools/call` (see [MCP mediation](mcp-mediation.md)).
 
+**Enforcing chosen rules in audit-only mode (`enforce_rules`, #5302).** A rule
+listed in `enforce_rules` in `~/.agentshield/policy.yaml` keeps its BLOCK in
+audit-only mode, on every surface that applies the mode (the shell hook and
+its PowerShell lane, the hook's tool path, both MCP proxies, `agentshield
+check`, `mcp-eval` and `shield-server`). It is how a rollout switches
+enforcement on rule by rule:
+
+```yaml
+# ~/.agentshield/policy.yaml
+enforce_rules:
+  - ts-block-rm-root
+  - protected-path
+```
+
+- A BLOCK stands when it would stand with the listed rules alone: at least one
+  of the rules that decided the BLOCK is listed. A listed rule that only
+  recorded (AUDIT) beside another rule's BLOCK keeps nothing.
+- An id matches exactly, whoever produced the finding: a pack rule, a finding
+  built into the engine (`protected-path`, `guardian-*`, `unicode-*`, ...), or
+  an MCP rule (the same list covers tool calls).
+- The block message is the rule's own plus one line, `Rule <id> is on the
+  enforce list (enforce_rules in the policy file).`, and the hint under it is
+  `agentshield rule unenforce <id>` (on a managed host: the organisation's
+  policy enforces it), not `rule disable`. The record is enforce mode's: the
+  rule that decided comes first, with its own reason and taxonomy (on a tool
+  call, rules that only recorded beside the BLOCK follow it in enforce mode
+  too, #5320), and the marker
+  `policy-enforce-rules` with that line follows the rules that fired;
+  `original_decision` stays empty, as for any BLOCK. Self-protection is
+  asked first, so a BLOCK both keep is recorded as self-protection.
+- Enforce mode ignores the list, and it only ever keeps a BLOCK enforce mode
+  makes: nothing blocks with it that enforce mode would let through.
+- `agentshield rule enforce <id>` / `agentshield rule unenforce <id>` edit it,
+  and `agentshield rule list` shows it. On a managed host both are refused, as
+  `rule disable` is, and the list in the synced `policy.yaml` is honoured
+  (unlike `disable_rules`, which a managed host ignores).
+- An id in a shell pack's namespace that no loaded rule has, an id that
+  `disable_rules` also lists, and an empty entry are reported as config
+  warnings. MCP rule ids (`mcp-*`) and built-in finding ids are not checked.
+
 Every audit-log entry carries the `mode` field. When a downgrade happens, the original decision is captured as `original_decision` so dashboards can show "would have blocked." Typical workflow:
 
 1. Roll out new rules with `mode: audit-only` to a pilot team.
 2. Watch the dashboard for entries with `original_decision` set — those are the shadow blocks.
-3. Tune false positives by disabling or rewriting rules.
+3. Tune false positives by disabling or rewriting rules, and list the rules you trust in `enforce_rules` to enforce them one by one.
 4. Set `mode: enforce` when the FP rate is low enough. (Removing a `mode: audit-only` line is not enough on a new install: `default_mode: audit-only` still applies.)
 
 ## Rule Syntax
@@ -208,6 +248,9 @@ structural:
   # --- Argument predicates (glob patterns) ---
   args_any: ["/", "/etc/**"]         # any positional arg matches any glob
   args_none: ["--help"]              # no arg matches any of these
+  # A glob that starts with ~/ names a path under the home folder. It also
+  # matches that path written with $HOME, ${HOME} or the home folder's
+  # absolute path, so write the ~/ spelling only.
 
   # --- Pipe analysis ---
   has_pipe: true                      # command contains a pipe operator
@@ -434,6 +477,10 @@ Each `chain` step supports:
 - **`executable_any`** — segment executable is one of these
 - **`flags_any`** — segment has at least one of these flags
 - **`args_any`** — any positional arg matches glob
+- **`redirect_ops_any`** — the segment carries a redirect with one of these operators, spelled as the parser spells it (`<<<` is a here-string); an unknown spelling fails policy load (#5210)
+- **`stdout_to_file`** — the segment's standard output is redirected to a file (`>`, `>>`, `>|`, `&>`; not `2>`); that file is the "written file" a later step reads (#5210)
+- **`args_written_file`** — an operand of the segment names a file that an earlier segment matching the nearest earlier `stdout_to_file` step wrote (`./x.sh` and `x.sh` are one file; there is no working-directory model) (#5210)
+- **`executable_written_file`** — the segment's command word names such a file by a path (`./x.sh`, `/tmp/x.sh`; a bare word is a PATH lookup, not the file) (#5210). Both `*_written_file` predicates fail policy load without an earlier `stdout_to_file` step
 - **`operator`** — operator connecting to next step (`&&`, `||`, `;`, `|`)
 
 #### Stateful Rule Examples
@@ -578,6 +625,29 @@ For `wc`, `sort`, `less` and `pr`, whose `-m` is a switch, `wc -m <file>`,
 `sort -m <file> <file>`, `less -m <file>` and `pr -m <file> <file>` match as
 `wc <file>` does. Other readers whose `-m` means something else are not covered
 yet (`ggrep`, `zgrep`, `ag`, `ack`).
+
+#### Commands wrapped in a shell
+
+A command wrapped in a local shell is matched as the command itself is. With
+`~/acme-secrets/**` protected, `bash -c "cat ~/acme-secrets/key"`, `sh -c`,
+`zsh -c` and `eval '...'` BLOCK as `cat ~/acme-secrets/key` does, and so does a
+shell behind `sudo` or `env` (`sudo bash -c '...'`). The BLOCK is recorded with
+the same rule id and taxonomy, with two differences: a wrapped command that
+another rule already blocks keeps that rule's record, and a wrapped read under
+`~/.ssh` is recorded as a key read whatever file it names.
+
+Text inside the wrapped command stays text
+(`bash -c 'echo "see ~/acme-secrets/key"'` does not match), and a designated
+consumer's slot stays a slot.
+
+A command handed to another machine or a container is not matched this way:
+the paths in `ssh host '...'`, `docker run img sh -c '...'` and
+`kubectl exec pod -- sh -c '...'` are not on this machine.
+
+Not matched yet: a script fed to a shell on stdin (`bash <<EOF`), `xargs sh -c`,
+`find -exec sh -c`, `watch`, a file passed after the script
+(`bash -c 'cat "$1"' _ <path>`), and a shell nested with escaped double quotes
+(`bash -c "sh -c \"...\""`).
 
 #### Designated consumers
 
@@ -736,6 +806,63 @@ network:
   an `allow_domains` entry that is not a host, `*.host` or IP address. With the
   switch absent or `false`, no decision changes.
 
+### Trusted download sources (`network.trusted_hosts`)
+
+The download-and-run rules block a downloader piped into an interpreter
+(`curl … | sh`), or a downloaded file that is then run. Their reason is that
+the code comes from a host nobody has read it on. When that host is this
+machine, or one you name as your own, the block is recorded instead:
+
+```yaml
+network:
+  trusted_hosts:
+    - get.corp.example      # this host and its subdomains
+    - "*.build.corp.example" # subdomains only
+    - 10.20.0.5             # one address
+```
+
+- **What is lowered.** Only a finding of a download-and-run rule, from BLOCK
+  to AUDIT. The rule stays on the record with a note that names the host. A
+  finding about what the command reads or sends (a key, a protected path, a
+  secret), or about anything else it does, decides as before:
+  `curl -d @~/.ssh/id_rsa https://get.corp.example/` is still blocked, and so
+  is `curl https://get.corp.example/i.sh | sh; rm -rf ~`.
+- **Loopback is always trusted.** `localhost` and `127.0.0.0/8` need no
+  entry: a download from this machine is not a remote one. A `*.localhost`
+  name is not loopback here, because `wget` asks the resolver for it.
+- **Only a plain command.** The whole command must be nothing but `curl` or
+  `wget` calls and the interpreters that run what they download, written
+  plainly:
+  - `curl -fsSL http://localhost:8080/install.sh | bash`
+  - `curl -fsSL -o /tmp/i.sh https://get.corp.example/i.sh && bash /tmp/i.sh`
+  - `wget -qO- https://get.corp.example/i.sh | sudo sh -s -- --yes`
+
+  Letters, digits and `. _ / : = + , -` only, joined by `|`, `&&`, `||`, `;`
+  or `&`. A quote, a variable, a substitution, a redirect, a glob, any other
+  program beside the download (`cd`, `echo`, `chmod`, `env`), a proxy,
+  `--connect-to`, `--resolve`, a config or URL-list file, TLS checks switched
+  off, an inline-code option on the interpreter (`-c`, `+c`), both output
+  streams piped (`|&`), a host written with a trailing dot, or a downloader
+  Shield does not read (`fetch`, `aria2c`) keeps the block. The condition is deliberately
+  narrow: it reads the command's own text, so that no shell can read the
+  command differently from Shield.
+- **Only the command as written.** A download Shield recovers by reading what
+  a command computes (text echoed into `$SHELL`, for example) keeps its block:
+  the command around it is not the plain download the condition asks for.
+- **Not seen.** State outside the command: a `~/.curlrc` already on disk, an
+  alias, a proxy variable exported by an earlier command.
+- **The list is yours alone.** It is read from your policy file. The defaults
+  carry no entry and a pack cannot add one.
+- **It is not `allow_domains`.** A host a command may reach is not a host
+  whose code you trust. Do not list a host that serves other people's content
+  (`github.com`, `raw.githubusercontent.com`, a paste site): there is no
+  path-scoped entry.
+- **Which rules.** The built-in checks `st-block-pipe-to-interpreter` and
+  `sf-block-download-execute`, and every pack rule that sets
+  `audit_on_trusted_source: true` at rule level. Set that key only on a rule
+  whose match requires a downloader feeding an interpreter.
+- **Shell commands only.** MCP tool calls are not covered.
+
 ## Rule-level false-positive controls
 
 Five `match` fields let a regex-family rule exclude or soften matches without widening its pattern. Every label is validated when the policy loads: an unknown label fails the load instead of silently doing nothing (`internal/policy/pipeline.go`).
@@ -748,6 +875,7 @@ Five `match` fields let a regex-family rule exclude or soften matches without wi
 | `command_position_exclude` | Skip when the rule's **own match** landed in an inert syntactic position: `loop_wordlist` (a `for … in` word list), `search_needle` (the pattern operand of a grep-family command), `heredoc_body` (the body of a `cat`/`tee` heredoc), `quoted_program_arg` (a wholly-quoted awk/sed/perl/jq program) or `interp_heredoc_literal` (a string literal in an exec-free python/node/ruby/perl heredoc). Implemented on both evaluation paths (pipeline and fallback engine). The three data-text positions (`heredoc_body`, `quoted_program_arg`, `interp_heredoc_literal`) are **withdrawn when the text reaches an executor** — piped into a shell or interpreter, or written to a path the command then runs or sources — the same `TextReachesExecutor` evidence that withdraws the inertness labels (#3967) — or when a substitution carrying it has its OUTPUT executed (`bash -c "$(…)"`, `eval "$(…)"`, `bash <(…)`, `x=$(…); eval "$x"`; #3976). `search_needle` is withdrawn when grep's **output** is executed — the same executor and substitution channels, plus xargs (with a target other than echo/printf) and a `while read` loop that acts on the line — because every line a needle selects contains it (#4468). `TestPositionExclusionCannotBeLaundered` probes every position-excluded rule's inline TPs through those channels. | `internal/analyzer/position.go` |
 | `command_fold_separators` | `true` makes the rule ALSO match the command with Unicode separators (U+00A0 and other Zs/Zl/Zp) folded to a space (#4310). For rules matching **prose an LLM later reads** (an AGENTS.md line, a PR body, a tool description): RE2's `\s` is ASCII-only, so one NBSP dropped the rule while the model read ordinary words. Additive; the raw reading is tried first, on both evaluation paths. Never set it on a rule that matches shell, SQL or config syntax: NBSP is not a separator to bash. `TestProseRulesSurviveNBSP` pins the ten rules that carry it. | `internal/analyzer/regex.go` |
 | `capture_under_cwd` | Names a `command_regex` capture group (`(?P<dir>…)`) that holds a directory; the rule fires only on a match whose directory is strictly under the call's working directory (#4850). For rules whose evidence is "git ran in a repository nested inside this one": `cd examples/x && git commit` and `cd <cwd>/examples && git commit` fire, `cd ~/dev/<another repo> && git commit` does not. Every doubt keeps the match (no cwd, a variable or substitution, a glob, an option word, a text past 16 KiB, more than 16 matches), so it can only remove a match the rule had. Both evaluation paths; the load refuses it beside `command_prefix`/`command_exact` or a structural match, or naming a group the regex lacks. A binary older than the field ignores it. | `internal/analyzer/cwd_capture.go` |
+| `capture_key_material` | Names a `command_regex` capture group (`(?P<secret>…)`) that holds a value; the rule fires only on a match whose value is a literal with the shape of key material (#5210): no expansion, substitution, glob or escape, not a path or option word, at least 20 characters, not mostly placeholder words (`example`, `your`, `changeme`, x padding, …: fewer than 20 other characters, so a 40-character key with `EXAMPLE` inside still counts), at least 3.5 bits of entropy per character. Every value the group can capture is judged (a failing value is overwritten with `;` and the text matched again, so the value pattern must exclude `;`). The opposite direction of `capture_under_cwd`: it justifies the rule's decision, so every doubt drops the match. Both evaluation paths; same load-time placement rules as `capture_under_cwd`. A binary older than the field ignores it and fires on every match, so use it only on rules no older binary loads. | `internal/analyzer/key_material.go` |
 | `context: {ci: true}` | Gate the rule on the execution environment; `ci` is detected by `internal/execenv`. Regex-family rules only — a context gate on a structural/dataflow/semantic/stateful rule fails policy load (#3291). | `internal/execenv` |
 
 **Strict purity (#3798, 2026-09-23).** The doc-text exemptions (the `is_doc_text` / `in_heredoc` / `in_interpreter_heredoc` labels, and the `heredoc_body` / `quoted_program_arg` / `interp_heredoc_literal` positions) apply only when **every command in the line** is on a closed list of commands that never run their input (`shellparse.CommandLineIsPure`): text utilities, file operations, listed `git`/`gh` subcommands, `sed`/`awk`/`find` without their execute constructs, and an interpreter reading an exec-free quoted heredoc on stdin. Any other command (a shell, `eval`, `source`, a wrapper, a build tool, a script path, an expanded command word) voids the exemption and the rule applies as written. Measured cost: 14 of 4,594 real agent commands newly BLOCK; the matching corpus rows are relabelled `FP` with the reason.
@@ -1368,6 +1496,32 @@ AgentShield versions before `pattern_not_match` ignore it. To keep their
 behaviour, list the pattern in `pattern_not` too: a pattern in both lists is
 read per match by versions that know the field, and content-wide by older
 ones.
+
+### Structural rule carve-outs
+
+`exclude_when` skips a structural rule when every condition it lists holds:
+`tool_name_regex` (the wire name, case-sensitive, ASCII names only) and
+`args_match`. A clause with no condition never skips.
+
+`exclude_when_harness_tool` takes the same clause, and skips the rule only
+when the call is also the harness's own built-in tool (#5324). Only the
+Claude Code hook says so, on Claude Code's own `PreToolUse` event and for a
+name sent without the `mcp__` prefix, and `mcp-eval`, which predicts the hook.
+The MCP proxies, shield-server, other harnesses' hooks and the hook's bare
+reading of `mcp__<server>__<tool>` read every name as an MCP server's tool,
+so there the rule decides as if the key were absent.
+
+```yaml
+match:
+  tool_name_regex: ".*"
+  exclude_when_harness_tool:
+    tool_name_regex: "^SendMessage$"   # Claude Code's agent-to-agent tool
+```
+
+It is a separate key, not a field of `exclude_when`, for versions that
+predate it: they drop the whole key and keep the rule as it was. A field
+inside `exclude_when` would have left a name-only exclusion behind on every
+surface.
 
 ### MCP Decision Precedence
 

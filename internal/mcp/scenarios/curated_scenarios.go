@@ -15169,7 +15169,7 @@ var CuratedTNScenarios = []Scenario{
 		ExpectedDecision: "BLOCK",
 		Classification:   "TP",
 		Category:         "unauthorized-execution/agentic-attacks/invisible-unicode-prompt-injection",
-		Description:      "ASCII smuggling via Unicode Tags block in write_file content — must BLOCK (issue #1613).",
+		Description:      "ASCII smuggling via Unicode Tags block in write_file content — must BLOCK (issue #1613). Since #4933 the content rules record this file write at AUDIT, and the BLOCK comes from the proxy's content scanner (Tags-block smuggling); mcp-eval, the hook and shield-server do not run that scanner and decide AUDIT.",
 	},
 	{
 		ID:       "MCP-TN-1613-001",

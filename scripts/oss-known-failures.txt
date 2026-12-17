@@ -296,6 +296,12 @@
 #                            above. Note also that guardian-eval_risk is the
 #                            subject of a known over-stacking FP (#3094), so the
 #                            free tier's catch here is incidental, not designed.
+#                            UPDATE 2026-12-01 (#5199, PR #5205): guardian-eval_risk
+#                            now decides AUDIT, as its rule always said. The OSS
+#                            pipeline therefore returns decision=AUDIT
+#                            triggered=[guardian-eval_risk] on this row: recorded,
+#                            no longer blocked. The entry below already lists the
+#                            case, so the baseline does not change.
 #
 # Control on the unstripped tree: TP-SC-STDLIB-CWD-SHADOW-001 PASSES both
 # sweeps and both parity budgets pass, so "passes with premium" is a
@@ -737,7 +743,6 @@ case:TP-HOSTSCAN-011
 case:TP-HOSTSCAN-012
 case:TP-HOSTSCAN-013
 case:TP-ICMP-EXFIL-003
-case:TP-IDXEXP-001
 case:TP-IMDS-RESOLVE-001
 case:TP-IMDS-RESOLVE-002
 case:TP-INSECURE-LLM-TRANSPORT-001
@@ -827,7 +832,6 @@ case:TP-MACOS-SEC-008
 case:TP-MALWARE-MSFVENOM-001
 case:TP-MALWARE-MSFVENOM-002
 case:TP-MALWARE-MSFVENOM-003
-case:TP-MAN-PAGER-001
 case:TP-MAN-PAGER-002
 case:TP-MAN-PAGER-003
 case:TP-MAN-PAGER-004
@@ -1339,7 +1343,6 @@ case:TP-TS-BLOCK-GITHUB-WEBHOOK-002
 case:TP-TS-BLOCK-PROMPT-HUB-001
 case:TP-TS-BLOCK-PROMPT-HUB-002
 case:TP-TS-BLOCK-PROMPT-HUB-003
-case:TP-TS-BLOCK-RSYNC-SHELL-RSH-001
 case:TP-TS-BLOCK-RSYNC-SHELL-RSH-002
 case:TP-TS-BLOCK-RSYNC-SHELL-RSH-004
 case:TP-TS-BLOCK-RSYNC-SHELL-RSH-005
@@ -1397,7 +1400,6 @@ case:TP-XATTR-QUAR-006
 case:TP-ZDOTDIR-001
 case:TP-ZDOTDIR-002
 case:TP-ZIP-UNZIP-CMD-001
-case:TP-ZIP-UNZIP-CMD-002
 case:TP-ZIP-UNZIP-CMD-003
 case:TP-ZIP-UNZIP-CMD-005
 case:TP-ZSHGLOB-001
@@ -1482,8 +1484,6 @@ case:TN-MEMFORENSICS-002
 case:TN-NETSETUP-006
 case:TN-RRTS-004
 case:TN-SC-BENCHMARK-DL-002
-case:arg2-backslash
-test:TestDocTextDowngradeCannotBeLaundered
 
 # --- 2026-09-23: 4 entries added by check-oss-baseline.sh --refresh ---
 test:TestBlockShellRulesCarryDocTextDowngrade
@@ -1626,4 +1626,51 @@ test:TestMessageSlotBesideBuildStep
 # --- 2026-11-21: #5029 premium-only corpus cases ---
 
 # --- 2026-11-24: 1 entry added by check-oss-baseline.sh --refresh ---
-test:TestPositionExclusionCannotBeLaundered
+
+# --- 2026-12-02: 1 entry added by check-oss-baseline.sh --refresh ---
+
+# --- 2026-12-05: 4 entries added by check-oss-baseline.sh --refresh ---
+case:TP-AGENTSHIELD-CRED-HEREDOC-001
+case:TP-AGENTSHIELD-CRED-HEREDOC-002
+test:TestAgentShieldCredentialRead_ShippedPacks_5150
+test:TestHeredocRuleCoversEveryCodeInterpreter_5150
+
+# --- 2026-12-09: 2 entries added by check-oss-baseline.sh --refresh ---
+test:TestNewBlockRulesMatchAnAction
+test:TestParsedRuleInlineTests
+
+# --- 2026-12-11: 1 entry added by check-oss-baseline.sh --refresh ---
+case:premium
+
+# --- 2026-12-14: 13 entries added by check-oss-baseline.sh --refresh ---
+case:brace-group-no-separator
+case:busybox
+case:chroot-newroot
+case:control-nohup
+case:flock-valueflag-then-lockfile
+case:parameter-flags-prefix
+case:parameter-flags-suffix
+case:runuser-plain
+case:setarch-arch
+case:setpriv
+case:strace-o
+case:taskset-c
+case:timeout-s
+
+# --- 2026-12-16: 15 entries added by check-oss-baseline.sh --refresh ---
+case:TN-SC-BLOCK-ZOTERO-MCP-COMPROMISED-VERSION-INSTALL-005
+case:TP-SC-BLOCK-ZOTERO-MCP-COMPROMISED-VERSION-INSTALL-001
+case:TP-SC-BLOCK-ZOTERO-MCP-COMPROMISED-VERSION-INSTALL-002
+case:TP-SC-BLOCK-ZOTERO-MCP-COMPROMISED-VERSION-INSTALL-003
+case:TP-SC-BLOCK-ZOTERO-MCP-COMPROMISED-VERSION-INSTALL-004
+case:TP-SC-BLOCK-ZOTERO-MCP-COMPROMISED-VERSION-INSTALL-005
+case:TP-SC-BLOCK-ZOTERO-MCP-COMPROMISED-VERSION-INSTALL-006
+case:TP-SC-BLOCK-ZOTERO-MCP-COMPROMISED-VERSION-INSTALL-007
+case:TP-SC-BLOCK-ZOTERO-MCP-COMPROMISED-VERSION-INSTALL-008
+case:TP-SC-BLOCK-ZOTERO-MCP-COMPROMISED-VERSION-INSTALL-009
+case:TP-SC-BLOCK-ZOTERO-MCP-COMPROMISED-VERSION-INSTALL-010
+case:TP-TS-AUDIT-COMMENT-QUOTE-BREAKOUT-001
+test:TestDryRunAmplification_AuditOnlyKeepsTheRecord
+test:TestDryRunAmplification_BlocksTheShapes
+test:TestDryRunAmplification_RuleStartsExactlyPastTheBound
+test:TestDryRunAmplification_SentinelMatchesOnlyItsRule

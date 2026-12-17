@@ -40,7 +40,14 @@ self-protection: a BLOCK that a self-protection rule decided, or a BLOCK on a
 call or command that changes AgentShield's state or an agent's hook or MCP
 configuration file (shell and MCP alike), is answered `BLOCK` in either mode,
 exactly as enforce mode answers it, with no `original_decision`. A read of
-those files is not a change and is answered `AUDIT`.
+those files is not a change and is answered `AUDIT`. A BLOCK that a rule
+listed in the shell policy's `enforce_rules` decided is also answered `BLOCK`
+in audit-only mode, shell and tool call alike: `rules` start with the rule
+that decided, and `policy-enforce-rules` follows them (#5302). Behind an LLM
+gateway this is how an organisation stops a few rules while the rest is
+recorded: the gateway runs in observe mode and the list is in this server's
+policy file. The three settings and the end-to-end check are in
+`experiments/llm-gateway/README.md`, "An organisation's enforce list".
 
 Policy resolution matches a local install: embedded community packs always
 apply; `~/.agentshield/packs` and `~/.agentshield/mcp-packs` (premium / custom)

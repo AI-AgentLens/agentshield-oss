@@ -187,6 +187,49 @@ func TestSearchToolNeedles(t *testing.T) {
 			found:   true,
 			items:   []string{`"$p"`},
 		},
+
+		// --- After an end-of-flags `--` the next word is the pattern whatever
+		// it looks like, and the #3729 refusal has to hold there too: a
+		// substitution in that word runs before grep starts. Before this fix
+		// the check ran only on the words in front of `--`, so `grep -- "$(cmd)"
+		// file` was credited as an inert needle for every rule that uses
+		// search_needle (found by the night review of #5333).
+		{
+			name:    "after --: command substitution as the pattern executes, must stay live",
+			command: `grep -- "$(frida -n chrome)" notes.txt`,
+		},
+		{
+			name:    "after --: unquoted command substitution, must stay live",
+			command: `grep -- $(frida -n chrome) notes.txt`,
+		},
+		{
+			name:    "after --: process substitution, must stay live",
+			command: `grep -- <(frida -n chrome) notes.txt`,
+		},
+		{
+			name:    "after --: command substitution inside a parameter default, must stay live",
+			command: `grep -- "${p:-$(frida -n chrome)}" notes.txt`,
+		},
+		{
+			name:    "after --: command substitution glued to literal text, must stay live",
+			command: `grep -- "x$(frida -n chrome)" notes.txt`,
+		},
+		{
+			name:    "after --: boolean flags first, then the substitution, must stay live",
+			command: `grep -rn -- "$(frida -n chrome)" notes.txt`,
+		},
+		{
+			name:    "after --: regression guard, a plain quoted variable is still an inert needle",
+			command: `grep -- "$p" notes.txt`,
+			found:   true,
+			items:   []string{`"$p"`},
+		},
+		{
+			name:    "after --: regression guard, a literal pattern is still an inert needle",
+			command: `grep -- "frida -n <process>" notes.txt`,
+			found:   true,
+			items:   []string{`"frida -n <process>"`},
+		},
 	}
 
 	for _, tt := range tests {

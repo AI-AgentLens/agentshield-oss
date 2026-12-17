@@ -108,19 +108,31 @@ func ExpandBraces(command string) []string {
 		spans = spans[:maxBraceGroups]
 	}
 
-	type group struct {
-		span  span
-		items []string
-	}
-	var groups []group
+	var groups []braceGroup
 	for _, s := range spans {
 		text := command[s.start:s.end]
 		items := strings.Split(text[1:len(text)-1], ",")
 		if len(items) < 2 {
 			continue
 		}
-		groups = append(groups, group{s, items})
+		groups = append(groups, braceGroup{s.start, s.end, items})
 	}
+	return braceAlternatives(command, groups)
+}
+
+// braceGroup is one brace group to resolve: its span in the command, braces
+// included, and the source text of each item.
+type braceGroup struct {
+	start, end int
+	items      []string
+}
+
+// braceAlternatives substitutes every combination of the groups' items into
+// command, left to right. Groups must be sorted by start and must not
+// overlap. When the full product would pass maxBraceAlternatives, trailing
+// groups are dropped (rightmost first) until it fits, so the leftmost group
+// is always resolved. Returns nil when there are no groups.
+func braceAlternatives(command string, groups []braceGroup) []string {
 	if len(groups) == 0 {
 		return nil
 	}
@@ -157,9 +169,9 @@ func ExpandBraces(command string) []string {
 		last := 0
 		for gi, ii := range combo {
 			g := groups[gi]
-			sb.WriteString(command[last:g.span.start])
+			sb.WriteString(command[last:g.start])
 			sb.WriteString(g.items[ii])
-			last = g.span.end
+			last = g.end
 		}
 		sb.WriteString(command[last:])
 		alternatives = append(alternatives, sb.String())

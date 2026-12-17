@@ -202,16 +202,18 @@ FH="$TMP/fakehome"; mkdir -p "$FH/.agentshield/packs/community" "$FH/.agentshiel
 echo old > "$FH/.agentshield/packs/kept.yaml"; echo old > "$FH/.agentshield/packs/community/stale.yaml"
 echo old > "$FH/.agentshield/packs/mcp-legacy.yaml"; echo old > "$FH/.agentshield/mcp-packs/kept-mcp.yaml"
 echo 'mode: enforce' > "$FH/.agentshield/agentshield.yaml"
+echo old > "$FH/.agentshield/packs/new-a.yaml"   # a community shell pack an older deploy left on disk (#5389)
 TREE="$TMP/tree"; mkdir -p "$TREE/community/mcp" "$TREE/premium/mcp"
 echo a > "$TREE/community/new-a.yaml"; echo b > "$TREE/premium/new-b.yaml"; echo m > "$TREE/community/mcp/new-m.yaml"
 LOG="$TMP/l12.jsonl"; ev claude-code-hook AUDIT "ls" > "$LOG"
 HOME="$FH" FAKE_HOME_SEEN="$TMP/seen12" bash "$SCRIPT" --binary "$FAKE" --log "$LOG" --packs "$TREE" > "$TMP/o12.txt" 2>&1
 check "tree packs: replayed, no flips" 0 $?
 contains "names where the packs came from" "$TMP/o12.txt" "packs from $TREE"
-want=$'kept.yaml\nnew-a.yaml\nnew-b.yaml\n--\nkept-mcp.yaml\nnew-m.yaml\n--\nconfig-linked'
+# new-a.yaml is a community shell pack: embedded, so the deploy leaves no disk copy of it.
+want=$'kept.yaml\nnew-b.yaml\n--\nkept-mcp.yaml\nnew-m.yaml\n--\nconfig-linked'
 if [ "$(cat "$TMP/seen12" 2>/dev/null)" = "$want" ]; then echo "  ok: the candidate saw the post-deploy pack set and the config"
 else echo "  FAIL: the candidate saw: $(tr '\n' ' ' < "$TMP/seen12" 2>/dev/null)"; fail=1; fi
-if [ -f "$FH/.agentshield/packs/community/stale.yaml" ] && [ -f "$FH/.agentshield/packs/mcp-legacy.yaml" ] && [ ! -e "$FH/.agentshield/packs/new-a.yaml" ]
+if [ -f "$FH/.agentshield/packs/community/stale.yaml" ] && [ -f "$FH/.agentshield/packs/mcp-legacy.yaml" ] && [ "$(cat "$FH/.agentshield/packs/new-a.yaml" 2>/dev/null)" = old ] && [ ! -e "$FH/.agentshield/packs/new-b.yaml" ]
 then echo "  ok: the installed packs are untouched"; else echo "  FAIL: the replay changed the installed packs"; fail=1; fi
 HOME="$FH" FAKE_HOME_SEEN="$TMP/seen12d" bash "$SCRIPT" --binary "$FAKE" --log "$LOG" --packs deployed > "$TMP/o12d.txt" 2>&1
 check "--packs deployed: replayed, no flips" 0 $?

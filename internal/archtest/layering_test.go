@@ -27,6 +27,7 @@ import (
 var coreLayer = map[string]string{
 	"internal/abandon":            "the stop flag an evaluation checks at its hot loops (#4785); stdlib only",
 	"internal/analyzer":           "the staged analyzer pipeline",
+	"internal/dryrun":             "stubbed-interpreter dry run of a command; runs nothing (#3798)",
 	"internal/guardian":           "heuristic analyzer stage",
 	"internal/policy":             "shell rule engine and pack loading",
 	"internal/policy/remediation": "BLOCK self-help text; the managed fact is passed in (#4321)",

@@ -1,13 +1,6 @@
 package shellparse
 
-import (
-	"sort"
-	"strings"
-
-	"mvdan.cc/sh/v3/syntax"
-
-	"github.com/AI-AgentLens/agentshield/internal/pathnorm"
-)
+import "strings"
 
 // gitValueGlobalOptions are git's global options that take their value as the
 // NEXT word (git(1) SYNOPSIS: `-C <path>`, `-c <name>=<value>`; git.c also
@@ -32,68 +25,18 @@ var gitValueGlobalOptions = map[string]bool{
 // (policy.Engine.EvaluateQuotedFlags) evaluates it as a SECOND reading and
 // keeps it only when strictly more restrictive. Every other byte is kept as
 // written: spans are cut from the original text, not re-printed.
+//
+// Since #5297 the walk is shared with the other subcommand programs
+// (subcommand_global_options.go); for git it is the #4623 walk unchanged,
+// which TestStripGitGlobalOptions_SameAsMain4623 checks against a verbatim
+// copy of the #4623 function.
 func StripGitGlobalOptions(command string) string {
 	if !strings.Contains(command, "git") {
 		return ""
 	}
-	file, err := ParseText(command, syntax.KeepComments(false), syntax.Variant(syntax.LangBash))
-	if err != nil {
+	spans, ok := globalOptionSpans(command, true, false)
+	if !ok {
 		return ""
 	}
-	type span struct{ start, end int }
-	var spans []span
-	syntax.Walk(file, func(node syntax.Node) bool {
-		call, ok := node.(*syntax.CallExpr)
-		if !ok || len(call.Args) < 3 {
-			return true
-		}
-		words := make([]string, len(call.Args))
-		for i, w := range call.Args {
-			words[i] = WordToString(w)
-		}
-		stripped, _, _ := stripExecWrappers(words)
-		if len(stripped) < 3 {
-			return true
-		}
-		// stripExecWrappers returns a suffix of its input.
-		base := len(words) - len(stripped)
-		if ProgramName(NormalizeExecName(stripped[0])) != "git" {
-			return true
-		}
-		for i := 1; i < len(stripped); i++ {
-			w := stripped[i]
-			if !strings.HasPrefix(w, "-") && !strings.HasPrefix(pathnorm.StripShellQuotes(w), "-") {
-				break // reached the subcommand
-			}
-			if !gitValueGlobalOptions[pathnorm.StripShellQuotes(w)] {
-				continue // flag-only or --opt=value global
-			}
-			if i+1 >= len(stripped) {
-				break
-			}
-			from := call.Args[base+i]
-			to := call.Args[base+i+1]
-			start, end := int(from.Pos().Offset()), int(to.End().Offset())
-			if start < 0 || end > len(command) || start >= end {
-				break
-			}
-			spans = append(spans, span{start, end})
-			i++ // skip the value word
-		}
-		return true
-	})
-	if len(spans) == 0 {
-		return ""
-	}
-	sort.Slice(spans, func(i, j int) bool { return spans[i].start > spans[j].start })
-	out := command
-	for _, s := range spans {
-		// Cut the option, its value and the whitespace after them.
-		end := s.end
-		for end < len(out) && (out[end] == ' ' || out[end] == '\t') {
-			end++
-		}
-		out = out[:s.start] + out[end:]
-	}
-	return out
+	return cutGlobalOptionSpans(command, spans)
 }

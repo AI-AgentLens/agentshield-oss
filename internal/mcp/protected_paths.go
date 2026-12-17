@@ -121,6 +121,7 @@ func (e *PolicyEvaluator) foldProtectedPath(result MCPEvalResult, arguments map[
 	out := result
 	if decisionSeverity(policy.DecisionBlock) > decisionSeverity(result.Decision) {
 		out.Decision = policy.DecisionBlock
+		out.decidedBy = []string{policy.ProtectedPathRuleID} // #5302
 		out.TriggeredRules = []string{policy.ProtectedPathRuleID}
 		out.Reasons = []string{reason}
 		out.TaxonomyRef = ""
@@ -128,6 +129,9 @@ func (e *PolicyEvaluator) foldProtectedPath(result MCPEvalResult, arguments map[
 		return out
 	}
 	out.TriggeredRules = append(append([]string{}, result.TriggeredRules...), policy.ProtectedPathRuleID)
+	// The check decided a BLOCK of its own beside the rules' BLOCK (#5302,
+	// Codex pass on 022cd7a4: a reading tie had recorded only the rules').
+	out.decidedBy = append(append([]string{}, result.blockDeciders()...), policy.ProtectedPathRuleID)
 	out.Reasons = append(append([]string{}, result.Reasons...), reason)
 	out.TaxonomyRefs = analyzer.NormalizeTaxonomyRefs(append(append([]string{}, result.TaxonomyRefs...), taxonomy...))
 	return out

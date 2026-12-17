@@ -70,7 +70,13 @@ Both MCP transport mechanisms are supported:
    one on a call that **changes** AgentShield's state or an agent's hook or MCP
    configuration file. A read of those files, or a change to the guard's other
    files, is recorded there; widening or narrowing the proxies to match is a
-   separate decision. Only a BLOCK enforce mode makes is kept, so audit-only
+   separate decision. Every surface also keeps a BLOCK that a rule listed in
+   the shell policy's `enforce_rules` decided (#5302; one list for shell and
+   tool-call rules, honoured on a managed host): its record starts with the
+   rule that decided and ends with the marker `policy-enforce-rules`. A
+   listed rule that only recorded beside another
+   rule's BLOCK, a Go scanner's BLOCK included, keeps nothing. Only a BLOCK
+   enforce mode makes is kept, so audit-only
    never blocks more than enforce. Audit-only covers
    `tools/call` only; `resources/read`, `resources/subscribe`, `prompts/get`
    and `completion/complete` requests, and the server-to-client filters below
@@ -391,6 +397,10 @@ This guard runs independently of policy rules — it cannot be disabled by modif
 ## Value Limits
 
 The proxy enforces numeric thresholds on MCP tool call arguments to prevent **uncontrolled resource commitment** — agents accidentally executing high-value financial transfers, provisioning expensive cloud resources, or making bulk purchases due to parsing errors or social engineering.
+
+The hook's tool path (Claude Code, Codex and Copilot CLI tool calls), `shield-server` and `mcp-eval` run the same check after the policy rules, as the proxies do (the hook since #5316). Those three match a limit against the tool name the client sends, so a `tool_pattern` written as an exact bare name (`create_payment`) does not match Claude Code's `mcp__<server>__create_payment`, while an unanchored `tool_name_regex` (`create_payment`) does.
+
+A call that a policy rule only records (AUDIT) and a value limit blocks is recorded with the limit first: `value-limit`, the limit's rule id, its reason and its taxonomy node, then the rules that only recorded, in their order (#5320). The event is credited to the first rule, and the proxies' block message is the first reason. When one of the proxies' argument scanners or the config-file write guard blocks such a call, its own ids and reasons come first the same way: the findings that decided, by argument name, and after the rules that only recorded, any finding of the same scan that only records (a bare chat-template token, a symlink to a system directory, an AUDIT data label). Only the order of the record changes; the decision and the rules, reasons and nodes on it do not.
 
 ### Motivation: The Lobstar Wilde Incident
 

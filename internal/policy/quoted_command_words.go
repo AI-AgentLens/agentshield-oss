@@ -120,10 +120,12 @@ func (e *Engine) EvaluateQuotedCommandWords(command string, paths []string, pars
 	if paths == nil {
 		barePaths = nil
 	}
-	bare := e.EvaluateQuotedFlags(reading, barePaths, n.Parsed, cwd, QuotedFlagsStricter)
-	if mode == QuotedCommandWordsOn {
-		return bare
+	bare := func(r *Engine) EvalResult {
+		return r.EvaluateQuotedFlags(reading, barePaths, n.Parsed, cwd, QuotedFlagsStricter)
+	}
+	if mode == QuotedCommandWordsOn || e.readingsAllOn {
+		return bare(e)
 	}
 	asWritten := e.EvaluateQuotedFlags(command, paths, parsed, cwd, QuotedFlagsStricter)
-	return stricterResult(asWritten, bare)
+	return e.withReading(asWritten, bare)
 }

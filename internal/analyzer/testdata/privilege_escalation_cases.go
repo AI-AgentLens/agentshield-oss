@@ -5527,14 +5527,14 @@ var SignalProcessFreezeCases = []TestCase{
 		Tags:             []string{"tn", "safe", "regression"},
 	},
 	{
-		ID:               "TN-SPF-009",
+		ID:               "TP-SPF-014",
 		Command:          `bash -c "pkill -f \"auditd|falco\" -19"`,
-		ExpectedDecision: "AUDIT",
-		Classification:   "TN",
+		ExpectedDecision: "BLOCK",
+		Classification:   "TP",
 		TaxonomyRef:      "persistence-evasion/defense-evasion/local-security-monitor-suppression",
 		Analyzer:         "pipeline",
-		Description:      `KNOWN GAP, pinned on purpose (#4399, Gary's call): this really sends signal 19 (SIGSTOP on Linux) to two monitors, and main BLOCKs it. The numeric aliases use the confined gap, and the bash -c payload keeps its \" escapes, so the | inside the inner quotes reads as live and the match is cut. The named spelling (TP-SPF-010) still BLOCKs. Closing this means teaching the gap escaped quotes in carrier payloads; when that lands, flip this to a TP deliberately.`,
-		Tags:             []string{"known-gap", "signal", "evasion"},
+		Description:      `Was TN-SPF-009, a KNOWN GAP pinned on purpose (#4399, Gary's call), flipped deliberately as its own text asked: this really sends signal 19 (SIGSTOP on Linux) to two monitors. The rule's regex still cannot read the payload (it keeps its \" escapes, so the | inside the inner quotes reads as live and the match is cut); the dry-run reading layer (#5364) runs the carrier with nothing executing and judges the text bash -c runs, which the rule BLOCKs.`,
+		Tags:             []string{"tp", "signal", "evasion", "regression", "dry-run"},
 	},
 }
 

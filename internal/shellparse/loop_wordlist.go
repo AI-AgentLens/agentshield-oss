@@ -531,6 +531,22 @@ func grepNeedleSpan(args []*syntax.Word) (byteSpan, bool) {
 				return byteSpan{}, false
 			}
 		}
+		// The #3729 refusal again, for the one path that skips it above: after
+		// an end-of-flags `--` the word is the pattern whatever it looks like,
+		// so `grep -- "$(cmd)" file` reaches here unchecked, and cmd runs before
+		// grep starts. Crediting it as inert text would excuse the executed
+		// command for every rule that uses search_needle. On the paths that
+		// already checked, this is a second look at the same word.
+		if containsExecutingExpansion(w) {
+			return byteSpan{}, false
+		}
+		// An unquoted glob in the pattern slot is expanded by the shell before
+		// grep starts: the first match becomes the pattern and the others are
+		// files it reads (`grep -v ~/.ssh/*`, #5217). The word is then not
+		// inert text, so no needle is credited and every rule keeps reading it.
+		if wordHasUnquotedGlob(w) {
+			return byteSpan{}, false
+		}
 		return wholeWordSpan(w), true
 	}
 	return byteSpan{}, false

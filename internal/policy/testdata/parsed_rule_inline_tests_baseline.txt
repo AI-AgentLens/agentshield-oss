@@ -1,0 +1,31 @@
+# Baseline for TestParsedRuleInlineTests (internal/policy/structural_inline_tests_test.go).
+#
+# Every line is one inline test case of a parsed rule (structural, semantic, dataflow or stateful,
+# with no regex, prefix or exact match) that fails today: a tp: that does not fire its rule, or a
+# tn: that does. Each line:
+#   rule-id<TAB>TP-n | TN-n
+# `#` and blank lines are ignored.
+#
+# The test fails on a failing case that is missing from this file AND on a line whose case passes
+# now, so the file only ever shrinks. Each line is a wrong fixture or a rule that does not detect
+# what it says: fix one or the other and delete the line. Never add a line for a new rule.
+#
+# Generated 2026-12-08 from the 17 cases the warn-only measure (#4037) had been logging.
+#
+sc-block-pip-index-url	TP-2
+sec-audit-credential-read-git-push	TP-1
+sec-audit-credential-read-git-push	TP-2
+sec-audit-terraform-output	TP-1
+sec-audit-terraform-output	TP-2
+sec-audit-terraform-state-cmd	TP-1
+sec-audit-terraform-state-cmd	TP-2
+ts-audit-a2a-curl-task-post	TP-1
+ts-audit-a2a-curl-task-post	TP-2
+ts-audit-sarif-file-to-llm-pipe	TP-5
+ts-block-build-output-to-shell	TP-5
+ts-block-voice-sample-synthesis-chain	TP-1
+ts-block-voice-sample-synthesis-chain	TP-2
+ts-sem-block-disk-destroy	TP-1
+ts-sem-block-high-risk	TP-1
+ts-sf-audit-pentest-tool-fetch-chmod-chain	TP-1
+ts-sf-audit-pentest-tool-fetch-chmod-chain	TP-2

@@ -32,7 +32,8 @@ func BareToolName(name string) (string, bool) {
 // block, or the record of one: it never lowers a decision.
 //
 // Every surface that evaluates a Claude Code MCP tool call goes through this:
-// the hook and shield-server, which the enterprise gateway calls.
+// the hook, shield-server, which the enterprise gateway calls, and mcp-eval,
+// which predicts the hook (#5314).
 func PreferBlockingBareResult(wire, bare MCPEvalResult) MCPEvalResult {
 	if blocksOrWouldBlock(bare) && !blocksOrWouldBlock(wire) {
 		return bare
@@ -42,9 +43,11 @@ func PreferBlockingBareResult(wire, bare MCPEvalResult) MCPEvalResult {
 	// identical, so nothing is raised or lowered.
 	if bare.Decision == wire.Decision && bare.OriginalDecision == wire.OriginalDecision &&
 		len(bare.TriggeredRules) > 0 && len(wire.TriggeredRules) == 0 {
-		return bare
+		return tiedBlock(bare, wire)
 	}
-	return wire
+	// Both BLOCK: the wire record is kept, and the bare reading's deciders
+	// still count for the policy's enforce_rules (#5302, tiedBlock).
+	return tiedBlock(wire, bare)
 }
 
 func blocksOrWouldBlock(r MCPEvalResult) bool {

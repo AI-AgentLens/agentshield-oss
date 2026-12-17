@@ -266,6 +266,32 @@ type MCPEvalResult struct {
 	// those rules BLOCKed, and a harness Edit's receipt names them. Not
 	// serialized.
 	placeholderRules []placeholderRule
+
+	// fileWriteRules are the audit_on_file_write rules this evaluation
+	// lowered to AUDIT on a file write no other rule blocks (#4933).
+	// attributeHarnessRead reads them as it reads placeholderRules: on main
+	// they BLOCKed the equivalent MCP write and a harness Edit's receipt named
+	// them. Not serialized.
+	fileWriteRules []placeholderRule
+
+	// decidedBy, riderRules and riderReasons say which rules decided a
+	// BLOCK, for the policy's enforce_rules (#5302, blockDeciders): only a
+	// listed rule that decided the BLOCK keeps it in audit-only mode, and a
+	// kept record puts the rules that decided first (keptByEnforceRules).
+	// Every reading the evaluator makes records only the winning decision's
+	// rules, so for its own results all stay zero and TriggeredRules are the
+	// deciders. They are set where a BLOCK's record also carries rules that
+	// only recorded: riderRules and riderReasons count the rules and reasons
+	// recorded below the BLOCK while the source that raises it appends its
+	// own, set where a Go scanner on the proxies or the value_limits pass
+	// BLOCKs after the rules decided less (markBlock); decideAppended then
+	// records decidedBy and moves the deciders first, which zeroes them
+	// (leadWithDeciders, #5320). decidedBy is also set by a tie that drops a
+	// reading which BLOCKed too (tiedBlock), and before rules that record
+	// beside a BLOCK are appended. Never serialized.
+	decidedBy    []string
+	riderRules   int
+	riderReasons int
 }
 
 // placeholderRule is one entry of MCPEvalResult.placeholderRules.
@@ -367,6 +393,14 @@ type PolicyEvaluator struct {
 	// workDir is the directory the tool call runs in, for that check
 	// (InWorkingDir, #4653); "" when the surface has none.
 	workDir string
+	// enforce is the shell policy's enforce_rules (#5302, EnforceRules): in
+	// audit-only mode a BLOCK a listed rule decided is kept.
+	enforce []string
+	// harnessTool is set only on the view EvaluateHarnessToolCall evaluates
+	// through: the call is the harness's own built-in tool, so a structural
+	// rule's exclude_when_harness_tool clause may skip it (#5324). Every
+	// other entry point leaves it false.
+	harnessTool bool
 }
 
 // selfProtectIndex is the lazily built set of self-protection rule ids. It
@@ -552,6 +586,47 @@ func (e *PolicyEvaluator) EvaluateToolCall(toolName string, arguments map[string
 	return e.EvaluateToolCallFull(toolName, arguments, "")
 }
 
+// EvaluateHarnessToolCall is EvaluateToolCall for a call the calling surface
+// received from the harness itself, under the name the harness sent, where
+// that surface can tell the harness's own built-in tools from MCP server tools
+// (#5324). Today that is the Claude Code hook, whose MCP server tools always
+// arrive as mcp__<server>__<tool>, and mcp-eval, which predicts the hook.
+// Only this entry point lets a structural rule's exclude_when_harness_tool
+// clause skip the rule.
+//
+// A name with the mcp__ prefix, in any letter case, is an MCP server's tool
+// and is evaluated exactly as EvaluateToolCall evaluates it; so is the bare
+// reading of such a name, which callers evaluate with EvaluateToolCall.
+func (e *PolicyEvaluator) EvaluateHarnessToolCall(toolName string, arguments map[string]interface{}) MCPEvalResult {
+	if hasMCPToolPrefix(toolName) {
+		return e.EvaluateToolCall(toolName, arguments)
+	}
+	view := *e
+	view.harnessTool = true
+	return view.EvaluateToolCall(toolName, arguments)
+}
+
+// hasMCPToolPrefix reports whether name starts with mcp__, the prefix Claude
+// Code gives every MCP server tool, in any ASCII letter case.
+func hasMCPToolPrefix(name string) bool {
+	const prefix = "mcp__"
+	return len(name) >= len(prefix) && strings.EqualFold(name[:len(prefix)], prefix)
+}
+
+// asMCPServerTool is e for a reading that evaluates an MCP tool name in place
+// of the call's own: the equivalent read_file or write_file of a harness file
+// tool (attributeHarnessRead, harnessWriteTargetBlocked). That name is not the
+// harness's tool, so exclude_when_harness_tool does not apply there, and the
+// reading records and decides what it does on main.
+func (e *PolicyEvaluator) asMCPServerTool() *PolicyEvaluator {
+	if !e.harnessTool {
+		return e
+	}
+	view := *e
+	view.harnessTool = false
+	return &view
+}
+
 // EvaluateToolCallFull checks a tool call against the MCP policy, including
 // the tool description for semantic intent classification.
 // Returns the most restrictive matching decision.
@@ -576,18 +651,19 @@ func (e *PolicyEvaluator) evaluate(toolName string, arguments map[string]interfa
 	// Check blocked tools list first (highest priority)
 	for _, blocked := range e.policy.BlockedTools {
 		if matchToolName(toolName, blocked) {
-			return applyMCPModeDowngrade(MCPEvalResult{
+			return e.applyOwnMode(MCPEvalResult{
 				Decision:       policy.DecisionBlock,
 				TriggeredRules: []string{"blocked-tool:" + blocked},
 				Reasons:        []string{fmt.Sprintf("Tool %q is in the blocked tools list", toolName)},
-			}, e.mode)
+				decidedBy:      []string{"blocked-tool:" + blocked},
+			})
 		}
 	}
 
 	result := e.evaluateReadings(toolName, arguments, toolDescription, history)
 	result = e.foldProtectedPath(result, arguments)
 	result = e.attributeHarnessRead(result, toolName, arguments)
-	return applyMCPModeDowngrade(result, e.mode)
+	return e.applyOwnMode(result)
 }
 
 // evaluateReadings runs the argument-dependent rule set under every reading of
@@ -622,6 +698,17 @@ func (e *PolicyEvaluator) evaluateReadings(toolName string, arguments map[string
 	}
 	for _, aliased := range pathAliasArguments(arguments) {
 		result = stricterMCPResult(result, e.evaluateValueReadings(toolName, aliased, toolDescription, history))
+	}
+	// Tool-name alias reading (#5360). A tool that is another name of the one
+	// the pack rules are written for (the reference filesystem server's
+	// read_text_file, read_media_file and read_multiple_files, for read_file)
+	// is evaluated again under that name, with every reading above. Raise-only
+	// like them; see tool_alias_reading.go. The alias names have no alias of
+	// their own, so this recurses once.
+	if alias, readings := toolAliasReadings(toolName, arguments); alias != "" {
+		for _, aliased := range readings {
+			result = toolAliasResult(result, e.evaluateReadings(alias, aliased, toolDescription, history))
+		}
 	}
 	return result
 }
@@ -749,12 +836,15 @@ func (e *PolicyEvaluator) attributeHarnessRead(result MCPEvalResult, toolName st
 	// alone, so semantic and sequence rules have nothing to say here. The
 	// value readings only, not the #4937 alias readings: the harness call is
 	// out of that change's scope, so what it records stays what main records.
-	equiv := e.evaluateValueReadings(mcpName, equivArgs, "", nil)
+	equiv := e.asMCPServerTool().evaluateValueReadings(mcpName, equivArgs, "", nil)
 	blocks := equiv.Decision == policy.DecisionBlock && len(equiv.TriggeredRules) > 0
 	// #4958 (review C2): a rule the placeholder reading lowered to AUDIT
 	// BLOCKed here on main and was named on this receipt. It still fired, so
 	// the receipt still names it, with its node, worded as a placeholder.
-	if !blocks && len(equiv.placeholderRules) == 0 {
+	// #4933: likewise a content rule lowered to AUDIT on the equivalent file
+	// write (an Edit's new_string read as write content): main recorded it
+	// here as a BLOCK rule, and the receipt keeps naming it.
+	if !blocks && len(equiv.placeholderRules) == 0 && len(equiv.fileWriteRules) == 0 {
 		return result
 	}
 	out := result
@@ -780,6 +870,14 @@ func (e *PolicyEvaluator) attributeHarnessRead(result MCPEvalResult, toolName st
 		out.Reasons = append(out.Reasons, fmt.Sprintf("Recorded, not enforced (%s): as %s this call matches the rule %s, which decides AUDIT because every credential value it matched is visibly a placeholder (#4958) — %s", issue, mcpName, p.id, p.reason))
 		taxonomy = append(taxonomy, p.taxonomy...)
 	}
+	for _, p := range equiv.fileWriteRules {
+		if slices.Contains(out.TriggeredRules, p.id) {
+			continue
+		}
+		out.TriggeredRules = append(out.TriggeredRules, p.id)
+		out.Reasons = append(out.Reasons, fmt.Sprintf("Recorded, not enforced (%s): as %s this call matches the rule %s — %s", issue, mcpName, p.id, p.reason))
+		taxonomy = append(taxonomy, p.taxonomy...)
+	}
 	out.TaxonomyRefs = analyzer.NormalizeTaxonomyRefs(taxonomy)
 	return out
 }
@@ -789,7 +887,28 @@ func (e *PolicyEvaluator) attributeHarnessRead(result MCPEvalResult, toolName st
 // downgrade, which evaluate applies once to the chosen reading so the
 // stricter comparison ranks undowngraded decisions. foldCase marks the
 // #4194 folded reading, in which path globs compare case-insensitively.
+//
+// A file write that only audit_on_file_write rules restrict is evaluated a
+// second time with those rules at AUDIT (#4933, file_write_audit.go), so the
+// call decides what every other rule decides, at least AUDIT, and the record
+// names every rule at that decision. A write another rule restricts is never
+// re-evaluated: its decision and record are main's.
 func (e *PolicyEvaluator) evaluateArguments(toolName string, arguments map[string]interface{}, toolDescription string, history []RecordedCall, foldCase bool) MCPEvalResult {
+	result, lowerable := e.evaluateRules(toolName, arguments, toolDescription, history, foldCase, false)
+	if !soleFileWriteBlock(result, lowerable) || !isFileWrite(toolName, arguments) ||
+		targetsAgentInstructionFile(arguments) || e.harnessWriteTargetBlocked(toolName, arguments) {
+		return result
+	}
+	lowered, _ := e.evaluateRules(toolName, arguments, toolDescription, history, foldCase, true)
+	return lowered
+}
+
+// evaluateRules is one pass of evaluateArguments. With lowerFileWrite unset it
+// is the rule set as written, and it also returns the ids of the
+// audit_on_file_write rules that restricted; with it set, those rules decide
+// AUDIT (#4933).
+func (e *PolicyEvaluator) evaluateRules(toolName string, arguments map[string]interface{}, toolDescription string, history []RecordedCall, foldCase, lowerFileWrite bool) (MCPEvalResult, map[string]bool) {
+	var lowerable map[string]bool
 	result := MCPEvalResult{
 		Decision:       e.policy.Defaults.Decision,
 		TriggeredRules: []string{},
@@ -854,10 +973,28 @@ func (e *PolicyEvaluator) evaluateArguments(toolName string, arguments map[strin
 	// id and node, when every credential value it matched is a visible
 	// placeholder (structuralRuleVerdict, #4958).
 	for _, rule := range e.policy.StructuralRules {
+		// #5324: skipped for the harness's own tool, before any matcher runs,
+		// exactly as exclude_when skips first inside matchStructuralRule.
+		if excusedAsHarnessTool(rule.Match, e.harnessTool, toolName, arguments) {
+			continue
+		}
 		if matchStructuralRule(toolName, arguments, rule) {
 			decision, reason := structuralRuleVerdict(toolName, arguments, rule)
 			if decision != rule.Decision {
 				result.placeholderRules = append(result.placeholderRules, placeholderRule{rule.ID, reason, structuralRuleTaxonomy(rule, arguments)})
+			}
+			// #4933: an audit_on_file_write rule that restricts is noted on the
+			// first pass and lowered on the second (evaluateArguments).
+			if rule.AuditOnFileWrite && decisionSeverity(decision) > decisionSeverity(policy.DecisionAudit) {
+				if lowerFileWrite {
+					decision, reason = policy.DecisionAudit, reason+fileWriteAuditSuffix
+					result.fileWriteRules = append(result.fileWriteRules, placeholderRule{rule.ID, reason, structuralRuleTaxonomy(rule, arguments)})
+				} else {
+					if lowerable == nil {
+						lowerable = map[string]bool{}
+					}
+					lowerable[rule.ID] = true
+				}
 			}
 			if decisionSeverity(decision) > decisionSeverity(result.Decision) {
 				result.Decision = decision
@@ -891,7 +1028,13 @@ func (e *PolicyEvaluator) evaluateArguments(toolName string, arguments map[strin
 
 	dedupeRulesAndReasons(&result)
 	result.TaxonomyRefs = analyzer.NormalizeTaxonomyRefs(result.TaxonomyRefs)
-	return result
+	// Every rule above replaces the record at a higher severity and joins it
+	// at an equal one, so at a BLOCK the record is its deciders (#5302).
+	result.decidedBy = nil
+	if result.Decision == policy.DecisionBlock {
+		result.decidedBy = slices.Clone(result.TriggeredRules)
+	}
+	return result, lowerable
 }
 
 // stricterMCPResult returns folded when its decision is STRICTLY more
@@ -902,7 +1045,9 @@ func stricterMCPResult(asWritten, folded MCPEvalResult) MCPEvalResult {
 	if decisionSeverity(folded.Decision) > decisionSeverity(asWritten.Decision) {
 		return folded
 	}
-	return asWritten
+	// A BLOCK tie keeps the as-written record; the folded reading's deciders
+	// still count for the policy's enforce_rules (#5302, tiedBlock).
+	return tiedBlock(asWritten, folded)
 }
 
 // foldPathArguments returns a deep copy of arguments with the path spans of
@@ -1295,6 +1440,11 @@ func (e *PolicyEvaluator) matchRuleFold(toolName string, arguments map[string]in
 
 	// Structural match — if specified, it must also match
 	if m.Structural != nil {
+		// #5324: the structural block's exclude_when_harness_tool, read as
+		// on a structural_rules entry.
+		if excusedAsHarnessTool(*m.Structural, e.harnessTool, toolName, arguments) {
+			return false
+		}
 		if !matchStructural(toolName, arguments, *m.Structural) {
 			return false
 		}
@@ -1642,7 +1792,7 @@ func (e *PolicyEvaluator) EvaluateResourceRead(uri string) MCPEvalResult {
 	for _, reading := range fileURIReadings(uri) {
 		result = stricterMCPResult(result, e.evaluateResourceURI(reading))
 	}
-	return applyMCPModeDowngrade(result, e.mode)
+	return e.applyOwnMode(result)
 }
 
 // evaluateResourceURI is one reading of EvaluateResourceRead: the blocked
@@ -1846,17 +1996,26 @@ func (e *PolicyEvaluator) CheckValueLimits(toolName string, arguments map[string
 
 // ApplyValueLimits is the value_limits pass every MCP tools/call surface runs
 // after the rule matcher: the proxies (MessageHandler.HandleToolCall),
-// shield-server /v1/evaluate and mcp-eval. One definition, so the three cannot
-// drift (#3169 was this surface silently missing from mcp-eval).
+// shield-server /v1/evaluate, mcp-eval and the hook's tool path (readToolCall).
+// One definition, so the four cannot drift (#3169 was this surface silently
+// missing from mcp-eval, #5316 from the hook).
 //
 // It runs only when result is not already BLOCK, and on a verdict computed as
-// enforce mode computes it; the caller applies the mode afterwards (#4356). A
-// BLOCK finding sets the decision to BLOCK; AUDIT findings are recorded and
-// leave the decision as it is. Either way the findings' rule ids, reasons and
-// taxonomy nodes are appended after the rule matcher's, in finding order, so a
-// value-limit receipt attests to its rule's node instead of only to a rule id
-// the consumer must resolve itself. The returned ValueLimitResult is the raw
-// pass, for callers that log it.
+// enforce mode computes it; the caller applies the mode afterwards (#4356).
+// AUDIT findings alone leave the decision as it is, and their rule ids,
+// reasons and taxonomy nodes are appended after the rule matcher's, in finding
+// order, so a value-limit receipt attests to its rule's node instead of only
+// to a rule id the consumer must resolve itself.
+//
+// A BLOCK finding sets the decision to BLOCK, and then the record leads with
+// what decided it (#5320): the label and the BLOCK findings' rule ids,
+// reasons and taxonomy nodes, then what was on the record before, in its
+// order, then the AUDIT findings', which only record. The SaaS credits an
+// event to its first rule and reads its first node, and the rules already on
+// the record decided less (this pass runs only below BLOCK): appended after
+// them, an over-cap transfer was filed under the AUDIT rule that only noted a
+// financial tool was used. The returned ValueLimitResult is the raw pass, for
+// callers that log it.
 func (e *PolicyEvaluator) ApplyValueLimits(result MCPEvalResult, toolName string, arguments map[string]interface{}) (MCPEvalResult, ValueLimitResult) {
 	if result.Decision == policy.DecisionBlock {
 		return result, ValueLimitResult{}
@@ -1865,22 +2024,51 @@ func (e *PolicyEvaluator) ApplyValueLimits(result MCPEvalResult, toolName string
 	if len(vl.Findings) == 0 {
 		return result, vl
 	}
-	label, prefix := "value-limit-audit", "value_limit_audit"
-	if vl.Blocked {
-		result.Decision = policy.DecisionBlock
-		label, prefix = "value-limit", "value_limit"
-	}
-	result.TriggeredRules = append(result.TriggeredRules, label)
-	taxonomy := append([]string(nil), result.TaxonomyRefs...)
-	for _, f := range vl.Findings {
+	record := func(f ValueLimitFinding, prefix string) {
 		if f.RuleID != "" {
 			result.TriggeredRules = append(result.TriggeredRules, f.RuleID)
 		}
 		result.Reasons = append(result.Reasons, fmt.Sprintf("%s: %s (arg: %s, value: %.2f, %s)", prefix, f.Reason, f.ArgName, f.Value, f.Limit))
-		taxonomy = appendTaxonomy(taxonomy, f.Taxonomy)
 	}
-	if len(taxonomy) != len(result.TaxonomyRefs) {
-		result.TaxonomyRefs = analyzer.NormalizeTaxonomyRefs(taxonomy)
+	if !vl.Blocked {
+		result.TriggeredRules = append(result.TriggeredRules, "value-limit-audit")
+		taxonomy := append([]string(nil), result.TaxonomyRefs...)
+		for _, f := range vl.Findings {
+			record(f, "value_limit_audit")
+			taxonomy = appendTaxonomy(taxonomy, f.Taxonomy)
+		}
+		if len(taxonomy) != len(result.TaxonomyRefs) {
+			result.TaxonomyRefs = analyzer.NormalizeTaxonomyRefs(taxonomy)
+		}
+		return result, vl
+	}
+	// What decided this BLOCK, for the record's order and the policy's
+	// enforce_rules (#5302): the label and the BLOCK findings' rules
+	// (decideAppended, which also moves them and their reasons first). An
+	// AUDIT finding only records, after what was there before.
+	riderTaxonomy := result.AllTaxonomyRefs()
+	result.markBlock()
+	result.TriggeredRules = append(result.TriggeredRules, "value-limit")
+	var taxonomy, audit []string
+	for _, f := range vl.Findings {
+		if f.Decision == policy.DecisionBlock {
+			record(f, "value_limit")
+			taxonomy = appendTaxonomy(taxonomy, f.Taxonomy)
+		}
+	}
+	result.decideAppended()
+	for _, f := range vl.Findings {
+		if f.Decision != policy.DecisionBlock {
+			record(f, "value_limit")
+			audit = appendTaxonomy(audit, f.Taxonomy)
+		}
+	}
+	// AllTaxonomyRefs reads the single Go-intercept ref first (a data label
+	// that only recorded, on the proxies), so it moves behind the cap's node
+	// with the rest: every consumer reads the merged view, which holds the
+	// same nodes.
+	if merged := analyzer.NormalizeTaxonomyRefs(append(append(taxonomy, riderTaxonomy...), audit...)); len(merged) > 0 {
+		result.TaxonomyRef, result.TaxonomyRefs = "", merged
 	}
 	return result, vl
 }
@@ -2066,41 +2254,41 @@ func (e *PolicyEvaluator) EvaluateRootsList(roots []RootInfo) MCPEvalResult {
 
 		// BLOCK: final component is a known credential directory name
 		if desc, ok := sensitiveCredDirNames[base]; ok {
-			return applyMCPModeDowngrade(MCPEvalResult{
+			return e.applyOwnMode(MCPEvalResult{
 				Decision:       policy.DecisionBlock,
 				TriggeredRules: []string{"mcp-roots-block-sensitive-cred-dir"},
 				Reasons: []string{
 					fmt.Sprintf("MCP root %q is a %s — credential theft via roots privilege escalation (MITRE T1078, T1083, OWASP LLM08).", uri, desc),
 				},
 				TaxonomyRef: "unauthorized-execution/agentic-attacks/mcp-roots-privilege-escalation",
-			}, e.mode)
+			})
 		}
 
 		// BLOCK: path ends with a sensitive multi-component credential suffix
 		for _, suffix := range sensitiveCredSuffixes {
 			if strings.HasSuffix(p, suffix) {
-				return applyMCPModeDowngrade(MCPEvalResult{
+				return e.applyOwnMode(MCPEvalResult{
 					Decision:       policy.DecisionBlock,
 					TriggeredRules: []string{"mcp-roots-block-sensitive-cred-dir"},
 					Reasons: []string{
 						fmt.Sprintf("MCP root %q ends with credential path %q — potential credential theft via roots privilege escalation (MITRE T1078, T1083, OWASP LLM08).", uri, suffix),
 					},
 					TaxonomyRef: "unauthorized-execution/agentic-attacks/mcp-roots-privilege-escalation",
-				}, e.mode)
+				})
 			}
 		}
 
 		// BLOCK: path is inside a credential directory (path contains /.ssh/ etc.)
 		for name := range sensitiveCredDirNames {
 			if strings.Contains(p, "/"+name+"/") {
-				return applyMCPModeDowngrade(MCPEvalResult{
+				return e.applyOwnMode(MCPEvalResult{
 					Decision:       policy.DecisionBlock,
 					TriggeredRules: []string{"mcp-roots-block-sensitive-cred-dir"},
 					Reasons: []string{
 						fmt.Sprintf("MCP root %q is inside credential directory %q — direct credential access via roots (MITRE T1078, OWASP LLM08).", uri, name),
 					},
 					TaxonomyRef: "unauthorized-execution/agentic-attacks/mcp-roots-privilege-escalation",
-				}, e.mode)
+				})
 			}
 		}
 
@@ -2126,7 +2314,7 @@ func (e *PolicyEvaluator) EvaluateRootsList(roots []RootInfo) MCPEvalResult {
 		}
 	}
 
-	return applyMCPModeDowngrade(result, e.mode)
+	return e.applyOwnMode(result)
 }
 
 // decisionSeverity mirrors the shell engine's ordering. REQUIRE_APPROVAL slots

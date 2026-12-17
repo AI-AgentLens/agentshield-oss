@@ -70,12 +70,14 @@ func (e *Engine) EvaluateHomeTilde(command string, paths []string, parsed *analy
 	if paths == nil {
 		expandedPaths = nil
 	}
-	expanded := e.EvaluatePrivateAlias(reading, expandedPaths, n.Parsed, cwd, PrivateAliasStricter)
-	if mode == HomeTildeOn {
-		return expanded
+	expanded := func(r *Engine) EvalResult {
+		return r.EvaluatePrivateAlias(reading, expandedPaths, n.Parsed, cwd, PrivateAliasStricter)
+	}
+	if mode == HomeTildeOn || e.readingsAllOn {
+		return expanded(e)
 	}
 	asWritten := e.EvaluatePrivateAlias(command, paths, parsed, cwd, PrivateAliasStricter)
-	return stricterResult(asWritten, expanded)
+	return e.withReading(asWritten, expanded)
 }
 
 // tildeAccountLookup returns the login and home of the account running the

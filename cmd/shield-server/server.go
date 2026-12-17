@@ -141,7 +141,7 @@ func (s *Server) loadShellEngine(cfg *config.Config, policyOverride string) erro
 		s.warnings = append(s.warnings, fmt.Sprintf("pack %q failed to parse — its rules are NOT loaded: %v", fp.Path, fp.LoadError))
 	}
 
-	engine, err := assembly.ShellEngine(pol, cfg.Analyzer.MaxParseDepth, cfg.Mode)
+	engine, err := assembly.ShellEngine(pol, cfg.Analyzer.MaxParseDepth, cfg.Mode, assembly.DryRun(cfg.Analyzer.DryRun))
 	if err != nil {
 		return fmt.Errorf("create policy engine: %w", err)
 	}
@@ -418,7 +418,7 @@ func shellResponse(result policy.EvalResult, command string) evaluateResponse {
 		Explanation:      result.Explanation,
 		Notes:            result.Notes,
 		OriginalDecision: string(result.OriginalDecision),
-		Remediation:      remediation.SuggestForShell(result.TriggeredRules, command, enterprise.ManagedHost()),
+		Remediation:      remediation.SuggestForShellRecord(result.TriggeredRules, result.Reasons, command, enterprise.ManagedHost()),
 	}
 }
 
@@ -497,7 +497,7 @@ func mcpResponse(result mcp.MCPEvalResult) evaluateResponse {
 		Reasons:          result.Reasons,
 		Taxonomy:         result.AllTaxonomyRefs(), // both Go-intercept and YAML-rule refs (#3111)
 		OriginalDecision: string(result.OriginalDecision),
-		Remediation:      remediation.SuggestForMCP(result.TriggeredRules, enterprise.ManagedHost()),
+		Remediation:      remediation.SuggestForMCPRecord(result.TriggeredRules, result.Reasons, enterprise.ManagedHost()),
 	}
 }
 

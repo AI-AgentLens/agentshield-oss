@@ -1,6 +1,9 @@
 package policy
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // The record of a BLOCK the audit-only keep kept (#5089).
 //
@@ -44,6 +47,14 @@ type keptFor struct {
 	// led reports that the record's first entry is the lead
 	// keptForSelfProtection put there, not a rule that fired.
 	led bool
+	// by is EnforceRulesRuleID for a BLOCK the policy's enforce_rules kept
+	// (#5302), "" for one the self-protection keep kept. keptOnTie raises a
+	// reading for this BLOCK under the same keep, so a tie never relabels why
+	// a BLOCK stands.
+	by string
+	// trailed reports that the record ends with the enforce_rules marker
+	// (EnforceRulesRuleID and its reason) keptByEnforceRules put there.
+	trailed bool
 }
 
 // keptForSelfProtection is r, a BLOCK that stands for why, with why first on
@@ -52,10 +63,24 @@ type keptFor struct {
 // unchanged. A record that names SelfProtectRuleID for another reason (a
 // customer rule under that id) keeps its record and takes the provenance.
 func keptForSelfProtection(r EvalResult, why string) EvalResult {
-	if why == "" || r.kept.led {
+	return keptUnder(r, "", why)
+}
+
+// keptUnder is r kept by the keep by names (keptFor.by) for why:
+// keptForSelfProtection for "", which leads the record with why under
+// SelfProtectRuleID; for EnforceRulesRuleID the record keeps the rules that
+// decided first and ends with the marker (TrailEnforcedRecord, #5302). A
+// record a keep already marked is returned unchanged.
+func keptUnder(r EvalResult, by, why string) EvalResult {
+	if why == "" || r.kept.led || r.kept.trailed {
 		return r
 	}
-	r.kept.why = why
+	r.kept.why, r.kept.by = why, by
+	if by == EnforceRulesRuleID {
+		r = decidersFirst(r)
+		r.TriggeredRules, r.Reasons, r.kept.trailed = TrailEnforcedRecord(r.TriggeredRules, r.Reasons, why)
+		return r
+	}
 	r.TriggeredRules, r.Reasons, r.kept.led = LeadKeptRecord(r.TriggeredRules, r.Reasons, why)
 	return r
 }
@@ -84,6 +109,65 @@ func LeadKeptRecord(rules, reasons []string, why string) ([]string, []string, bo
 	return append([]string{SelfProtectRuleID}, rules...), append([]string{why}, reasons...), true
 }
 
+// decidersFirst is r with the rules that decided its BLOCK (r.deciders) moved
+// in front of the ones that only recorded under it, each group in its order,
+// each rule with its reason when rules and reasons pair up; the taxonomy is
+// untouched. For a record the policy's enforce_rules kept (#5302): the SaaS
+// attributes an event to its first rule, and a raise onto an AUDIT record (the
+// substitution post-pass, the carrier-body raise, the Unicode fold) leaves a
+// rule that only recorded first. Enforce mode's record is not reordered here:
+// that is a separate attribution question.
+func decidersFirst(r EvalResult) EvalResult {
+	if len(r.deciders) == 0 {
+		return r
+	}
+	paired := len(r.Reasons) == len(r.TriggeredRules)
+	var rules, reasons, restRules, restReasons []string
+	for i, id := range r.TriggeredRules {
+		if slices.Contains(r.deciders, id) {
+			rules = append(rules, id)
+			if paired {
+				reasons = append(reasons, r.Reasons[i])
+			}
+			continue
+		}
+		restRules = append(restRules, id)
+		if paired {
+			restReasons = append(restReasons, r.Reasons[i])
+		}
+	}
+	if len(restRules) == 0 || len(rules) == 0 {
+		return r
+	}
+	r.TriggeredRules = append(rules, restRules...)
+	if paired {
+		r.Reasons = append(reasons, restReasons...)
+	}
+	return r
+}
+
+// TrailEnforcedRecord is the record of a BLOCK the policy's enforce_rules kept
+// (#5302): the rules and reasons that fired, unchanged and first, so the rule
+// that decided stays the record's first rule with its own reason and
+// taxonomy (the SaaS attributes an event to its first rule), then
+// EnforceRulesRuleID with why, the line naming the enforce list. Unlike the
+// self-protection lead, the marker explains nothing the decided rule does not
+// state; it only says why audit-only mode did not lower it. A record that
+// names EnforceRulesRuleID already is returned unchanged, and trailed false.
+// The shell engine and the tool-call surfaces (mcp.keptByEnforceRules) both
+// use it.
+func TrailEnforcedRecord(rules, reasons []string, why string) ([]string, []string, bool) {
+	if why == "" {
+		return rules, reasons, false
+	}
+	for _, id := range rules {
+		if id == EnforceRulesRuleID {
+			return rules, reasons, false
+		}
+	}
+	return append(append([]string(nil), rules...), EnforceRulesRuleID), append(append([]string(nil), reasons...), why), true
+}
+
 // keptRecord is r, a BLOCK the keep kept for why, as audit-only mode records
 // it. why "" means a self-protection rule among r's decided: the record
 // already names it and is unchanged, and its provenance names that rule.
@@ -109,6 +193,14 @@ func withoutKeptLead(r EvalResult) []string {
 	if r.kept.led && len(r.TriggeredRules) > 0 {
 		return r.TriggeredRules[1:]
 	}
+	// The enforce_rules marker (#5302) is set aside the same way.
+	if r.kept.trailed {
+		for i := len(r.TriggeredRules) - 1; i >= 0; i-- {
+			if r.TriggeredRules[i] == EnforceRulesRuleID {
+				return append(append([]string(nil), r.TriggeredRules[:i]...), r.TriggeredRules[i+1:]...)
+			}
+		}
+	}
 	return r.TriggeredRules
 }
 
@@ -117,6 +209,9 @@ func withoutKeptLead(r EvalResult) []string {
 func (e *Engine) ruleKeptReason(command string, rules []string) string {
 	var sp []string
 	for _, id := range rules {
+		if e.selfProtectionKeep == nil {
+			break
+		}
 		if keep, why := e.selfProtectionKeep(command, []string{id}, nil); keep && why == "" {
 			sp = append(sp, id)
 		}

@@ -121,6 +121,8 @@ const minShippedProtectedPaths = 20
 // OSS tree cannot see them, so the stale-row check skips them there.
 var premiumOnlyProtectedPaths = map[string]bool{
 	"~/.yarnrc": true, "~/.pip/**": true, "~/.config/pip/**": true, "~/.cargo/config.toml": true,
+	// packs/premium/secrets-pii-advanced.yaml (#5150, #5254)
+	"~/.agentshield/credentials.json": true, "~/.agentshield/managed.json": true,
 }
 
 // TestEveryShippedProtectedPathIsAttributedOrListed4560 is the ratchet. Every

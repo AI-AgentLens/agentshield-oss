@@ -20,12 +20,12 @@
 #   SERVER       default: https://app.aiagentlens.com
 #
 # Usage:
-#   AGENTSHIELD_TEST_TOKEN=$(jq -r .token ~/.agentshield/credentials.json) \
+#   AGENTSHIELD_TEST_TOKEN=<an agl_ API token you export yourself> \
 #     ./scripts/integration-test-e2e.sh
 
 set -euo pipefail
 
-: "${AGENTSHIELD_TEST_TOKEN:?Set AGENTSHIELD_TEST_TOKEN to a valid API token (e.g. from ~/.agentshield/credentials.json)}"
+: "${AGENTSHIELD_TEST_TOKEN:?Set AGENTSHIELD_TEST_TOKEN to a valid agl_ API token}"
 
 TAP="${TAP:-AI-AgentLens/tap}"
 IMAGE="${IMAGE:-homebrew/brew}"

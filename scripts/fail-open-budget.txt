@@ -9,6 +9,7 @@ array_exec_name:maxLeaksSplat 3
 array_exec_name:maxLeaksIndex 20
 brace_expansion:maxLeaks 3
 brace_expansion:maxLeaks#2 2
+brace_quoted_item:maxLeaks 78
 brace_wordlist:maxLeaks 0
 carrier_body_indirect_exec:maxLeaksEval 40
 carrier_body_indirect_exec:maxLeaksBashC 132
@@ -24,8 +25,10 @@ escape_splice:arg2-backslash 35
 escape_splice:punct-escape-flag 1
 escape_splice:punct-escape-slash 9
 exec_wrapper:maxLeaks 46
+exec_wrapper:maxLeaks#2 47
 glob_evasion:maxLeaks 0
 glob_evasion_structural:maxLeaks 0
+glob_group:maxLeaks 140
 heredoc_shell_exec:maxLeaks 63
 heredoc_shell_exec:maxLeaks#2 80
 herestring_path:maxLeaks 0
@@ -50,7 +53,7 @@ stdin_source:maxLeaks 86
 stdin_source:maxLeaks#2 88
 su_inline_code:maxLeaks 44
 trap:maxLeaks 26
-unset_paramexp:maxLeaks 53
+unset_paramexp:maxLeaks 55
 wrapper_positional:maxLeaks 46
 wrapper_positional:maxLeaks#2 47
 wrapper_value_flag:maxLeaks 46
@@ -59,4 +62,4 @@ zsh_reading:parameter-flags-prefix 0
 zsh_reading:parameter-flags-suffix 0
 zsh_reading:brace-group-no-separator 8
 zsh_reading:anonymous-function 7
-TOTAL 2039
+TOTAL 2306

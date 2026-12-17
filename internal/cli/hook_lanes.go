@@ -125,7 +125,7 @@ func combineLanes(lanes []route.Lane, call route.ToolCall, input hookInput, rawT
 			if route.Gap(call) {
 				notes = append(notes, routingGapNote(call))
 			}
-			return readToolCall(input.ToolName, rawToolInput, source, sessionID, input.Cwd, notes), true
+			return readToolCall(input.ToolName, rawToolInput, source, sessionID, input.Cwd, notes, claudeCodePreToolUse(call.Harness, input)), true
 		case route.POSIX:
 			// Nothing for a shell to read: no command, or a tool_input that
 			// is a string. A shell-only row refuses a string input or passes
@@ -194,12 +194,12 @@ func emitShellVerdict(source, cmdStr string, evalResult *policy.EvalResult) {
 	}
 	fmt.Fprintf(os.Stderr, "🛡️ AgentShield BLOCKED this command\n")
 	if len(evalResult.TriggeredRules) > 0 {
-		fmt.Fprintf(os.Stderr, "   Rule: %s\n", strings.Join(evalResult.TriggeredRules, ", "))
+		fmt.Fprintf(os.Stderr, "   Rule: %s\n", strings.Join(remediation.ShownRules(evalResult.TriggeredRules), ", "))
 	}
 	for _, reason := range evalResult.Reasons {
 		fmt.Fprintf(os.Stderr, "   Reason: %s\n", reason)
 	}
-	fmt.Fprint(os.Stderr, remediation.SuggestForShell(evalResult.TriggeredRules, cmdStr, enterprise.ManagedHost()))
+	fmt.Fprint(os.Stderr, remediation.SuggestForShellRecord(evalResult.TriggeredRules, evalResult.Reasons, cmdStr, enterprise.ManagedHost()))
 	emitCopilotDeny(source, "this command", evalResult.TriggeredRules, evalResult.Reasons)
 	os.Exit(2)
 }

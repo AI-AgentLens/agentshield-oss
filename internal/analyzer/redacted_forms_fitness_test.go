@@ -21,7 +21,7 @@ import (
 // renderings, then the order of two passes), so both now call one builder.
 //
 // The test pins that structure rather than a list of names:
-//   - Analyze and redactedForms both call buildWholeCommandForms;
+//   - Analyze and redactedForms both call buildWholeCommandFormsWithBases;
 //   - every other shellparse call left in Analyze is also made by
 //     redactedForms (under the name in sameBodies when the matcher uses a
 //     variant that also reports a count), or is recorded in notAForm with
@@ -30,7 +30,7 @@ import (
 // A transform added to Analyze outside the builder fails this test until
 // someone decides. Entries that no longer match a call fail too.
 func TestRedactedFormsCoverMatcherTransforms(t *testing.T) {
-	const builder = "buildWholeCommandForms"
+	const builder = "buildWholeCommandFormsWithBases"
 	sameBodies := map[string]string{
 		"ExecutedTextReport": "ExecutedText", // same bodies plus an unresolved count
 	}

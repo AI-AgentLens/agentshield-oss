@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,6 +28,16 @@ func keptReceiptPolicy(t *testing.T) *policy.Policy {
 		t.Fatal(err)
 	}
 	return pol
+}
+
+// keptReceiptBeneath are the rules TestShellEngine_KeptBlockReceipt_5089's
+// rows gain after the record (#5329): where the protected-path check decided
+// first and the rest of the evaluation was asked, the rules that decided
+// BLOCK there, among them the self-protection rule the keep's reason names.
+var keptReceiptBeneath = map[string][]string{
+	"a credential read decided first, then AgentShield's disable variable": {
+		"sec-block-cloud-cred-regex", "sec-block-cloud-cred-structural", "guardian-dis" + "able_security",
+	},
 }
 
 func keptReceiptEval(t *testing.T, e *policy.Engine, cmd, cwd string) policy.EvalResult {
@@ -87,7 +98,13 @@ func TestShellEngine_KeptBlockReceipt_5089(t *testing.T) {
 			if e.Decision != policy.DecisionBlock || containsID(e.TriggeredRules, sp) {
 				t.Fatalf("enforce: %s %v; want BLOCK, never naming %s", e.Decision, e.TriggeredRules, sp)
 			}
-			a := keptReceiptEval(t, aud, tc.cmd, home)
+			// a is the record before the rules beneath a protected-path BLOCK
+			// are appended (#5329), which the checks below read; the rules
+			// appended after it are checked here.
+			a, full := rb5329Eval(aud, tc.cmd, home)
+			if tail, ok := rb5329Tail(a, full); !ok || !slices.Equal(tail, keptReceiptBeneath[tc.name]) {
+				t.Errorf("audit-only record %v; want %v, then %v", full.TriggeredRules, a.TriggeredRules, keptReceiptBeneath[tc.name])
+			}
 			if a.Decision != tc.decision {
 				t.Fatalf("audit-only: %s (original %q) %v; want %s", a.Decision, a.OriginalDecision, a.TriggeredRules, tc.decision)
 			}
@@ -177,7 +194,13 @@ func checkKeptBlocksNameWhy(t *testing.T, pol *policy.Policy, enf, aud *policy.E
 		if containsID(e.TriggeredRules, policy.SelfProtectRuleID) {
 			t.Errorf("%s: enforce record %v names %s", tc.id, e.TriggeredRules, policy.SelfProtectRuleID)
 		}
-		a := keptReceiptEval(t, aud, tc.cmd, cwd)
+		// The checks read the record before the rules beneath a
+		// protected-path BLOCK are appended (#5329); those follow it, and
+		// rules_beneath_corpus_5329_test.go checks them.
+		a, full := rb5329Eval(aud, tc.cmd, cwd)
+		if _, ok := rb5329Tail(a, full); !ok {
+			t.Errorf("%s: audit-only record %v does not extend %v", tc.id, full.TriggeredRules, a.TriggeredRules)
+		}
 		if a.Decision != policy.DecisionBlock || a.OriginalDecision != "" {
 			continue
 		}

@@ -103,6 +103,13 @@ type CommandSegment struct {
 	Flags      map[string]string // normalized flags: key=flag name, value=flag value (or "")
 	Redirects  []Redirect        // segment-level redirects
 	IsShell    bool              // true if executable is a known shell interpreter
+	// Wrapped is true when exec wrappers (sudo, env, nohup, ...; see
+	// StripExecWrappers) were peeled from in front of Executable. It matters
+	// for a shell builtin: `sudo eval '...'` asks sudo for a program named
+	// eval and runs nothing, so a caller that reads eval's argument as code
+	// that runs must not do so behind a wrapper (#5258; the substitution
+	// analyzer's carrier arm makes the same call, #4925).
+	Wrapped bool
 	// CFlagArg is the raw (still-quoted) word immediately following a short
 	// flag cluster that contains 'c' (e.g. "-c", "-ec"). Captured positionally
 	// while walking the raw word list, because bucketing everything into
@@ -701,7 +708,9 @@ func callExprToSegment(call *syntax.CallExpr, raw string, syms *ExecSymbols) Com
 	// timeout, ...) so structural rules match the REAL executable. Without this,
 	// "nice rm -rf /" or "env rm -rf /" would parse with Executable=="nice"/"env"
 	// and dodge every structural rule keyed on the "rm" executable.
+	unpeeled := len(words)
 	words, seg.ZshShellWord, seg.ZshOperandWords = stripExecWrappers(words)
+	seg.Wrapped = len(words) != unpeeled
 	seg.Executable = NormalizeExecName(words[0])
 	seg.Program = ProgramName(seg.Executable)
 	remaining := words[1:]
@@ -2127,11 +2136,13 @@ func fallbackParse(command string, depth, maxDepth int) *ParsedCommand {
 			continue
 		}
 		words := strings.Fields(part)
+		unpeeled := len(words)
 		words = StripExecWrappers(words)
 		exe := NormalizeExecName(words[0])
 		seg := CommandSegment{
 			Raw:        part,
 			Executable: exe,
+			Wrapped:    len(words) != unpeeled,
 			Program:    ProgramName(exe),
 			Flags:      make(map[string]string),
 			IsShell:    IsShellInterpreter(exe),
@@ -3257,7 +3268,12 @@ func IsSubcommandTool(exe string) bool {
 	case "npm", "pip", "pip3", "yarn", "pnpm", "cargo", "go",
 		"git", "docker", "kubectl", "brew", "apt", "apt-get",
 		"systemctl", "service", "gh",
-		"terraform", "tofu", "terragrunt", "pulumi", "cdk", "helm":
+		"terraform", "tofu", "terragrunt", "pulumi", "cdk", "helm",
+		// macOS `security`: the verb is the command (find-generic-password
+		// prints a Keychain item, delete-generic-password removes one), and
+		// several verbs share option letters (-w prints for find and sets for
+		// add), so a structural rule needs the verb to say which it means.
+		"security":
 		return true
 	}
 	return false

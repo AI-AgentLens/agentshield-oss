@@ -110,6 +110,8 @@ func TestEmbeddedMCPPacks_RuleCountFloor(t *testing.T) {
 		"mcp-supply-chain-premium.yaml":                  11,  // actual: ~14
 		"mcp-aws-api-call-aws.yaml":                      1,   // actual: 2
 		"mcp-identifier-arg-filesystem-path.yaml":        4,   // actual: 6
+		"mcp-filename-arg-traversal.yaml":                4,   // actual: 6
+		"mcp-filename-arg-shell-meta.yaml":               3,   // actual: 4
 		"mcp-write-dest-arg-sensitive-paths.yaml":        4,   // actual: 6
 		"mcp-write-dest-persistence-paths.yaml":          2,   // actual: 3
 		"mcp-cloud-functions.yaml":                       4,   // actual: ~6
@@ -121,12 +123,22 @@ func TestEmbeddedMCPPacks_RuleCountFloor(t *testing.T) {
 		"mcp-social-media-weaponization.yaml":            3,   // actual: ~4
 		"mcp-package-registry-redirect.yaml":             5,   // actual: ~7
 		"mcp-kubeshark-option-injection.yaml":            1,   // actual: 2
+		"mcp-gemini-model-option-injection.yaml":         1,   // actual: 1
+		"mcp-dbhub-explain-analyse.yaml":                 1,   // actual: 1
+		"mcp-gitlab-api-request-scope.yaml":              1,   // actual: 1
+		"mcp-codebase-memory-git-option-injection.yaml":  1,   // actual: 2
+		"mcp-circleci-path-args.yaml":                    9,   // actual: 12
 		"mcp-rsync-transport-override.yaml":              1,   // actual: 2
+		"mcp-atlassian-id-path-redirect.yaml":            5,   // actual: 7
 		"mcp-server-kubernetes-option-injection.yaml":    3,   // actual: 4
 		"mcp-influxdb-endpoint-override.yaml":            1,   // actual: 1
 		"mcp-git-ref-shell-injection.yaml":               2,   // actual: 3
+		"mcp-ssh-manager-identifier-injection.yaml":      4,   // actual: 5
+		"mcp-ssh-manager-option-injection.yaml":          2,   // actual: 3
+		"mcp-ssh-manager-backup-arg-injection.yaml":      4,   // actual: 5
 		"mcp-safari-js-breakout.yaml":                    4,   // actual: 5
 		"mcp-sql-arg-file-url-functions.yaml":            3,   // actual: 4
+		"mcp-url-backslash-authority.yaml":               3,   // actual: 4
 		"mcp-vc-secret-weaponization.yaml":               7,   // actual: ~9
 		"mcp-agentic-attacks.yaml":                       4,   // actual: ~116 (post issue #2660)
 		"mcp-persistence.yaml":                           36,  // actual: ~46
@@ -137,6 +149,7 @@ func TestEmbeddedMCPPacks_RuleCountFloor(t *testing.T) {
 		"mcp-supply-chain.yaml":                          31,  // actual: ~39
 		"mcp-financial.yaml":                             10,  // actual: ~13
 		"mcp-ticket-injection.yaml":                      5,   // actual: 7 (premium pack, issue #1911)
+		"mcp-path-arg-envvar-expansion.yaml":             3,   // actual: 4 (premium pack, issue #5144)
 		"mcp-credential-solicitation-outbound.yaml":      3,   // actual: 4 (premium pack, #4216)
 		"mcp-calendar-event-prompt-injection.yaml":       4,   // actual: 6 (premium pack, issue #2174)
 		"mcp-llm-context-summarization-injection.yaml":   2,   // actual: 3 (premium pack, issue #2175)
@@ -160,6 +173,8 @@ func TestEmbeddedMCPPacks_RuleCountFloor(t *testing.T) {
 		"mcp-cms-content-weaponization.yaml":             5,   // actual: 7 (premium pack, issues #2673, #2706)
 		"mcp-iot-platform-weaponization.yaml":            6,   // actual: 8 (premium pack, issue #2704)
 		"mcp-agentic-commerce-ranking-manipulation.yaml": 4,   // actual: 5 (premium pack, issue #2909)
+		"mcp-n8n-reserved-names.yaml":                    2,   // actual: 3 (premium pack, issue #5271)
+		"mcp-special-category-downgrade.yaml":            5,   // actual: 7 (premium pack, issue #5299)
 	}
 
 	mcpFiles := packs.MCPFiles()

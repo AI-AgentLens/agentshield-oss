@@ -141,12 +141,16 @@ func (e *Engine) evaluateFactsReading(f facts.Facts, cwd string, opt FactsOption
 		TaxonomyRefs:   []string{},
 		Notes:          factsNotes(f),
 	}
+	if r.Decision == DecisionBlock {
+		blockDecidedBy(&r, false) // a default of BLOCK: no rule decided (#5302)
+	}
 
 	selfProtect := opt.Managed && factsNamesPattern(f, ManagedConfigProtectedPath, home, cwd) && !factsKnownRead(f)
 	var hits []string
 	if selfProtect {
 		r.Decision = DecisionBlock
 		r.TriggeredRules = []string{SelfProtectRuleID}
+		blockDecidedBy(&r, false, SelfProtectRuleID)
 		// No taxonomy: the lane's reading does not tell a read from a write,
 		// and a read is not tampering (#4666).
 		r.Reasons = []string{ConfigTouchBlockMsg}
@@ -182,6 +186,7 @@ func (e *Engine) evaluateFactsReading(f facts.Facts, cwd string, opt FactsOption
 			}
 		} else if hit {
 			hits = matched
+			blockDecidedBy(&r, r.Decision == DecisionBlock, ProtectedPathRuleID)
 			r.Decision = DecisionBlock
 			r.TriggeredRules = append(r.TriggeredRules, ProtectedPathRuleID)
 			r.Reasons = append(r.Reasons, fmt.Sprintf("Access to protected path denied: %s", pattern))
@@ -199,7 +204,9 @@ func (e *Engine) evaluateFactsReading(f facts.Facts, cwd string, opt FactsOption
 		if kept, why := e.factsKeepsBlock(r, hits, home, cwd); kept {
 			r = e.keptRecord("", r, why)
 		} else {
-			r = applyModeDowngrade(r, e.mode)
+			// A BLOCK a rule in the policy's enforce_rules decided stands
+			// (#5302); everything else is downgraded as before.
+			r = e.applyMode(r)
 		}
 	}
 	r.Explanation = buildExplanation(r)

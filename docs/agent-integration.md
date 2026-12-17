@@ -46,7 +46,8 @@ beyond the `packs/` a Homebrew install copies there, and no agent configuration 
 in **audit-only** mode: every decision is logged, and an action AgentShield
 would block is recorded as `AUDIT` with `original_decision: BLOCK` **and then
 runs**, unless it would tamper with AgentShield itself (a self-protection
-BLOCK, which blocks in either mode; see the
+BLOCK, which blocks in either mode) or a rule listed in `enforce_rules` in
+`policy.yaml` decided it (`agentshield rule enforce <id>`; see the
 [README](../README.md#audit-only-mode-the-default-for-new-installs)). One line
 turns on enforcement:
 

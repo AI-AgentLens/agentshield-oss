@@ -20,6 +20,13 @@
       "type": "array",
       "items": { "type": "string" },
       "description": "Rule IDs to skip at evaluation. Managed mode ignores user disables for community rules. Use `agentshield rule disable <id>` to add entries safely."
+    },
+    "enforce_rules": {
+      "anyOf": [
+        { "type": "array", "items": { "type": "string" } },
+        { "type": "string" }
+      ],
+      "description": "Rule IDs whose BLOCK stands in audit-only mode: a BLOCK decided by a listed rule is kept instead of being recorded as AUDIT. Enforce mode ignores the list; it never raises a decision above what enforce mode makes. A single string is a one-item list. Any other shape is ignored with a warning and never fails the policy load. Use `agentshield rule enforce <id>` to add entries safely."
     }
   },
 
@@ -69,6 +76,11 @@
           "items": { "type": "string" },
           "description": "Allowed outbound destinations. Enforced only when enforce_allowlist is true, and then only the entries in your own policy file count (not the built-in defaults or pack domains). An entry matches the host and its subdomains; *.host matches subdomains only; an IP address matches only itself."
         },
+        "trusted_hosts": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Hosts whose code you treat as your own (#4317). A download-and-run finding (curl … | sh) is lowered from BLOCK to AUDIT when the command is nothing but plain curl or wget downloads from these hosts or from loopback and the interpreters that run them. An entry is a host (subdomains included), *.host (subdomains only) or an IP address. Read from your own policy file only. Not allow_domains: do not list a host that serves other people's content."
+        },
         "enforce_allowlist": {
           "type": "boolean",
           "description": "Opt-in outbound allowlist (#4437). When true, a network command whose destination Shield can name (curl, wget, URL remotes of git clone/fetch/pull/push/ls-remote) is blocked when the host is not on allow_domains (subdomains included); destinations Shield cannot name are recorded, not stopped. Loopback (localhost, *.localhost, 127.0.0.0/8, ::1) is never blocked. Absent or false changes no decision. A value that is not true/false leaves it off with a warning."
@@ -87,6 +99,10 @@
         "decision": { "$ref": "#/$defs/decision" },
         "confidence": { "type": "number", "minimum": 0, "maximum": 1, "description": "0–1 confidence. Default 0.85 if omitted." },
         "reason": { "type": "string" },
+        "audit_on_trusted_source": {
+          "type": "boolean",
+          "description": "Puts the rule in the download-and-run family (#4317): its BLOCK or REQUIRE_APPROVAL is lowered to AUDIT, on the record with a note, when the command is nothing but plain curl or wget downloads from loopback or a network.trusted_hosts entry and the interpreters that run them. Set it only on a rule whose match requires a downloader feeding an interpreter."
+        },
         "tests": { "$ref": "#/$defs/rule_tests" }
       }
     },
@@ -142,6 +158,10 @@
         "capture_under_cwd": {
           "type": "string",
           "description": "Names a capture group of command_regex that holds a directory (#4850). The rule fires only on a match whose group names a directory strictly under the call's working directory. Every doubt keeps the match: no cwd, a directory the reading cannot resolve (a variable other than a leading $HOME, a substitution, a glob, an option word, ~user), a text past 16 KiB, more than 16 matches. Only on a command_regex rule with no command_prefix, command_exact or structural/dataflow/semantic/stateful match; the group must exist. A binary older than the field ignores it and fires as written."
+        },
+        "capture_key_material": {
+          "type": "string",
+          "description": "Names a capture group of command_regex that holds a value (#5210). The rule fires only on a match whose group holds a literal with the shape of key material: no expansion, substitution or glob, not a path or option word, at least 20 characters, not mostly placeholder words (example, your, changeme, x padding, …: fewer than 20 other characters), at least 3.5 bits of entropy per character. Every value the group can capture is judged. Every doubt drops the match. Same placement rules as capture_under_cwd. A binary older than the field ignores it and fires on every match."
         },
         "structural":             { "$ref": "#/$defs/structural_match" },
         "dataflow":               { "$ref": "#/$defs/dataflow_match" },
@@ -357,6 +377,23 @@
         "flags_any":      { "type": "array", "items": { "type": "string" } },
         "flags_none":     { "type": "array", "items": { "type": "string" } },
         "args_any":       { "type": "array", "items": { "type": "string" } },
+        "redirect_ops_any": {
+          "type": "array",
+          "items": { "type": "string", "enum": [">", ">>", "<", "<>", "<&", ">&", ">|", ">>|", "<<", "<<-", "<<<", "&>", "&>|", "&>>", "&>>|"] },
+          "description": "The segment carries a redirect whose operator is one of these (\"<<<\" is a here-string) (#5210)."
+        },
+        "stdout_to_file": {
+          "type": "boolean",
+          "description": "The segment's standard output is redirected to a file. That file is what a later step's args_written_file or executable_written_file compares against (#5210)."
+        },
+        "args_written_file": {
+          "type": "boolean",
+          "description": "An operand of the segment names a file that an earlier segment matching the nearest earlier stdout_to_file step wrote. Requires such a step (#5210)."
+        },
+        "executable_written_file": {
+          "type": "boolean",
+          "description": "The segment's command word names such a file by a path (./x.sh, /tmp/x.sh). Requires an earlier stdout_to_file step (#5210)."
+        },
         "operator":       { "type": "string", "enum": ["&&", "||", ";", "|"] }
       }
     }

@@ -97,10 +97,18 @@ func (e *Engine) EvaluateZshReading(command string, paths []string, parsed *anal
 	if paths == nil && parsed == nil {
 		zshPaths = nil
 	}
-	zsh := e.EvaluateStderrRedirect(reading, zshPaths, n.Parsed, cwd, StderrRedirectStricter)
+	zsh := func(r *Engine) EvalResult {
+		return r.EvaluateStderrRedirect(reading, zshPaths, n.Parsed, cwd, StderrRedirectStricter)
+	}
 	if mode == ZshReadingOn {
-		return zsh
+		return zsh(e)
 	}
 	asWritten := e.EvaluateStderrRedirect(command, paths, parsed, cwd, StderrRedirectStricter)
-	return stricterResult(asWritten, zsh)
+	// The all-rewrites pass (ADR-005) keeps both texts at this layer: its
+	// rewrite can remove what a rule matches, which broke that pass in the
+	// review (TestReadingBudget_AllRewritesPassNeverBelowTheTree).
+	if e.readingsAllOn {
+		return stricterOf(asWritten, func() EvalResult { return zsh(e) })
+	}
+	return e.withReading(asWritten, zsh)
 }

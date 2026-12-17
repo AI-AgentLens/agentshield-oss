@@ -159,6 +159,20 @@ func (e *Engine) slotFreeMaterialized(command, cwd string, foldCase bool) []stri
 	if e.registry == nil {
 		return nil
 	}
+	text, ok := e.slotFreeText(command, cwd, foldCase)
+	if !ok {
+		return nil
+	}
+	return e.materializedPaths(text, cwd)
+}
+
+// materializedPaths returns the paths the substitution analyzer materializes
+// from text read as a command of its own. nil without the analyzer pipeline,
+// or when the pipeline runs no substitution analyzer.
+func (e *Engine) materializedPaths(text, cwd string) []string {
+	if e.registry == nil {
+		return nil
+	}
 	var sub analyzer.Analyzer
 	for _, a := range e.registry.Analyzers() {
 		if a.Name() == "substitution" {
@@ -167,10 +181,6 @@ func (e *Engine) slotFreeMaterialized(command, cwd string, foldCase bool) []stri
 		}
 	}
 	if sub == nil {
-		return nil
-	}
-	text, ok := e.slotFreeText(command, cwd, foldCase)
-	if !ok {
 		return nil
 	}
 	ctx := &analyzer.AnalysisContext{RawCommand: text, Cwd: cwd, Home: e.homeDir}

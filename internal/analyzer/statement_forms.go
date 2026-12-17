@@ -52,6 +52,40 @@ type StatementFoldContext struct {
 	// StatementRestrictCandidates (#3991). Set only via withRestrictForms, and
 	// only for a RESTRICTING rule's exclusion check — see there.
 	restrictForms bool
+	// groupForms adds each statement's and executed body's group
+	// alternatives (groupAlternativeForms) to PositionExcluded's redacted
+	// forms, as the per-statement retry adds them to what a restricting rule
+	// matches (#5413). Set only via withGroupForms, for a RESTRICTING rule.
+	groupForms bool
+}
+
+// withGroupForms returns a copy of fc whose PositionExcluded redacted forms
+// include the group alternatives of each statement and executed body. Like
+// withRestrictForms it can only cancel an exclusion, which is stricter for a
+// restricting rule and looser for an ALLOW rule, so only restricting rules
+// get it.
+func (fc *StatementFoldContext) withGroupForms() *StatementFoldContext {
+	c := &StatementFoldContext{}
+	if fc != nil {
+		*c = *fc
+	}
+	c.groupForms = true
+	return c
+}
+
+// groupAlternativeForms is every rendering of s with one of its groups
+// resolved that ExpandBraces cannot see: a brace group whose item is quoted
+// or an expansion (#5413), or a glob group around literal text (#5416), each
+// with its dequoted and IFS-normalized form. The per-statement retry and
+// withdrawMatcher (regex.go) and the redacted forms of a restricting rule's
+// position exclusion (position.go) all read this one list, so subtraction
+// sees what the matcher matched (#4400).
+func groupAlternativeForms(s string) []string {
+	var f []string
+	for _, alt := range append(shellparse.ExpandBracesAcrossParts(s), shellparse.ResolveGlobGroups(s)...) {
+		f = append(f, alt, shellparse.DequoteCommand(alt), shellparse.NormalizeIFS(alt))
+	}
+	return f
 }
 
 // withRestrictForms returns a copy of fc whose PositionExcluded redacted forms

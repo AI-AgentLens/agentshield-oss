@@ -115,9 +115,13 @@ func entryHost(e string) (string, bool) {
 // Allows reports whether host (already normalized by normalizeHost) is on
 // the list. Loopback is always allowed — see isLoopbackHost.
 func (l *EgressAllowlist) Allows(host string) bool {
-	if isLoopbackHost(host) {
-		return true
-	}
+	return isLoopbackHost(host) || l.Lists(host)
+}
+
+// Lists reports whether host (already normalized by normalizeHost) matches
+// an entry of the list itself, with no loopback rule. The trusted-download
+// lowering (#4317) uses it: it applies its own, narrower loopback rule.
+func (l *EgressAllowlist) Lists(host string) bool {
 	if ip, isIP := parseHostIP(host); isIP {
 		return l.ips[ip]
 	}

@@ -49,6 +49,9 @@ test: ## Run tests
 #   3. A labelled host's budget answer withholds a record too large to scrub
 #      and still answers before Codex's timeout (#4814, #4813). Every run checks
 #      the record; only this one holds the wall clock to the timeout (#4827).
+#   4. How many bytes of a command built to trip every reading layer reach
+#      Codex's analysis budget, against a floor (#5396, #5397). The count of
+#      full evaluations it costs is checked on every PR by the same file.
 test-perf: ## Run the latency budgets (quarantined; needs a quiet machine); all run, then fail if any failed
 	rc=0; \
 	SHIELD_PERF_BUDGET=1 go test -v -count=1 -timeout 10m \
@@ -57,6 +60,8 @@ test-perf: ## Run the latency budgets (quarantined; needs a quiet machine); all 
 		-run 'TestHookBudget_ProductionBinaryAtCodexTimeout' ./internal/cli/ || rc=1; \
 	SHIELD_PERF_BUDGET=1 go test -v -count=1 -timeout 10m \
 		-run 'TestFailSafeRecord_TooLargeToScrub_AnsweredOnTime|TestHookRecord_LabelInsideSecret_BudgetAnswer_4813' ./internal/cli/ || rc=1; \
+	SHIELD_PERF_BUDGET=1 go test -v -count=1 -timeout 10m \
+		-run 'TestReadingCost_CraftedCommandBytesToCodexBudget' ./internal/policy/ || rc=1; \
 	exit $$rc
 
 lint: ## Run linter (requires golangci-lint)
@@ -138,30 +143,11 @@ deploy: build ## Build and deploy packs + binary to ~/.agentshield
 	@bash scripts/install-live-binary.sh "$(BUILD_DIR)/$(BINARY)" "$(LIVE_BIN)"
 	@bash scripts/ensure-live-link.sh "$(LIVE_LINK)" "$(LIVE_BIN)"
 	@echo "Deploying packs..."
-	@# Remove legacy nested layouts from historical deploys. Earlier versions
-	@# of this target copied into ~/.agentshield/packs/community/ and
-	@# ~/.agentshield/packs/premium/; the pack loader walks subdirectories,
-	@# so stale copies there would be loaded alongside the fresh flat layout
-	@# and resurrect rules we thought we retired (see issue #1153 dogfooding
-	@# incident). Nuke them before copying so only the current layout exists.
-	@# ~/.agentshield/packs/mcp is the same trap (issue #2219): MCP packs use a
-	@# schema the *terminal* loader (policy.LoadPacks) can't parse, so when it
-	@# recurses into packs/mcp/ it errors out ("cannot unmarshal !!map into
-	@# string") and #2188's loud reporting flags every premium MCP pack as
-	@# failed. MCP packs belong in ~/.agentshield/mcp-packs/ — the canonical dir
-	@# the MCP loader, proxy, and `scan` actually read (mcp.DefaultMCPPacksDir),
-	@# matching what `agentshield setup mcp` installs. Nuke any stale packs/mcp/.
-	@rm -rf ~/.agentshield/packs/community ~/.agentshield/packs/premium ~/.agentshield/packs/mcp
-	@# Stale flat MCP packs: older `agentshield update` clients wrote mcp-*.yaml
-	@# directly into packs/ (#2219). Sweep them so the terminal loader stops
-	@# tripping on them; the fresh copies land in mcp-packs/ below.
-	@rm -f ~/.agentshield/packs/mcp-*.yaml
-	@rm -f ~/.agentshield/packs/packs.go ~/.agentshield/packs/packs_premium.go
-	@mkdir -p ~/.agentshield/packs ~/.agentshield/mcp-packs
-	@cp packs/community/*.yaml ~/.agentshield/packs/ 2>/dev/null || true
-	@cp packs/premium/*.yaml ~/.agentshield/packs/ 2>/dev/null || true
-	@cp packs/community/mcp/*.yaml ~/.agentshield/mcp-packs/ 2>/dev/null || true
-	@cp packs/premium/mcp/*.yaml ~/.agentshield/mcp-packs/ 2>/dev/null || true
+	@# One script, shared with scripts/replay-audit.sh. It removes the legacy
+	@# layouts, installs premium shell packs and both tool-call pack sets, and
+	@# leaves NO community shell pack on disk: those are embedded, and a disk
+	@# copy made every community rule load and run twice (#5389).
+	@bash scripts/deploy-packs.sh packs ~/.agentshield
 	@# The old binary step lived here and did `cmp || cp || sudo -n cp`. It has
 	@# moved above ensure-live-link.sh, and the cp modes are gone: a `cmp`
 	@# against a symlink says "already current" no matter *where* that symlink

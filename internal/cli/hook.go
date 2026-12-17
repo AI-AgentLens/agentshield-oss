@@ -169,6 +169,10 @@ func init() {
 }
 
 func hookCommand(cmd *cobra.Command, args []string) error {
+	// Before anything allocates: the engine build is most of this process's
+	// memory (hook_gc.go).
+	raiseHookGCTarget()
+
 	// A call that returns without recording anything (nothing to evaluate,
 	// or no lane had anything to read) still answers it: exit 0. Once the
 	// decision budget is armed that answer is a claim like any other write
@@ -562,7 +566,7 @@ func readShellShaped(cmdStr, cwd, source, sessionID string, notes []logger.Note,
 	// assembly.ShellEngine. The context is detected from this process's
 	// environment: the hook binary runs inside the CI runner, so its own
 	// environment is the ground truth.
-	engine, err := assembly.ShellEngine(pol, cfg.Analyzer.MaxParseDepth, cfg.Mode)
+	engine, err := assembly.ShellEngine(pol, cfg.Analyzer.MaxParseDepth, cfg.Mode, assembly.DryRun(cfg.Analyzer.DryRun))
 	if err != nil {
 		return failSafe(evalFailure{stage: "engine init", err: err, cfg: cfg, log: auditLogger, notes: notes, labels: labels}, closeLog)
 	}
@@ -837,7 +841,26 @@ func handlePreToolUse(input hookInput, rawToolInput json.RawMessage, source stri
 	if route.Gap(call) {
 		routeNotes = append(routeNotes, routingGapNote(call))
 	}
-	return handleClaudeCodeMCPCall(input.ToolName, rawToolInput, source, sessionIDFor(input), input.Cwd, routeNotes)
+	return handleClaudeCodeMCPCall(input.ToolName, rawToolInput, source, sessionIDFor(input), input.Cwd, routeNotes, claudeCodePreToolUse(harness, input))
+}
+
+// claudeCodePreToolUse reports whether a Claude-shaped payload is Claude
+// Code's own PreToolUse event, the one surface whose tool names tell the
+// harness's built-in tools from MCP server tools (#5324): Claude Code names
+// every MCP server tool mcp__<server>__<tool>, so any other name it sends is
+// one of its own tools (EvaluateHarnessToolCall checks the prefix).
+//
+// Every condition only narrows. The harness is Claude Code, so no turn_id
+// (Codex) and no AGENTSHIELD_AGENT_ID naming copilot-cli or codex; the event
+// is Claude Code's "PreToolUse", so a payload of another harness's event that
+// reached this handler (Cursor's beforeMCPExecution names an MCP server's tool
+// bare) is not; and AGENTSHIELD_AGENT_ID is unset, so a hook entry labelled
+// for some other agent, which claudeShapedHarness routes as Claude Code, is
+// not either. A call it rejects is evaluated as an MCP server's tool, as on
+// main.
+func claudeCodePreToolUse(harness route.Harness, input hookInput) bool {
+	return harness == route.ClaudeCode && input.HookEventName == "PreToolUse" &&
+		os.Getenv("AGENTSHIELD_AGENT_ID") == ""
 }
 
 // claudeShapedHarness names the harness of a Claude-shaped PreToolUse payload
@@ -933,7 +956,7 @@ func emitCopilotDeny(source, what string, rules, reasons []string) {
 	}
 	parts := []string{"AgentShield BLOCKED " + what}
 	if len(rules) > 0 {
-		parts = append(parts, "Rule: "+strings.Join(rules, ", "))
+		parts = append(parts, "Rule: "+strings.Join(remediation.ShownRules(rules), ", "))
 	}
 	for _, r := range reasons {
 		parts = append(parts, "Reason: "+r)
@@ -968,8 +991,12 @@ func stringToolInputArguments(raw json.RawMessage) (map[string]interface{}, bool
 // the harness session identifier, carried onto the same audit event so shell
 // and MCP evaluations from one session correlate (issue #3111). cwd is the
 // payload's session directory, against which a relative write target resolves.
-func handleClaudeCodeMCPCall(toolName string, rawToolInput json.RawMessage, source, sessionID, cwd string, routeNotes []logger.Note) error {
-	r := readToolCall(toolName, rawToolInput, source, sessionID, cwd, routeNotes)
+//
+// harnessTool says the payload is Claude Code's own PreToolUse event
+// (claudeCodePreToolUse): its tool name, unless it carries the mcp__ prefix,
+// is evaluated as the harness's own built-in tool (#5324).
+func handleClaudeCodeMCPCall(toolName string, rawToolInput json.RawMessage, source, sessionID, cwd string, routeNotes []logger.Note, harnessTool bool) error {
+	r := readToolCall(toolName, rawToolInput, source, sessionID, cwd, routeNotes, harnessTool)
 	r.record(nil)
 	r.emit()
 	return nil
@@ -1034,7 +1061,7 @@ func toolCallArguments(rawToolInput json.RawMessage) (arguments map[string]inter
 }
 
 // readToolCall is handleClaudeCodeMCPCall up to the point it writes.
-func readToolCall(toolName string, rawToolInput json.RawMessage, source, sessionID, cwd string, routeNotes []logger.Note) *toolCallReading {
+func readToolCall(toolName string, rawToolInput json.RawMessage, source, sessionID, cwd string, routeNotes []logger.Note, harnessTool bool) *toolCallReading {
 	// #4452: the event records the directory the shell path evaluates
 	// against — the payload cwd when usable, else the process directory with
 	// a note. The managed config-write check below keeps reading the raw
@@ -1115,16 +1142,30 @@ func readToolCall(toolName string, rawToolInput json.RawMessage, source, session
 	// the absolute paths Claude Code sends.
 	evaluator := assembly.MCPEvaluator(loaded.Policy, shellPolicy, "").InWorkingDir(toolCallWorkDir(auditCwd))
 	hookSlowPoint("evaluate")
-	result := evaluator.EvaluateToolCall(toolName, arguments)
+	// #5324: on Claude Code's own event the name it sent is read as its own
+	// built-in tool, unless it carries the mcp__ prefix
+	// (EvaluateHarnessToolCall), so a rule's exclude_when_harness_tool applies.
+	evaluate := evaluator.EvaluateToolCall
+	if harnessTool {
+		evaluate = evaluator.EvaluateHarnessToolCall
+	}
+	result := evaluate(toolName, arguments)
 
 	// #4351: Claude Code names an MCP server's tool mcp__<server>__<tool>, and
 	// the pack rules are authored against the bare <tool> (write_file, ...), so
 	// the wire name alone missed them all. Evaluate the bare name too; the
 	// second reading can only ADD a block. shield-server applies the same rule
-	// through the same helper.
+	// through the same helper. The bare name is an MCP server's tool, never the
+	// harness's own (#5324), so it is read with EvaluateToolCall.
 	if bare, ok := mcp.BareToolName(toolName); ok {
 		result = mcp.PreferBlockingBareResult(result, evaluator.EvaluateToolCall(bare, arguments))
 	}
+	// #5316: the value_limits pass every other tool-call surface runs, in
+	// shield-server's order: after the rule matcher and the bare-name reading,
+	// gated on not-already-BLOCKed, on the wire name, before the mode. Without
+	// it a call over a cap was BLOCK on the proxies, shield-server and mcp-eval
+	// and AUDIT with no rule here.
+	result, _ = evaluator.ApplyValueLimits(result, toolName, arguments)
 	result = evaluator.ApplyModeKeepingSelfProtection(result, modeForAudit, toolName, arguments)
 	return reading(result, modeForAudit, emitMCPPolicyVerdict)
 }
@@ -1157,12 +1198,12 @@ func emitMCPPolicyVerdict(r *toolCallReading) {
 	if result.Decision == policy.DecisionBlock {
 		fmt.Fprintf(os.Stderr, "🛡️ AgentShield BLOCKED MCP tool call: %s\n", toolName)
 		if len(result.TriggeredRules) > 0 {
-			fmt.Fprintf(os.Stderr, "   Rule: %s\n", strings.Join(result.TriggeredRules, ", "))
+			fmt.Fprintf(os.Stderr, "   Rule: %s\n", strings.Join(remediation.ShownRules(result.TriggeredRules), ", "))
 		}
 		for _, reason := range result.Reasons {
 			fmt.Fprintf(os.Stderr, "   Reason: %s\n", reason)
 		}
-		fmt.Fprint(os.Stderr, remediation.SuggestForMCP(result.TriggeredRules, enterprise.ManagedHost()))
+		fmt.Fprint(os.Stderr, remediation.SuggestForMCPRecord(result.TriggeredRules, result.Reasons, enterprise.ManagedHost()))
 		emitCopilotDeny(r.source, "MCP tool call: "+toolName, result.TriggeredRules, result.Reasons)
 		os.Exit(2)
 	}

@@ -79,7 +79,7 @@ func TestRedact_PrescanMatchesPlainRegexp(t *testing.T) {
 	corpus := prescanCorpus()
 	changed, skippedAll := 0, 0
 	for _, in := range corpus {
-		got, want := Redact(in), plainRedact(in)
+		got, want := redactEarly(in), plainRedact(in)
 		if got != want {
 			t.Fatalf("Redact(%q)\n got %q\nwant %q", in, got, want)
 		}
@@ -138,7 +138,7 @@ func TestRedact_PrescanMatchesPlainRegexp_Random(t *testing.T) {
 			sb.WriteString(p)
 		}
 		in := sb.String()
-		if got, want := Redact(in), plainRedact(in); got != want {
+		if got, want := redactEarly(in), plainRedact(in); got != want {
 			t.Fatalf("Redact(%q)\n got %q\nwant %q", in, got, want)
 		}
 	}
@@ -150,7 +150,7 @@ func FuzzRedact_PrescanMatchesPlainRegexp(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, in string) {
-		if got, want := Redact(in), plainRedact(in); got != want {
+		if got, want := redactEarly(in), plainRedact(in); got != want {
 			t.Fatalf("Redact(%q)\n got %q\nwant %q", in, got, want)
 		}
 	})
@@ -254,7 +254,7 @@ func TestRedact_FoldOnlyRunesMatchPlainRegexp(t *testing.T) {
 	for _, s := range prescanCorpus() {
 		for _, in := range foldRuneVariants(s) {
 			want := plainRedact(in)
-			if got := Redact(in); got != want {
+			if got := redactEarly(in); got != want {
 				t.Fatalf("Redact(%q)\n got %q\nwant %q", in, got, want)
 			}
 			if want != in {

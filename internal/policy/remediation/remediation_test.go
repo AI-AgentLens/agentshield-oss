@@ -201,3 +201,77 @@ func TestSelfProtectRuleID_MatchesPolicy(t *testing.T) {
 		t.Errorf("selfProtectRuleID %q, policy.SelfProtectRuleID %q", selfProtectRuleID, policy.SelfProtectRuleID)
 	}
 }
+
+func TestEnforceRulesRuleID_MatchesPolicy(t *testing.T) {
+	if enforceRulesRuleID != policy.EnforceRulesRuleID {
+		t.Errorf("enforceRulesRuleID %q, policy.EnforceRulesRuleID %q", enforceRulesRuleID, policy.EnforceRulesRuleID)
+	}
+}
+
+// #5302: a BLOCK the policy's enforce_rules kept keeps the rules that decided
+// it first and ends its record with the enforce_rules marker and the line
+// naming the listed rules. The way out is taking them off the list, not
+// disabling them: the hint names `rule unenforce` for each listed rule (read
+// from the line: the listed rule need not be on the record, as in a
+// protected-path BLOCK that masked it), and on a managed host says the
+// organisation's policy enforces it.
+func TestSuggestRecord_EnforcedRuleGetsTheUnenforceHint_5302(t *testing.T) {
+	rules := []string{"protected-path", enforceRulesRuleID}
+	reasons := []string{"Access to protected path denied", policy.EnforceRulesKeptReason([]string{"zz5302-rule"})}
+	for name, out := range map[string]string{
+		"shell": SuggestForShellRecord(rules, reasons, "x", false),
+		"mcp":   SuggestForMCPRecord(rules, reasons, false),
+	} {
+		if !strings.Contains(out, "agentshield rule unenforce zz5302-rule\n") || strings.Contains(out, "rule disable") {
+			t.Errorf("%s hint:\n%s\nwant `agentshield rule unenforce zz5302-rule` and no disable hint", name, out)
+		}
+	}
+	two := []string{"a", "b", policy.EnforceRulesKeptReason([]string{"zz5302-a", "zz5302-b"})}
+	if out := SuggestForMCPRecord([]string{"zz5302-a", "zz5302-b", enforceRulesRuleID}, two, false); !strings.Contains(out, "unenforce zz5302-a\n") || !strings.Contains(out, "unenforce zz5302-b\n") {
+		t.Errorf("two listed rules:\n%s\nwant an unenforce line for each", out)
+	}
+	// A proxy record appends rules without paired reasons, and rules after
+	// the marker: the line is found by its wording.
+	unpaired := SuggestForMCPRecord([]string{"argument-content-scan", "content:x", enforceRulesRuleID, "task-amplification-expensive-wrap"},
+		[]string{"x: found", policy.EnforceRulesKeptReason([]string{"argument-content-scan"}), "wrap"}, false)
+	if !strings.Contains(unpaired, "unenforce argument-content-scan\n") {
+		t.Errorf("unpaired proxy record:\n%s\nwant the unenforce hint", unpaired)
+	}
+	managed := SuggestForShellRecord(rules, reasons, "x", true)
+	if !strings.Contains(managed, "your organisation's policy enforces rule zz5302-rule") || strings.Contains(managed, "agentshield rule") {
+		t.Errorf("managed hint:\n%s\nwant the organisation's policy named and no local command", managed)
+	}
+	// Any other record keeps the disable hint, through the record variants too.
+	if out := SuggestForMCPRecord([]string{"zz5302-rule"}, []string{policy.EnforceRulesKeptReason([]string{"zz5302-rule"})}, false); !strings.Contains(out, "agentshield rule disable zz5302-rule") {
+		t.Errorf("the line without the marker:\n%s\nwant the disable hint", out)
+	}
+	if out := SuggestForShellRecord([]string{"zz5302-rule"}, []string{"why"}, "x", false); out != SuggestForShell([]string{"zz5302-rule"}, "x", false) {
+		t.Errorf("SuggestForShellRecord on an ordinary BLOCK differs from SuggestForShell:\n%s", out)
+	}
+	// The marker without the line falls back to the disable hint for the
+	// first rule, which is the rule that decided.
+	if out := SuggestForMCPRecord([]string{"zz5302-rule", enforceRulesRuleID}, []string{"why", "something else"}, false); !strings.Contains(out, "agentshield rule disable zz5302-rule") {
+		t.Errorf("marker without the line:\n%s\nwant the disable hint for the first rule", out)
+	}
+}
+
+// The line's wording is policy's; EnforceListLine reads it back.
+func TestEnforcedRulesFromReason_MatchesPolicy(t *testing.T) {
+	for _, ids := range [][]string{{"a-rule"}, {"a-rule", "b-rule"}, {"guardian-secrets_in_command", "protected-path", "mcp-x"}} {
+		line := policy.EnforceRulesKeptReason(ids)
+		got, gotIDs := EnforceListLine([]string{"r", enforceRulesRuleID}, []string{"why", line})
+		if got != line || strings.Join(gotIDs, "|") != strings.Join(ids, "|") {
+			t.Errorf("%v: read back %q %v", ids, got, gotIDs)
+		}
+	}
+}
+
+// The block message's "Rule:" line leaves the marker out.
+func TestShownRules_DropsTheMarker_5302(t *testing.T) {
+	if got := ShownRules([]string{"a", enforceRulesRuleID, "b"}); strings.Join(got, ",") != "a,b" {
+		t.Errorf("ShownRules: %v", got)
+	}
+	if got := ShownRules([]string{"a"}); strings.Join(got, ",") != "a" {
+		t.Errorf("ShownRules without the marker: %v", got)
+	}
+}

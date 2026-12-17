@@ -59,6 +59,9 @@ func TestEvaluateInlineSecrets_BashTwin(t *testing.T) {
 			TaxonomyRefs:   []string{"credential-exposure/inline-credential/secret-in-command-line"},
 		}
 		want.Explanation = buildExplanation(want)
+		if want.Decision == DecisionBlock {
+			want.deciders = []string{secretsRule} // what decided the BLOCK (#5302)
+		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%q:\n got  %+v\n want %+v", row.text, got, want)
 		}

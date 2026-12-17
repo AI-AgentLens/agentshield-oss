@@ -30,6 +30,7 @@ import (
 //   - DataLabels: appended
 //   - DisableRules: appended (user can opt out of any baseline rule by ID — the
 //     intended way to "remove" a default)
+//   - EnforceRules: appended (the rules whose BLOCK audit-only mode keeps, #5302)
 //
 // Users who want to remove a baseline default protected path or allow domain
 // don't have a knob today; that's a deliberate floor. If a real customer asks
@@ -80,10 +81,19 @@ func mergeUserOverDefaults(base, user *Policy) *Policy {
 	// the user file alone: the baseline never sets it.
 	merged.Network.operatorAllowDomains = append([]string(nil), user.Network.AllowDomains...)
 	merged.Network.EnforceAllowlist = user.Network.EnforceAllowlist
+	// trusted_hosts (#4317) is the operator's list alone, like the two above.
+	merged.Network.TrustedHosts = append([]string(nil), user.Network.TrustedHosts...)
 
 	merged.Rules = append(merged.Rules, user.Rules...)
 	merged.DataLabels = append(merged.DataLabels, user.DataLabels...)
 	merged.DisableRules = unionStrings(merged.DisableRules, user.DisableRules)
+	// EnforceRules: appended, like DisableRules. It only keeps BLOCKs in
+	// audit-only mode (#5302), so a layer can add to it but never needs to
+	// take an id away from another layer.
+	merged.EnforceRules = unionStrings(merged.EnforceRules, user.EnforceRules)
+	if user.enforceRulesProblem != "" {
+		merged.enforceRulesProblem = user.enforceRulesProblem
+	}
 
 	// EnforcementMode: user value wins when set. Empty = "no opinion from
 	// this layer," which lets config.Load fall through to its next
@@ -152,6 +162,8 @@ func DefaultPolicy() *Policy {
 				Match:    Match{CommandRegex: `^(curl|wget).*(\||\s+\|)\s*(sh|bash|zsh)(\s|$)`},
 				Decision: DecisionBlock,
 				Reason:   "Blocking pipe-to-shell execution. Download and inspect scripts first.",
+				// #4317: AUDIT when the command only downloads from trusted hosts.
+				AuditOnTrustedSource: true,
 			},
 			{
 				ID: "audit-package-installs",

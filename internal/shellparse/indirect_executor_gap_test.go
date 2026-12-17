@@ -41,6 +41,22 @@ package shellparse
 // and observed NOT to, so `false` there is the CORRECT answer and a blanket
 // inversion would break them. The positive controls keep the table from
 // passing vacuously.
+//
+// # Where the A, B and C rows are closed now (2026-12-12)
+//
+// Not here. This test pins the predicate PipesIntoExecutor, which is
+// unchanged: no list was finished. The rows are closed one layer up, in the
+// engine, by the dry-run reading layer (policy.Engine.EvaluateDryRun,
+// internal/dryrun): it interprets the command with nothing running and has the
+// rules judge the text that actually reaches a shell, however the shell is
+// named. internal/policy/dry_run_test.go (TestDryRun_IndirectExecutorGapRows_3798)
+// asserts the GAP A/B/C spellings now decide BLOCK with a true-positive
+// payload, under the payload's own rule, and that the negative controls do
+// not newly block; dry_run_matrix_test.go is the ratchet over every BLOCK
+// rule's own attack example. Still open there, on purpose: `. <(cat)`
+// (process substitution is refused: the interpreter would make a FIFO on
+// disk), `xargs -I{} sh -c "{}"` (a premium rule covers it as written), and
+// the GAP G programs, which are not shells.
 
 import "testing"
 

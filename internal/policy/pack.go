@@ -330,6 +330,8 @@ func clonePolicy(p *Policy) *Policy {
 	// Packs never write either: mergePackInto touches AllowDomains only.
 	clone.Network.EnforceAllowlist = p.Network.EnforceAllowlist
 	clone.Network.operatorAllowDomains = append([]string(nil), p.Network.operatorAllowDomains...)
+	// trusted_hosts (#4317): the same trap, and the same rule that no pack writes it.
+	clone.Network.TrustedHosts = append([]string(nil), p.Network.TrustedHosts...)
 
 	clone.Rules = make([]Rule, len(p.Rules))
 	copy(clone.Rules, p.Rules)
@@ -345,6 +347,10 @@ func clonePolicy(p *Policy) *Policy {
 	// to policy.yaml, but the rule still fired.
 	clone.DisableRules = make([]string, len(p.DisableRules))
 	copy(clone.DisableRules, p.DisableRules)
+	// EnforceRules (#5302) for the same reason: dropped here, audit-only mode
+	// would lower every listed rule's BLOCK on every install with packs.
+	clone.EnforceRules = append([]string(nil), p.EnforceRules...)
+	clone.enforceRulesProblem = p.enforceRulesProblem
 
 	return clone
 }

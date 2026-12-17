@@ -167,7 +167,15 @@ func TestUnsetParamExpParity(t *testing.T) {
 	// heredoc's newlines kept, the mutant (`g${zqx}it log -S'…' --oneline;
 	// python3 - <<'EOF'\n…\nEOF`) BLOCKs on main bdf33a63, on e44fc4d1 and on
 	// the fix-round-2 head, checked on the built binaries.
-	const maxLeaks = 53
+	//
+	// Raised 53 -> 55 by TP-AGENTSHIELD-CRED-HEREDOC-001/002 (#5150), the same
+	// artifact a fifth time: they are the only two new rows in the leak list.
+	// With the heredoc's newlines kept, `p${zqx}ython3 - <<'PY'\n…\nPY` and
+	// `n${zqx}ode <<'JS'\n…\nJS` both BLOCK on
+	// sec-block-agentshield-credential-interpreter-heredoc (the unset-param
+	// fold restores the interpreter name), checked on the built binary; only
+	// the flattened mutant AUDITs.
+	const maxLeaks = 55
 
 	rank := map[string]int{"ALLOW": 0, "AUDIT": 1, "REQUIRE_APPROVAL": 2, "BLOCK": 3}
 

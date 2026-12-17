@@ -54,6 +54,11 @@ network:
   # only the entries in this file count. See docs/policy-guide.md,
   # "Outbound destination allowlist".
   # enforce_allowlist: true
+  # trusted_hosts are hosts whose code is yours: a plain download-and-run
+  # (curl … | sh) from them is recorded instead of blocked. Loopback needs no
+  # entry. See docs/policy-guide.md, "Trusted download sources".
+  # trusted_hosts:
+  #   - "get.corp.example"
   allow_domains:
     - "github.com"
     - "api.github.com"
@@ -74,6 +79,8 @@ rules:
     match:
       command_regex: "^(curl|wget).*(\\||\\s+\\|)\\s*(sh|bash|zsh)(\\s|$)"
     decision: "BLOCK"
+    # AUDIT when the command only downloads from loopback or network.trusted_hosts (#4317).
+    audit_on_trusted_source: true
     reason: "Pipe-to-shell is blocked. Download and inspect scripts first."
 
   # === REQUIRE_APPROVAL: Ask before running ===

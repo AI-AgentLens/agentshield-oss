@@ -45,10 +45,15 @@ func SuggestForShell(triggeredRules []string, command string, managed bool) stri
 
 	var sb strings.Builder
 	writeDisableHint(&sb, hintRule(triggeredRules), managed)
+	writeReplayHint(&sb, command)
+	return sb.String()
+}
 
+// writeReplayHint is the shell hint's "to see why" half.
+func writeReplayHint(sb *strings.Builder, command string) {
 	sb.WriteString("To see why this triggered:\n")
 	if command != "" {
-		fmt.Fprintf(&sb, "    agentshield check --shell %q\n", command)
+		fmt.Fprintf(sb, "    agentshield check --shell %q\n", command)
 	} else {
 		sb.WriteString("    agentshield check --shell \"<the command>\"\n")
 	}
@@ -59,13 +64,15 @@ func SuggestForShell(triggeredRules []string, command string, managed bool) stri
 	// is a bypass shape. A security tool should not teach that as a workaround.
 	sb.WriteString("    If that is itself blocked, the command TEXT is what matched. Save it\n")
 	sb.WriteString("    to a file with your editor, then: agentshield check --shell-file <file>\n")
-
-	return sb.String()
 }
 
 // selfProtectRuleID is policy.SelfProtectRuleID (this package does not import
 // the engine; TestSelfProtectRuleID_MatchesPolicy keeps the two equal).
 const selfProtectRuleID = "enterprise-self-protect"
+
+// enforceRulesRuleID is policy.EnforceRulesRuleID (#5302), kept equal by
+// TestEnforceRulesRuleID_MatchesPolicy.
+const enforceRulesRuleID = "policy-enforce-rules"
 
 // hintRule is the rule a BLOCK's disable hint names, shell or tool call: the
 // first, except that a leading selfProtectRuleID gives way to the rule after
@@ -80,6 +87,122 @@ func hintRule(triggeredRules []string) string {
 		return triggeredRules[1]
 	}
 	return triggeredRules[0]
+}
+
+// EnforceListLine returns, for a BLOCK the policy's enforce_rules kept
+// (#5302), the line naming the enforce list (policy.EnforceRulesKeptReason)
+// and the listed rules it names. The record carries enforceRulesRuleID after
+// the rules that fired; the line is found by its wording among the reasons,
+// not by position, because a surface may append rules or reasons after the
+// marker or record rules without a paired reason. The listed rule need not
+// be among the record's rules (a protected-path BLOCK that masked it, a tied
+// reading), so the line is read, not the rules. "" and nil for any other
+// record.
+func EnforceListLine(triggeredRules, reasons []string) (string, []string) {
+	marked := false
+	for _, id := range triggeredRules {
+		if id == enforceRulesRuleID {
+			marked = true
+			break
+		}
+	}
+	if !marked {
+		return "", nil
+	}
+	for i := len(reasons) - 1; i >= 0; i-- {
+		if ids := enforcedRulesIn(reasons[i]); len(ids) > 0 {
+			return reasons[i], ids
+		}
+	}
+	return "", nil
+}
+
+// enforcedRulesIn reads the listed rules back out of the enforce-list line;
+// nil when r is not one.
+func enforcedRulesIn(r string) []string {
+	if rest, ok := strings.CutPrefix(r, "Rule "); ok {
+		id, ok := strings.CutSuffix(rest, enforcedReasonTail(" is"))
+		if !ok || id == "" {
+			return nil
+		}
+		return []string{id}
+	}
+	rest, ok := strings.CutPrefix(r, "Rules ")
+	if !ok {
+		return nil
+	}
+	list, ok := strings.CutSuffix(rest, enforcedReasonTail(" are"))
+	if !ok || list == "" {
+		return nil
+	}
+	return strings.Split(list, ", ")
+}
+
+func enforcedReasonTail(verb string) string {
+	return verb + " on the enforce list (enforce_rules in the policy file)."
+}
+
+// ShownRules is the rule list a block message shows a user: the record's
+// rules without the enforce_rules marker (#5302), which names no rule. The
+// marker's line is among the reasons the message prints.
+func ShownRules(triggeredRules []string) []string {
+	for i, id := range triggeredRules {
+		if id == enforceRulesRuleID {
+			return append(append([]string(nil), triggeredRules[:i]...), ShownRules(triggeredRules[i+1:])...)
+		}
+	}
+	return triggeredRules
+}
+
+// writeHint is the block hint for a record: the unenforce hint for a BLOCK
+// the policy's enforce_rules kept, else the disable hint.
+func writeHint(sb *strings.Builder, triggeredRules, reasons []string, managed bool) {
+	if _, ids := EnforceListLine(triggeredRules, reasons); len(ids) > 0 {
+		writeUnenforceHint(sb, ids, managed)
+		return
+	}
+	writeDisableHint(sb, hintRule(triggeredRules), managed)
+}
+
+// writeUnenforceHint is the way out of a BLOCK the policy's enforce_rules
+// kept (#5302): taking the rule off the list, not disabling it. On a managed
+// host the local command is refused, so the hint says the organisation's
+// policy enforces it, as the disable hint does there.
+func writeUnenforceHint(sb *strings.Builder, ids []string, managed bool) {
+	sb.WriteString("\n")
+	if managed {
+		fmt.Fprintf(sb, "This machine is in managed mode, and your organisation's policy enforces rule %s.\n", strings.Join(ids, ", "))
+		sb.WriteString("Contact your AgentShield administrator to change the policy.\n")
+		return
+	}
+	sb.WriteString("To allow this in your local environment (after confirming it's safe):\n")
+	for _, id := range ids {
+		fmt.Fprintf(sb, "    agentshield rule unenforce %s\n", id)
+	}
+}
+
+// SuggestForShellRecord is SuggestForShell for a BLOCK's whole record, rules
+// and reasons, so that a BLOCK the policy's enforce_rules kept gets the
+// unenforce hint for the listed rules (#5302). The surfaces call this one.
+func SuggestForShellRecord(triggeredRules, reasons []string, command string, managed bool) string {
+	if len(triggeredRules) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	writeHint(&sb, triggeredRules, reasons, managed)
+	writeReplayHint(&sb, command)
+	return sb.String()
+}
+
+// SuggestForMCPRecord is SuggestForMCP for a BLOCK's whole record (see
+// SuggestForShellRecord).
+func SuggestForMCPRecord(triggeredRules, reasons []string, managed bool) string {
+	if len(triggeredRules) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	writeHint(&sb, triggeredRules, reasons, managed)
+	return sb.String()
 }
 
 // SuggestForMCP renders the BLOCK self-help text for an MCP tool call that

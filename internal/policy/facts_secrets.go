@@ -27,7 +27,8 @@ import (
 // the two readings (assembly.PowerShellLane).
 //
 // The engine's mode applies as on the shell: audit-only lowers the BLOCK to
-// AUDIT and records the BLOCK as the original decision. No self-protection
+// AUDIT and records the BLOCK as the original decision, unless the policy's
+// enforce_rules lists guardian-secrets_in_command (#5302). No self-protection
 // keep: the keep's text test reads shell text (EvaluateFacts' keep reads
 // paths only, for the same reason), and this is not a self-protection rule.
 func (e *Engine) EvaluateInlineSecrets(text string) (EvalResult, bool) {
@@ -44,7 +45,10 @@ func (e *Engine) EvaluateInlineSecrets(text string) (EvalResult, bool) {
 		Reasons:        []string{f.Reason},
 		TaxonomyRefs:   analyzer.NormalizeTaxonomyRefs([]string{f.TaxonomyRef}),
 	}
-	r = applyModeDowngrade(r, e.mode)
+	if r.Decision == DecisionBlock {
+		blockDecidedBy(&r, false, f.RuleID)
+	}
+	r = e.applyMode(r)
 	r.Explanation = buildExplanation(r)
 	return r, true
 }

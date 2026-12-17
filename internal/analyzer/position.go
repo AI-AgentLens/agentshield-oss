@@ -313,7 +313,7 @@ func itemForms(items []string) []string {
 // hand-kept list (#4400):
 //
 //   - the redacted text and every whole-command rendering of it, from
-//     buildWholeCommandForms, the function RegexAnalyzer.Analyze matches
+//     buildWholeCommandFormsWithBases, the function RegexAnalyzer.Analyze matches
 //     against, so the passes and their order are the matcher's;
 //   - per statement (#3725), the FULL StatementMatchCandidates fold set
 //     (StatementRestrictCandidates for a restricting rule, see below);
@@ -331,8 +331,11 @@ func itemForms(items []string) []string {
 // the splice folded BEFORE the assignment is materialized).
 // TestRedactedFormsCoverMatcherTransforms pins the sharing.
 func redactedForms(redacted string, foldCtx *StatementFoldContext) []string {
-	forms := append([]string{redacted}, buildWholeCommandForms(redacted,
-		shellparse.DequoteCommand(redacted), shellparse.NormalizeIFS(redacted))...)
+	// The matcher's own builder (ADR-007 added the bases, which subtraction
+	// does not need: it tests every form whole).
+	whole, _ := buildWholeCommandFormsWithBases(redacted,
+		shellparse.DequoteCommand(redacted), shellparse.NormalizeIFS(redacted))
+	forms := append([]string{redacted}, whole...)
 	// Restrict candidates for a restricting rule (#3991): a form here can
 	// only CANCEL an exclusion, so for a BLOCK/AUDIT rule reading a
 	// path-spelled command word as its program is stricter — a real
@@ -341,10 +344,19 @@ func redactedForms(redacted string, foldCtx *StatementFoldContext) []string {
 	// the exclusion LOOSENS the verdict, so the caller only sets
 	// restrictForms for restricting rules (Codex pass 2, R1).
 	statementForms := func(st string) []string {
+		var f []string
 		if foldCtx != nil && foldCtx.restrictForms {
-			return StatementRestrictCandidates(st, foldCtx)
+			f = StatementRestrictCandidates(st, foldCtx)
+		} else {
+			f = StatementMatchCandidates(st, foldCtx)
 		}
-		return StatementMatchCandidates(st, foldCtx)
+		// The group alternatives the per-statement retry matches for a
+		// restricting rule (#5413), so a payload hidden in such a group
+		// cancels the exclusion.
+		if foldCtx != nil && foldCtx.groupForms {
+			f = append(f, groupAlternativeForms(st)...)
+		}
+		return f
 	}
 	for _, st := range shellparse.SplitTopLevelStatements(redacted) {
 		st = strings.TrimRight(st, " \t\n;")

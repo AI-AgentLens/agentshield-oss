@@ -383,6 +383,18 @@ const (
 	// the bound and whether the text was derived. Nothing was matched: the
 	// decision is the fail-safe's, not a rule's.
 	NoteChainTooLong = "chain_too_long"
+
+	// NoteDryRun: the decision was made on a text a dry run of the command
+	// proved would reach a program that runs it (#3798,
+	// policy.Engine.EvaluateDryRun): a shell's stdin or -c argument, eval's
+	// arguments, `source /dev/stdin`, or a command whose name was computed at
+	// run time. Written by the engine, on the result whose decision the
+	// recovered text raised. Rule names that result's first rule. Detail says
+	// how the text reached its program ("stdin reached a shell named by
+	// $SHELL"), from a fixed vocabulary and at most a variable's name: never
+	// the text itself, which can carry secrets. The decision is the recovered
+	// text's own, strictly above the command's as-written decision.
+	NoteDryRun = "dry_run"
 )
 
 // Note is one attestation record on an evaluation. See the kinds above.

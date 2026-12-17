@@ -81,25 +81,29 @@ func BuildAnalyzerPipeline(pol *Policy, maxParseDepth int) (*analyzer.Registry, 
 		if err := validateCaptureUnderCwd(r); err != nil {
 			return nil, err
 		}
+		if err := validateChainFileSteps(r); err != nil {
+			return nil, err
+		}
 
 		// Regex/prefix/exact match → RegexAnalyzer
 		if hasRegexFamily {
 			regexRules = append(regexRules, analyzer.RegexRule{
-				ID:              r.ID,
-				Decision:        string(r.Decision),
-				Confidence:      r.Confidence,
-				Reason:          r.Reason,
-				Taxonomy:        r.Taxonomy,
-				Exact:           r.Match.CommandExact,
-				Prefixes:        r.Match.CommandPrefix,
-				Regex:           r.Match.CommandRegex,
-				RegexExclude:    r.Match.CommandRegexExclude,
-				IntentExclude:   r.Match.CommandIntentExclude,
-				IntentDowngrade: r.Match.CommandIntentDowngrade,
-				PositionExclude: r.Match.CommandPositionExclude,
-				FoldSeparators:  r.Match.CommandFoldSeparators,
-				RequireCI:       contextRequireCI(r.Match),
-				CaptureUnderCwd: r.Match.CaptureUnderCwd,
+				ID:                 r.ID,
+				Decision:           string(r.Decision),
+				Confidence:         r.Confidence,
+				Reason:             r.Reason,
+				Taxonomy:           r.Taxonomy,
+				Exact:              r.Match.CommandExact,
+				Prefixes:           r.Match.CommandPrefix,
+				Regex:              r.Match.CommandRegex,
+				RegexExclude:       r.Match.CommandRegexExclude,
+				IntentExclude:      r.Match.CommandIntentExclude,
+				IntentDowngrade:    r.Match.CommandIntentDowngrade,
+				PositionExclude:    r.Match.CommandPositionExclude,
+				FoldSeparators:     r.Match.CommandFoldSeparators,
+				RequireCI:          contextRequireCI(r.Match),
+				CaptureUnderCwd:    r.Match.CaptureUnderCwd,
+				CaptureKeyMaterial: r.Match.CaptureKeyMaterial,
 			})
 		}
 
@@ -187,10 +191,15 @@ func BuildAnalyzerPipeline(pol *Policy, maxParseDepth int) (*analyzer.Registry, 
 		}
 	}
 
-	return analyzer.NewRegistry(
+	registry := analyzer.NewRegistry(
 		analyzers,
 		analyzer.NewCombiner(analyzer.StrategyMostRestrictive),
-	), nil
+	)
+	// Trusted download source (#4317): always attached, because loopback is
+	// trusted with no configuration. An entry that cannot be read is a
+	// config warning (Policy.ConfigWarnings), never an error here.
+	registry.SetTrustedSource(trustedSource(pol))
+	return registry, nil
 }
 
 // validateCaptureUnderCwd refuses a capture_under_cwd gate (#4850) that
@@ -199,20 +208,63 @@ func BuildAnalyzerPipeline(pol *Policy, maxParseDepth int) (*analyzer.Registry, 
 // structural/dataflow/semantic/stateful match (the gate would bind only the
 // regex half), or naming a group the regex does not define.
 func validateCaptureUnderCwd(r Rule) error {
-	g := r.Match.CaptureUnderCwd
+	if err := validateCaptureGate(r, "capture_under_cwd", r.Match.CaptureUnderCwd); err != nil {
+		return err
+	}
+	// capture_key_material (#5210) has the same placement rules: a gate on a
+	// group of command_regex, which a prefix, an exact or another match kind
+	// has no group to read.
+	return validateCaptureGate(r, "capture_key_material", r.Match.CaptureKeyMaterial)
+}
+
+func validateCaptureGate(r Rule, field, g string) error {
 	if g == "" {
 		return nil
 	}
 	m := r.Match
 	switch {
 	case m.CommandRegex == "":
-		return fmt.Errorf("rule %q: match.capture_under_cwd requires a command_regex", r.ID)
+		return fmt.Errorf("rule %q: match.%s requires a command_regex", r.ID, field)
 	case m.CommandExact != "" || len(m.CommandPrefix) > 0:
-		return fmt.Errorf("rule %q: match.capture_under_cwd cannot be combined with command_prefix or command_exact", r.ID)
+		return fmt.Errorf("rule %q: match.%s cannot be combined with command_prefix or command_exact", r.ID, field)
 	case m.Structural != nil || m.Dataflow != nil || m.Semantic != nil || m.Stateful != nil:
-		return fmt.Errorf("rule %q: match.capture_under_cwd cannot be combined with a structural/dataflow/semantic/stateful match", r.ID)
+		return fmt.Errorf("rule %q: match.%s cannot be combined with a structural/dataflow/semantic/stateful match", r.ID, field)
 	case !analyzer.CaptureGroupDefined(m.CommandRegex, g):
-		return fmt.Errorf("rule %q: match.capture_under_cwd names group %q, which command_regex does not define", r.ID, g)
+		return fmt.Errorf("rule %q: match.%s names group %q, which command_regex does not define", r.ID, field, g)
+	}
+	return nil
+}
+
+// redirectOpSpellings are the operators shellparse records in Redirect.Op
+// (redirectOpString: mvdan/sh's spellings). A chain step's redirect_ops_any
+// entry outside this set could never match, so it fails load instead of
+// shipping an inert predicate.
+var redirectOpSpellings = map[string]bool{
+	">": true, ">>": true, "<": true, "<>": true, "<&": true, ">&": true, ">|": true, ">>|": true,
+	"<<": true, "<<-": true, "<<<": true, "&>": true, "&>|": true, "&>>": true, "&>>|": true,
+}
+
+// validateChainFileSteps refuses the #5210 chain-step predicates where they
+// would be inert: an unknown redirect_ops_any spelling, or an
+// args_written_file / executable_written_file step with no stdout_to_file
+// step before it, whose "written file" would always be empty.
+func validateChainFileSteps(r Rule) error {
+	if r.Match.Stateful == nil {
+		return nil
+	}
+	writer := false
+	for i, step := range r.Match.Stateful.Chain {
+		for _, op := range step.RedirectOpsAny {
+			if !redirectOpSpellings[op] {
+				return fmt.Errorf("rule %q: chain step %d: unknown redirect_ops_any operator %q", r.ID, i, op)
+			}
+		}
+		if (step.ArgsWrittenFile || step.ExecutableWrittenFile) && !writer {
+			return fmt.Errorf("rule %q: chain step %d: args_written_file/executable_written_file needs an earlier step with stdout_to_file", r.ID, i)
+		}
+		if step.StdoutToFile {
+			writer = true
+		}
 	}
 	return nil
 }
@@ -301,11 +353,15 @@ func convertStatefulRule(r Rule) analyzer.StatefulRule {
 	chain := make([]analyzer.ChainStepRule, len(sm.Chain))
 	for i, step := range sm.Chain {
 		chain[i] = analyzer.ChainStepRule{
-			ExecutableAny: step.ExecutableAny,
-			FlagsAny:      step.FlagsAny,
-			FlagsNone:     step.FlagsNone,
-			ArgsAny:       step.ArgsAny,
-			Operator:      step.Operator,
+			ExecutableAny:         step.ExecutableAny,
+			FlagsAny:              step.FlagsAny,
+			FlagsNone:             step.FlagsNone,
+			ArgsAny:               step.ArgsAny,
+			RedirectOpsAny:        step.RedirectOpsAny,
+			StdoutToFile:          step.StdoutToFile,
+			ArgsWrittenFile:       step.ArgsWrittenFile,
+			ExecutableWrittenFile: step.ExecutableWrittenFile,
+			Operator:              step.Operator,
 		}
 	}
 	return analyzer.StatefulRule{

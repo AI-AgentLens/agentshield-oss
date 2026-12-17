@@ -319,6 +319,11 @@ func extractSegmentPathsAndDomains(seg shellparse.CommandSegment, cwd, homeDir s
 	// inside the bash -c body, and `protected_paths` blocks the docker call.
 	// Docker isn't reading the SSH key — it's launching a container that itself
 	// runs a dry-run mcp-eval against a path STRING.
+	//
+	// This walk stays that way. The body of a LOCAL shell carrier (`bash -c`,
+	// `eval`, behind sudo/env) does run on this machine, and the policy engine
+	// reads it as a command of its own (policy/carrier_body.go, #5258), by
+	// calling NormalizeCommand on the body. Do not extract body paths here.
 	nestedCodeStart := findNestedShellCodeStart(words)
 	isTar := tarExecutables[filepath.Base(seg.Executable)]
 	tarDir := cwd
@@ -417,6 +422,16 @@ func extractSegmentPathsAndDomains(seg shellparse.CommandSegment, cwd, homeDir s
 
 		// Text positions: grep positional[0] is pattern
 		if textPositions != nil && textPositions[positionalIdx] {
+			// An unquoted glob in the pattern slot is expanded by the shell
+			// before the tool starts: the first match becomes the pattern and
+			// every other match is a file the tool reads. `grep -v ~/.ssh/*`
+			// prints every key but the first (#5217). So such a word is read
+			// as path operands as well. This only adds paths to the walk's
+			// own, so it can only raise a decision. A quoted or escaped
+			// pattern reaches the tool as written and stays text.
+			if hasLiveGlob(arg) {
+				paths = append(paths, operandPaths(read.of(arg), cwd, homeDir, seg.Executable, keepDots)...)
+			}
 			if d := extractDomains(arg); len(d) > 0 {
 				domains = append(domains, d...)
 			}
@@ -1324,6 +1339,39 @@ func bareGlobPaths(arg, cwd string, keepDots bool) []string {
 		matches = matches[:maxBareGlobMatches]
 	}
 	return matches
+}
+
+// hasLiveGlob reports whether a word, as written, holds a pathname-expansion
+// character the shell acts on: `*` or `?`, or a `[` with a later `]`, outside
+// single and double quotes and not after a backslash. It is the string
+// counterpart of shellparse's wordHasUnquotedGlob, for the walk's raw words.
+func hasLiveGlob(word string) bool {
+	var quote byte
+	open := false
+	for i := 0; i < len(word); i++ {
+		c := word[i]
+		switch {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			}
+		case c == '\\':
+			i++
+		case quote == '"':
+			if c == '"' {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '*' || c == '?':
+			return true
+		case c == '[':
+			open = true
+		case c == ']' && open:
+			return true
+		}
+	}
+	return false
 }
 
 func withoutDotEntries(matches []string) []string {

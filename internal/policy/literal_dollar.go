@@ -110,6 +110,9 @@ type literalDollarWork struct {
 
 func (e *Engine) evaluateLiteralDollar(command string, paths []string, parsed *analyzer.ParsedCommand, cwd string, mode LiteralDollarMode) (EvalResult, literalDollarWork) {
 	var work literalDollarWork
+	if e.readingsAllOn && mode == LiteralDollarStricter {
+		mode = LiteralDollarOn
+	}
 	eval := func(p []string) EvalResult {
 		work.evaluations++
 		return e.EvaluateZshReading(command, p, parsed, cwd, ZshReadingStricter)
@@ -148,11 +151,14 @@ func (e *Engine) evaluateLiteralDollar(command string, paths []string, parsed *a
 		}
 		return asWritten, work
 	}
-	reading := eval(readingPaths)
 	if mode == LiteralDollarOn {
-		return reading, work
+		return eval(readingPaths), work
 	}
-	return stricterResult(asWritten, reading), work
+	r := e.withReading(asWritten, func(child *Engine) EvalResult {
+		work.evaluations++
+		return child.EvaluateZshReading(command, readingPaths, parsed, cwd, ZshReadingStricter)
+	})
+	return r, work
 }
 
 // argvPathsCanChange reports whether adding these argv paths can change an

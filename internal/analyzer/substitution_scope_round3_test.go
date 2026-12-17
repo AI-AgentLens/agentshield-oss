@@ -76,9 +76,14 @@ func TestScopeEval_NestedAssignSubstitutionScalesLinearly(t *testing.T) {
 	grown := measure(24)
 	t.Logf("nested assignment substitutions: 20 levels %v, 24 levels %v", base, grown)
 	// A floor keeps the ratio meaningful when both are microseconds: timer
-	// granularity, not the walk, would otherwise decide the verdict.
-	if base < 200*time.Microsecond {
-		base = 200 * time.Microsecond
+	// granularity, not the walk, would otherwise decide the verdict. It must
+	// sit above the coarsest clock tick we run on: Go's clock on Windows
+	// advances in ~0.5-1ms steps, so a 200µs floor let one tick fail the test
+	// (CI run 47562326739: 20 levels "0s", 24 levels 1.07ms, "5.3x"). The
+	// regression this guards is not near the floor: the doubling walk costs
+	// ~0.7s at 20 levels and ~16x that at 24.
+	if base < 2*time.Millisecond {
+		base = 2 * time.Millisecond
 	}
 	if grown > 4*base {
 		t.Errorf("cost grew %.1fx over four extra nesting levels (20: %v, 24: %v) — "+

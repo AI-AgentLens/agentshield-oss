@@ -28,3 +28,17 @@ mode: enforce
 # policy.yaml. A managed host ignores it.
 #
 # default_mode: audit-only
+
+# Analyzer switches.
+#
+# dry_run (#3798, on by default): before answering, the shell engine
+# interprets a command that does not already block with every side effect
+# stubbed (nothing runs, nothing on disk changes), and judges any text it
+# proves would reach a shell, such as the payload of `echo '...' | $SHELL`,
+# with the same rules. It can only raise a decision. `false` turns it off on
+# every surface that reads this file: the hook, `agentshield check` and
+# shield-server. Any value other than true or false keeps it on, with a
+# warning.
+#
+# analyzer:
+#   dry_run: false

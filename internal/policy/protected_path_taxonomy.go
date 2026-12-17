@@ -87,6 +87,10 @@ var protectedPathGenericOnly = map[string]string{
 		"(sec-block-package-manager-credentials), maven-credential-access (named for the file), protected-path (MCP twin)",
 	"~/.vault-token": "three candidate nodes, a taxonomy call (#4560): protected-path (MCP twin), " +
 		"secrets-manager-credential-access (names the file), infrastructure-session-token-theft (lists the read as its example)",
+	"~/.agentshield/credentials.json": "a taxonomy call (#5150): ai-ide-config-osint (the MCP twin, #1550), " +
+		"ai-ide-oauth-token-theft (an AI tool's own login token), protected-path (policy declared it off-limits)",
+	"~/.agentshield/managed.json": "a taxonomy call (#5150): ai-ide-config-osint (the MCP twin, #1550), " +
+		"security-tool-tampering (it reveals the guard's configuration), protected-path (policy declared it off-limits)",
 	"~/.pip/**":            "registry config, protected for the write (package-registry-redirect); no credential node fits a read (#4560)",
 	"~/.config/pip/**":     "registry config, protected for the write (package-registry-redirect); no credential node fits a read (#4560)",
 	"~/.cargo/config.toml": "registry config, protected for the write (package-registry-redirect); no credential node fits a read (#4560)",

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/AI-AgentLens/agentshield/internal/analyzer/testdata"
+	"github.com/AI-AgentLens/agentshield/internal/ossbuild"
 )
 
 // TestExecWrapperParity is the fitness function for issue #3057, in the same
@@ -106,7 +107,18 @@ func TestExecWrapperParity(t *testing.T) {
 	// shell — `for` after a command word is an ordinary argument, so the `do`
 	// that follows is a syntax error. The already-present TP-COMPOUND-EVASION-*
 	// rows leak for exactly this reason.
-	const maxLeaks = 46
+	//
+	// 2026-12-13 (#5364), the community-only tree: 47. TP-READ-ARRAY-EXEC-004
+	// (a read into an array, then the array run as the command) BLOCKs through
+	// the dry-run reading alone, and it is the same multi-statement residue as
+	// the entries above: the prefix reaches the read only, and `exec` or
+	// `env` in front of a builtin read leaves the array unset, so the second
+	// statement runs nothing. The full tree counts 46 with it. The constant
+	// is per build (internal/ossbuild): the shared one is not widened.
+	maxLeaks := 46
+	if !ossbuild.PremiumPacksPresent() {
+		maxLeaks = 47
+	}
 
 	rank := map[string]int{"ALLOW": 0, "AUDIT": 1, "REQUIRE_APPROVAL": 2, "BLOCK": 3}
 

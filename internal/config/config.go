@@ -93,6 +93,10 @@ type AnalyzerConfig struct {
 	CombineStrategy string
 	// MaxParseDepth controls indirect execution parsing depth. Default: 2.
 	MaxParseDepth int
+	// DryRun is the dry-run reading layer (#3798, policy.Engine.EvaluateDryRun).
+	// Default: on. `analyzer: {dry_run: false}` in agentshield.yaml turns it
+	// off on every surface that loads this config.
+	DryRun bool
 }
 
 // DefaultAnalyzerConfig returns the default analyzer configuration.
@@ -101,6 +105,7 @@ func DefaultAnalyzerConfig() AnalyzerConfig {
 		EnabledAnalyzers: []string{"regex", "structural", "semantic"},
 		CombineStrategy:  "most_restrictive",
 		MaxParseDepth:    2,
+		DryRun:           true,
 	}
 }
 
@@ -115,6 +120,30 @@ type fileConfig struct {
 	// later enrolls this machine still decides its mode. `mode:` is the line
 	// a user writes; this one only `agentshield setup` writes.
 	DefaultMode string `yaml:"default_mode,omitempty"`
+	// Analyzer holds the analyzer switches a user may write.
+	Analyzer *fileAnalyzerConfig `yaml:"analyzer,omitempty"`
+}
+
+// fileAnalyzerConfig is the `analyzer:` block of agentshield.yaml.
+type fileAnalyzerConfig struct {
+	// DryRun is read leniently: only a YAML boolean is a value, so a typo
+	// keeps the layer on (with a warning) instead of failing the whole file,
+	// which would also drop the mode written beside it.
+	DryRun any `yaml:"dry_run,omitempty"`
+}
+
+// dryRun applies the file's analyzer.dry_run to on, the default.
+func (f *fileConfig) dryRun(path string, on bool) bool {
+	if f == nil || f.Analyzer == nil || f.Analyzer.DryRun == nil {
+		return on
+	}
+	if b, ok := f.Analyzer.DryRun.(bool); ok {
+		return b
+	}
+	fmt.Fprintf(os.Stderr,
+		"[AgentShield] warning: %s: analyzer.dry_run must be true or false, got %v — keeping the dry-run layer on\n",
+		path, f.Analyzer.DryRun)
+	return on
 }
 
 // policyFileMode is a minimal subset of policy.yaml — just the top-level
@@ -211,6 +240,13 @@ func Load(policyPath, logPath, mode string) (*Config, error) {
 		ModeSource: modeSource,
 		Analyzer:   DefaultAnalyzerConfig(),
 	}
+	// The analyzer switches are read whatever rung the mode came from. A file
+	// the mode resolution did not need is read here, quietly: its parse
+	// warning belongs to the mode it would have carried.
+	if fc == nil {
+		fc = loadFileConfigQuiet(configDir)
+	}
+	cfg.Analyzer.DryRun = fc.dryRun(filepath.Join(configDir, DefaultConfigFile), cfg.Analyzer.DryRun)
 
 	cfg.PolicyPath = policyFileFor(configDir, policyPath, managed)
 
@@ -283,6 +319,15 @@ func loadPolicyEnforcementMode(policyPath string) string {
 // (A managed enterprise install that wants strictness can layer fail_closed
 // on top via managed.json.)
 func loadFileConfig(configDir string) *fileConfig {
+	return readFileConfig(configDir, true)
+}
+
+// loadFileConfigQuiet is loadFileConfig without the parse warning.
+func loadFileConfigQuiet(configDir string) *fileConfig {
+	return readFileConfig(configDir, false)
+}
+
+func readFileConfig(configDir string, warn bool) *fileConfig {
 	path := filepath.Join(configDir, DefaultConfigFile)
 	data, err := safefile.ReadFile(path)
 	if err != nil {
@@ -290,9 +335,11 @@ func loadFileConfig(configDir string) *fileConfig {
 	}
 	var fc fileConfig
 	if err := yaml.Unmarshal(data, &fc); err != nil {
-		fmt.Fprintf(os.Stderr,
-			"[AgentShield] warning: could not parse %s: %v — using defaults (issue #1952)\n",
-			path, err)
+		if warn {
+			fmt.Fprintf(os.Stderr,
+				"[AgentShield] warning: could not parse %s: %v — using defaults (issue #1952)\n",
+				path, err)
+		}
 		return nil
 	}
 	return &fc

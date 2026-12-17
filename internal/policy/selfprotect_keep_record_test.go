@@ -3,6 +3,7 @@ package policy
 import (
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -55,6 +56,14 @@ func keepRecordEngine(t *testing.T, mode string, calls *int) *Engine {
 	return e
 }
 
+// keepRecordBeneath are the rules TestKeptBlockRecord_5089's masked rows gain
+// after the record (#5329): the protected-path check decided first, and the
+// rest of the evaluation decided BLOCK with them.
+var keepRecordBeneath = map[string]rulesBeneath{
+	"masked: the protected-path BLOCK names the rule the rest of the command kept": {rules: []string{"zq-sp-block"}, reasons: []string{"sp"}},
+	"masked, lowered: the record is enforce mode's":                                {rules: []string{"zq-plain-block"}, reasons: []string{"plain"}, taxonomy: []string{"destructive-ops/disk-ops/filesystem-format"}},
+}
+
 func TestKeptBlockRecord_5089(t *testing.T) {
 	home := t.TempDir()
 	testhome.Set(t, home)
@@ -82,7 +91,17 @@ func TestKeptBlockRecord_5089(t *testing.T) {
 			if want.Decision != DecisionBlock || has(want.TriggeredRules, SelfProtectRuleID) {
 				t.Fatalf("control: enforce decided %s %v; want BLOCK without %s", want.Decision, want.TriggeredRules, SelfProtectRuleID)
 			}
-			got := aud.Evaluate(tc.command, tc.paths)
+			// got is the record before the rules beneath a protected-path
+			// BLOCK are appended (#5329), which the checks below read; the
+			// masked rows gain the rule the rest of the command decided with.
+			got := aud.EvaluateLiteralDollar(tc.command, tc.paths, nil, "", LiteralDollarStricter)
+			full := aud.Evaluate(tc.command, tc.paths)
+			if b := keepRecordBeneath[tc.name]; !slices.Equal(full.TriggeredRules, append(slices.Clone(got.TriggeredRules), b.rules...)) ||
+				!slices.Equal(full.Reasons, append(slices.Clone(got.Reasons), b.reasons...)) ||
+				!slices.Equal(full.TaxonomyRefs, append(slices.Clone(got.TaxonomyRefs), b.taxonomy...)) ||
+				full.Decision != got.Decision || full.OriginalDecision != got.OriginalDecision {
+				t.Errorf("record %v %q %v; want %v %q %v, then %+v", full.TriggeredRules, full.Reasons, full.TaxonomyRefs, got.TriggeredRules, got.Reasons, got.TaxonomyRefs, b)
+			}
 			if got.Decision != tc.decision {
 				t.Fatalf("audit-only decided %s (original %q) %v; want %s", got.Decision, got.OriginalDecision, got.TriggeredRules, tc.decision)
 			}

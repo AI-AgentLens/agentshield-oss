@@ -29,6 +29,24 @@ type Policy struct {
 	// exactly (IsRuleDisabled). The hook ignores the user file's list on a
 	// managed host (internal/cli dropLocalDisablesWhenManaged).
 	DisableRules []string `yaml:"disable_rules,omitempty"`
+	// EnforceRules lists rule IDs whose BLOCK stands in audit-only mode
+	// (#5302): a BLOCK that at least one finding under a listed id decided is
+	// kept, not lowered to AUDIT, and its record leads with EnforceRulesRuleID
+	// (enforce_rules.go). Enforce mode reads nothing here. It only keeps a
+	// BLOCK enforce mode makes, so every surface honours it on a managed host
+	// too, the synced file's list included (unlike DisableRules). An id
+	// matches exactly, whoever built the finding: a pack rule, a Go-built
+	// finding (guardian-*, protected-path, ...) or a tool-call rule
+	// (ToolCallInputs). `agentshield rule enforce` writes it. It is a
+	// RuleIDList so that a mistake in it never fails the policy load
+	// (enforceRulesProblem, ConfigWarnings).
+	EnforceRules RuleIDList `yaml:"enforce_rules,omitempty"`
+	// enforceRulesProblem describes an enforce_rules value of the wrong
+	// shape (a mapping, a number, a nested list, a non-string item), which
+	// loads as an empty list; "" when the value was a list or a string, or
+	// absent. Set by Load, carried by merge and clone, read by
+	// ConfigWarnings.
+	enforceRulesProblem string
 	// EnforcementMode is the SaaS-pushed enforcement mode for this org's
 	// agents — surfaced in the YAML so the AI Agent Lens dashboard can flip
 	// a whole org into "audit-only" without touching local config files.
@@ -80,6 +98,15 @@ type Network struct {
 	// See egress_allowlist.go.
 	EnforceAllowlist OptInSwitch `yaml:"enforce_allowlist,omitempty"`
 
+	// TrustedHosts are hosts whose code the operator treats as their own
+	// (#4317): a download-and-run finding is lowered to AUDIT when the
+	// command only downloads from them or from loopback. A
+	// host, `*.host` or an IP address, read as allow_domains entries are.
+	// It is the operator's policy file's own list: the defaults carry none
+	// and a pack cannot write it. Empty by default. Not allow_domains: a
+	// host a command may reach is not a host whose code is trusted.
+	TrustedHosts []string `yaml:"trusted_hosts,omitempty"`
+
 	// operatorAllowDomains is allow_domains exactly as the operator's policy
 	// file wrote it, captured in mergeUserOverDefaults before the union with
 	// the defaults and the packs. It is the list the allowlist enforces.
@@ -87,13 +114,23 @@ type Network struct {
 }
 
 type Rule struct {
-	ID         string    `yaml:"id"`
-	Taxonomy   string    `yaml:"taxonomy,omitempty"`
-	Match      Match     `yaml:"match"`
-	Decision   Decision  `yaml:"decision"`
-	Confidence float64   `yaml:"confidence,omitempty"`
-	Reason     string    `yaml:"reason"`
-	Tests      *RuleTest `yaml:"tests,omitempty"` // inline TP/TN test cases
+	ID         string   `yaml:"id"`
+	Taxonomy   string   `yaml:"taxonomy,omitempty"`
+	Match      Match    `yaml:"match"`
+	Decision   Decision `yaml:"decision"`
+	Confidence float64  `yaml:"confidence,omitempty"`
+	Reason     string   `yaml:"reason"`
+	// AuditOnTrustedSource puts the rule in the download-and-run family
+	// (#4317): its BLOCK or REQUIRE_APPROVAL is lowered to AUDIT, on the
+	// record with a note, when the command is nothing but downloads from
+	// trusted hosts (loopback, or the operator's network.trusted_hosts) and
+	// the interpreters that run them, written in the plain subset. Set
+	// it only on a rule whose match requires a downloader feeding an
+	// interpreter: the lowering assumes the finding is about where the code
+	// comes from. See analyzer/trusted_source.go. A binary that does not
+	// know the key keeps the rule's decision.
+	AuditOnTrustedSource bool      `yaml:"audit_on_trusted_source,omitempty"`
+	Tests                *RuleTest `yaml:"tests,omitempty"` // inline TP/TN test cases
 }
 
 // RuleTest holds inline test cases for a rule. TP commands must trigger the rule;
@@ -169,11 +206,21 @@ type Match struct {
 	// rule with no command_prefix or command_exact; BuildAnalyzerPipeline
 	// refuses any other shape, and a group the regex does not define. A
 	// binary older than the field ignores it and fires as main did.
-	CaptureUnderCwd string           `yaml:"capture_under_cwd,omitempty"`
-	Structural      *StructuralMatch `yaml:"structural,omitempty"`
-	Dataflow        *DataflowMatch   `yaml:"dataflow,omitempty"`
-	Semantic        *SemanticMatch   `yaml:"semantic,omitempty"`
-	Stateful        *StatefulMatch   `yaml:"stateful,omitempty"`
+	CaptureUnderCwd string `yaml:"capture_under_cwd,omitempty"`
+	// CaptureKeyMaterial names a capture group of command_regex that holds a
+	// value (#5210). The rule fires only on a match whose group holds a
+	// literal with the shape of key material (analyzer.IsKeyMaterial: no
+	// expansion or substitution, not a path, 20+ characters, not mostly
+	// placeholder words, high entropy). Every doubt drops the match: this gate is what
+	// justifies the rule's decision. Same placement rules as
+	// capture_under_cwd. Applied on both evaluation paths. A binary older
+	// than the field ignores it and fires on every match, so it belongs only
+	// on rules no older binary loads (community packs are embedded).
+	CaptureKeyMaterial string           `yaml:"capture_key_material,omitempty"`
+	Structural         *StructuralMatch `yaml:"structural,omitempty"`
+	Dataflow           *DataflowMatch   `yaml:"dataflow,omitempty"`
+	Semantic           *SemanticMatch   `yaml:"semantic,omitempty"`
+	Stateful           *StatefulMatch   `yaml:"stateful,omitempty"`
 	// Context gates a rule on the runtime execution environment (issue #3291).
 	// It is a precondition, not a matcher: it decides whether the rule APPLIES,
 	// not what text it matches, so it must be combined with a command_regex /
@@ -429,7 +476,23 @@ type ChainStep struct {
 	FlagsAny      []string `yaml:"flags_any,omitempty"`      // segment has at least one of these flags
 	FlagsNone     []string `yaml:"flags_none,omitempty"`     // segment must NOT have any of these flags
 	ArgsAny       []string `yaml:"args_any,omitempty"`       // any positional arg matches glob
-	Operator      string   `yaml:"operator,omitempty"`       // operator connecting to next step: "&&", "||", ";", "|"
+	// RedirectOpsAny: the segment carries a redirect whose operator is one
+	// of these, spelled as the parser spells it ("<<<" is a here-string).
+	// Unknown spellings fail policy load (#5210).
+	RedirectOpsAny []string `yaml:"redirect_ops_any,omitempty"`
+	// StdoutToFile: the segment's standard output is redirected to a file.
+	// That file is what a LATER step's args_written_file or
+	// executable_written_file compares against (#5210).
+	StdoutToFile bool `yaml:"stdout_to_file,omitempty"`
+	// ArgsWrittenFile: an operand of the segment names a file that an
+	// earlier segment matching the nearest earlier stdout_to_file step
+	// wrote. Needs such a step, or policy load fails (#5210).
+	ArgsWrittenFile bool `yaml:"args_written_file,omitempty"`
+	// ExecutableWrittenFile: the segment's command word names such a file
+	// by a path (`./x.sh`, `/tmp/x.sh`; a bare word is a PATH lookup, not
+	// the file). Needs such a step, or policy load fails (#5210).
+	ExecutableWrittenFile bool   `yaml:"executable_written_file,omitempty"`
+	Operator              string `yaml:"operator,omitempty"` // operator connecting to next step: "&&", "||", ";", "|"
 }
 
 // StringOrList allows YAML fields to accept either a single string or a list.
@@ -512,4 +575,40 @@ type EvalResult struct {
 	// layers' tie rule (keptFor, #5089). Unexported: it is never serialized,
 	// never reaches the audit event and never decides anything.
 	kept keptFor
+	// deciders are the ids of the findings that decided this result's BLOCK
+	// (#5302), set at every place a BLOCK is decided or raised
+	// (blockDecidedBy): the combiner's and the regex fallback's winning rules,
+	// the protected-path checks, the carrier-body raise, the Unicode fold and
+	// the PowerShell lane. A record can carry rules that only recorded under a
+	// BLOCK (the substitution post-pass raises onto an AUDIT record), so the
+	// policy's enforce_rules read these, never TriggeredRules. nil on any
+	// other result; a BLOCK that reaches the mode with nil deciders is not
+	// kept (TestEveryBlockRecordsItsDeciders_5302 fails on such a path).
+	// Unexported: never serialized, never in the record.
+	deciders []string
+	// beneath are the rules that decided BLOCK in the rest of the evaluation
+	// of a command the protected-path check decided before the pipeline
+	// (#5329), set in audit-only mode where that evaluation already runs.
+	// EvaluateWithParsedCwd appends them to the record after every reading
+	// layer has picked its result (withRulesBeneath); no layer reads them.
+	// Unexported: never serialized.
+	beneath rulesBeneath
+	// readingsCut says a reading layer below did not evaluate a rewrite
+	// because its path had used its budget (maxRewritesPerPath), so
+	// evaluateReadings runs the all-rewrites pass. stricterResult and
+	// caseFoldResult carry it up from either side. Unexported: never
+	// serialized, and evaluateReadings clears it.
+	readingsCut bool
+}
+
+// blockDecidedBy records ids as the findings that decided r's BLOCK, after
+// any recorded before (a raise onto a record that is a BLOCK already adds its
+// own), or as the only ones (a raise onto a lower record: the rules on it
+// only recorded). Call it where r.Decision becomes or stays BLOCK.
+func blockDecidedBy(r *EvalResult, wasBlock bool, ids ...string) {
+	if wasBlock {
+		r.deciders = append(append([]string{}, r.deciders...), ids...)
+		return
+	}
+	r.deciders = append([]string{}, ids...)
 }

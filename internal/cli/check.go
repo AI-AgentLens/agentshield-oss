@@ -223,7 +223,7 @@ func newCheckEngine(policyFileOverride string) (*checkEngine, error) {
 	// assembly.ShellEngine is what the hook uses, so `agentshield check` is a
 	// faithful predictor of production behaviour, including the CI-context
 	// tightening (#3291) when run inside a CI job or with CI=true set.
-	engine, err := assembly.ShellEngine(pol, defaultMaxParseDepth(), checkMode)
+	engine, err := assembly.ShellEngine(pol, defaultMaxParseDepth(), checkMode, assembly.DryRun(defaultDryRun()))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create policy engine: %w", err)
 	}
@@ -249,7 +249,7 @@ func (ce *checkEngine) addProbe(policyFile string) error {
 	// rule, so a test of a protected path names that id.
 	ce.probeIDs[protectedPathRuleID] = true
 	pol, _, _ = policy.LoadEmbeddedShellPacks(pol)
-	ce.probe, err = assembly.ShellEngine(pol, defaultMaxParseDepth(), ce.mode)
+	ce.probe, err = assembly.ShellEngine(pol, defaultMaxParseDepth(), ce.mode, assembly.DryRun(defaultDryRun()))
 	if err != nil {
 		return fmt.Errorf("failed to create probe engine: %w", err)
 	}
@@ -443,6 +443,14 @@ func defaultMaxParseDepth() int {
 		return cfg.Analyzer.MaxParseDepth
 	}
 	return 2
+}
+
+// defaultDryRun is the hook's analyzer.dry_run (#3798), so check predicts it.
+func defaultDryRun() bool {
+	if cfg, _ := config.Load(policyPath, logPath, mode); cfg != nil {
+		return cfg.Analyzer.DryRun
+	}
+	return config.DefaultAnalyzerConfig().DryRun
 }
 
 // --- Fixture support -------------------------------------------------------

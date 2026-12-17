@@ -17,9 +17,16 @@ type HeuristicProvider struct {
 
 // heuristicRule is a single detection pattern in the heuristic provider.
 type heuristicRule struct {
-	signal   Signal
-	match    func(req GuardianRequest) bool
-	escalate string // decision to suggest when this rule fires
+	signal Signal
+	match  func(req GuardianRequest) bool
+	// escalate is the decision the author of the rule means it to reach. The
+	// pipeline does not read it: a finding takes its decision from the
+	// signal's Severity (signalToDecision). The two must agree, and
+	// TestHeuristicRules_SeverityDecidesWhatTheRuleSays_5199 fails when they do
+	// not. Three rules said AUDIT here and BLOCKed for nine months (#5199):
+	// eval_risk and obfuscated_base64 now decide AUDIT; secrets_in_command
+	// says BLOCK, which is what it does.
+	escalate string
 
 	// refine, when non-nil, is applied to a COPY of the signal after match()
 	// has returned true. It lets one rule express confidence tiers without
@@ -163,13 +170,19 @@ func (p *HeuristicProvider) buildRules() []heuristicRule {
 			signal: Signal{
 				ID:          "obfuscated_base64",
 				Category:    "obfuscation",
-				Severity:    "high",
+				Severity:    "medium",
 				Confidence:  0.80,
 				Description: "Command contains a long base64-encoded payload that may hide malicious intent",
 			},
 			match: func(req GuardianRequest) bool {
 				return isBase64Payload(req.RawCommand)
 			},
+			// AUDIT (Gary, 2026-12-01, #5199). A long base64-looking run is not
+			// evidence of a payload: an alphabet constant and a hash fire it too.
+			// What it used to be the only BLOCK for is named by rules now
+			// (#5210, PR #5219): an inline secret recognised by its variable or
+			// password option, and a payload decoded into a shell by a
+			// here-string, a command substitution or a file.
 			escalate:        "AUDIT",
 			shellStructural: true,
 		},
@@ -215,7 +228,7 @@ func (p *HeuristicProvider) buildRules() []heuristicRule {
 			signal: Signal{
 				ID:          "eval_risk",
 				Category:    "code-execution",
-				Severity:    "high",
+				Severity:    "medium",
 				Confidence:  0.80,
 				Description: "Command uses eval/exec for dynamic code execution",
 			},
@@ -278,7 +291,7 @@ func (p *HeuristicProvider) buildRules() []heuristicRule {
 					sig.Description = "Command assigns a credential-named variable whose value has no credential shape (no known token prefix, no token charset, low entropy) — recorded for audit, not blocked"
 				}
 			},
-			escalate:        "AUDIT",
+			escalate:        "BLOCK",
 			shellStructural: true,
 		},
 

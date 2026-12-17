@@ -35,6 +35,12 @@ Examples:
   agentshield mcp-eval --tool read_file --arg path=/workspace/project/README.md
   agentshield mcp-eval --tool execute_command --arg command="ls -la"
 
+A Claude Code tool name, mcp__<server>__<tool>, is also read under its bare
+<tool>, as the hook reads it: that reading can only add a block or the
+record of a rule. Any other name is read as Claude Code's own built-in tool,
+as the hook reads it, so a rule's exclude_when_harness_tool applies; the MCP
+proxies read every name as an MCP server's tool.
+
 The decision is enforce mode's unless --mode audit-only is passed; mcp-eval
 does not read the mode configured in agentshield.yaml or policy.yaml. Under
 --mode audit-only a call enforce mode would block reports AUDIT, with the
@@ -156,8 +162,28 @@ func mcpEvalMode(flag string) string {
 // would report AUDIT/ALLOW for a call a live MCP session actually BLOCKs. Only
 // consulted when not already BLOCKed, mirroring handler.go's
 // `if result.Decision != "BLOCK"` gate.
+//
+// A Claude Code namespaced name, mcp__<server>__<tool>, is also read under its
+// bare <tool>, the name pack rules are written against, and the two readings
+// are combined as the hook and shield-server combine them
+// (mcp.PreferBlockingBareResult, #4351, #4379): the bare reading can only add
+// a block or the record of one. Without it mcp-eval reported AUDIT with no
+// rule for a call the hook blocks (#5314). The readings are combined before
+// the value_limits pass, in shield-server's order, so a value-limit finding
+// on the wire name is appended to whichever reading is kept, and the tie rule
+// compares the two rule-matcher readings only. value_limits read the wire
+// name, as on shield-server.
+//
+// A name without the mcp__ prefix is read as the hook reads it on Claude
+// Code's own event: the harness's own built-in tool
+// (EvaluateHarnessToolCall), so a rule's exclude_when_harness_tool applies
+// (#5324). The proxies read every name as an MCP server's tool; for the few
+// rules with that key, mcp-eval predicts the hook, not the proxies.
 func mcpEvalVerdict(evaluator *mcp.PolicyEvaluator, tool string, arguments map[string]interface{}, mode string) mcp.MCPEvalResult {
-	result := evaluator.EvaluateToolCall(tool, arguments)
+	result := evaluator.EvaluateHarnessToolCall(tool, arguments)
+	if bare, ok := mcp.BareToolName(tool); ok {
+		result = mcp.PreferBlockingBareResult(result, evaluator.EvaluateToolCall(bare, arguments))
+	}
 	result, _ = evaluator.ApplyValueLimits(result, tool, arguments)
 	return evaluator.ApplyModeKeepingSelfProtection(result, mode, tool, arguments)
 }

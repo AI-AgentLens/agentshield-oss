@@ -116,6 +116,12 @@ func (p *Policy) ConfigWarnings() []string {
 	if p == nil {
 		return nil
 	}
+	return append(append(p.allowlistWarnings(), trustedHostsWarnings(p)...), enforceRulesWarnings(p)...)
+}
+
+// allowlistWarnings are ConfigWarnings' lines about the opt-in outbound
+// allowlist (#4437).
+func (p *Policy) allowlistWarnings() []string {
 	var out []string
 	on, valid := p.Network.EnforceAllowlist.state()
 	if !valid {

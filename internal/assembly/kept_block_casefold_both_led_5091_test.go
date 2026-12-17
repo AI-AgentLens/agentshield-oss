@@ -40,7 +40,16 @@ func TestShellEngine_CaseFoldTieBothLedKeepsEnforceRecord_5091(t *testing.T) {
 			if e.Decision != policy.DecisionBlock || !containsID(e.TaxonomyRefs, sshNode) {
 				t.Fatalf("enforce: %s %v %v; want BLOCK citing %s", e.Decision, e.TriggeredRules, e.TaxonomyRefs, sshNode)
 			}
-			a := keptReceiptEval(t, aud, cmd, home)
+			// a is the record before the rules beneath a protected-path BLOCK
+			// are appended (#5329), which the checks below compare with
+			// enforce mode's; what follows it must be a pure append. Where
+			// the as-written reading's path check decides on the key and the
+			// keep comes from the rest of the evaluation (a case-sensitive
+			// platform), the appended tail names the key rule beneath it.
+			a, full := rb5329Eval(aud, cmd, home)
+			if _, ok := rb5329Tail(a, full); !ok {
+				t.Errorf("audit-only record %v does not extend %v", full.TriggeredRules, a.TriggeredRules)
+			}
 			if a.Decision != policy.DecisionBlock || a.OriginalDecision != "" {
 				t.Fatalf("audit-only: %s (original %q) %v; want a kept BLOCK", a.Decision, a.OriginalDecision, a.TriggeredRules)
 			}

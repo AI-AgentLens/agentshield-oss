@@ -26,19 +26,12 @@ import (
 // the ${IFS} spelling must still decide lower at every position the sweep
 // tries. When either stops being true, the sweep fails and the entry has to
 // come out on purpose.
-var ifsParityOSSIncidental = map[string]struct{ rule, why string }{
-	// #4827. Its rules, ts-block-registry-hive-copy and
-	// ps-block-registry-hive-copy, are premium (#4798); the community tier has
-	// no hive-copy rule. Unquoted, bash drops the path's backslashes, and
-	// guardian's base64 heuristic BLOCKs the run of letters left
-	// (TN-WIN-HIVE-COPY-001 is quoted to avoid the same thing). With ${IFS}
-	// in the command, that word holds a ParamExp, DequoteCommand leaves it
-	// alone, and the heuristic no longer sees the run.
-	"TP-WIN-HIVE-COPY-001": {
-		rule: "guardian-obfuscated_base64",
-		why:  "its rules are premium; the OSS tree BLOCKs it only through guardian's base64 heuristic on the backslash-stripped path",
-	},
-}
+//
+// Empty since #5220. Its one entry, TP-WIN-HIVE-COPY-001 (#4827), BLOCKed in
+// the OSS tree only through guardian-obfuscated_base64; #5220 lowered that
+// heuristic to AUDIT, so the case left the OSS baseline and the entry exempted
+// nothing.
+var ifsParityOSSIncidental = map[string]struct{ rule, why string }{}
 
 // checkIFSParityOSSIncidental pins each ifsParityOSSIncidental entry in the
 // community-only tree. leaked[id] counts the positions at which the entry's
