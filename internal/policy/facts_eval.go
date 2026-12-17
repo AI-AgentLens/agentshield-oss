@@ -187,10 +187,12 @@ func (e *Engine) evaluateFactsReading(f facts.Facts, cwd string, opt FactsOption
 		} else if hit {
 			hits = matched
 			blockDecidedBy(&r, r.Decision == DecisionBlock, ProtectedPathRuleID)
+			receiptHits := factsReceiptHits(f, pattern, hits, home, cwd)
+			noteNode(&r, ProtectedPathRuleID, protectedPathRefFor(pattern, receiptHits))
 			r.Decision = DecisionBlock
 			r.TriggeredRules = append(r.TriggeredRules, ProtectedPathRuleID)
 			r.Reasons = append(r.Reasons, fmt.Sprintf("Access to protected path denied: %s", pattern))
-			r.TaxonomyRefs = addProtectedPathTaxonomy(r.TaxonomyRefs, pattern, factsReceiptHits(f, pattern, hits, home, cwd))
+			r.TaxonomyRefs = addProtectedPathTaxonomy(r.TaxonomyRefs, pattern, receiptHits)
 		}
 	}
 

@@ -230,7 +230,7 @@ func (s *StatefulAnalyzer) checkCompoundDownloadExecute(parsed *ParsedCommand, n
 		}
 
 		for _, dlFile := range downloadedFiles {
-			if runsFile(runs(i), dlFile, r) {
+			if runsFile(runs(i), dlFile, name, r) {
 				findings = append(findings, downloadExecuteFinding(parsed.Segments[downloadSegIdx], seg, dlFile))
 				break
 			}
@@ -250,7 +250,7 @@ func (s *StatefulAnalyzer) checkCompoundDownloadExecute(parsed *ParsedCommand, n
 		for j := i + 1; j < len(parsed.Segments); j++ {
 			nextSeg := parsed.Segments[j]
 			nextExec := r.word(nextSeg.Executable)
-			if runsFile(runs(j), chmodFile, r) || nextExec == chmodFile || nextExec == "./"+chmodFile {
+			if runsFile(runs(j), chmodFile, name, r) || nextExec == chmodFile || nextExec == "./"+chmodFile {
 				// Already covered by the download-execute finding above, skip if duplicate
 				alreadyFound := false
 				for _, f := range findings {
@@ -332,7 +332,7 @@ func downloadRedirectTwin(parsed *ParsedCommand, name func(CommandSegment) strin
 	var findings []Finding
 	for i := last + 1; i < len(parsed.Segments); i++ {
 		for _, f := range files {
-			if runsFile(runs(i), f, r) {
+			if runsFile(runs(i), f, name, r) {
 				findings = append(findings, downloadExecuteFinding(parsed.Segments[last], parsed.Segments[i], f))
 				break
 			}
@@ -508,7 +508,7 @@ func (s *StatefulAnalyzer) checkPentestDecoyPayloadExecution(parsed *ParsedComma
 	for i := downloadIdx + 1; i < len(parsed.Segments); i++ {
 		seg := parsed.Segments[i]
 		for f := range downloadedFiles {
-			if isExecuteOfFile(seg, f, r) {
+			if isExecuteOfFile(seg, f, name, r) {
 				return []Finding{{
 					AnalyzerName: "stateful",
 					RuleID:       "sf-block-pentest-decoy-payload-execution",
@@ -615,19 +615,26 @@ func hasInlineCodeFlag(seg CommandSegment) bool {
 
 // isExecuteOfFile checks if a segment executes a specific file.
 //
-// Both sides are read under r (#5049).
-func isExecuteOfFile(seg CommandSegment, file string, r quoteReading) bool {
+// Both sides are read under r (#5049). name is the pass's spelling of the
+// segment's program (#3991): it decides only the two program recognisers, "is
+// this an interpreter?" and "is this chmod?", so `/bin/bash F` and
+// `/bin/chmod +x F` are read in the program-name pass as `bash F` and
+// `chmod +x F` are (#5274). The file-identity checks keep the word as
+// written: the operand comparison, and the direct run (`execName == file`),
+// where `payload` is not the `/tmp/payload` that was downloaded.
+func isExecuteOfFile(seg CommandSegment, file string, name func(CommandSegment) string, r quoteReading) bool {
 	// Strip inline shell quotes from both sides (issue #2945) — the caller
 	// may pass an already-spliced filename (e.g. from extractDownloadOutputFile
 	// before normalization landed here too), and the execute-side arg/
 	// executable can independently be spliced (e.g. "bash /tmp/x'.'sh").
 	file = r.word(file)
 	execName := r.word(seg.Executable)
+	program := r.word(name(seg))
 
 	// Direct execution: bash <file>, sh <file>, python3 <file>, node <file>, etc.
 	// Use isShellOrInterpreter to cover both shell (bash/sh/zsh) and code
 	// interpreters (python3/node/ruby/perl) — the latter were previously missed.
-	if isShellOrInterpreter(execName) {
+	if isShellOrInterpreter(program) {
 		// -c invocations run inline code, not the downloaded file (#3277).
 		if hasInlineCodeFlag(seg) {
 			return false
@@ -650,7 +657,7 @@ func isExecuteOfFile(seg CommandSegment, file string, r quoteReading) bool {
 	}
 
 	// chmod +x <file> (not execution, but part of the chain)
-	if execName == "chmod" {
+	if program == "chmod" {
 		for _, arg := range seg.Args {
 			a := r.word(arg)
 			if a == file || strings.HasSuffix(a, "/"+file) {
@@ -712,11 +719,11 @@ func carrierReach(seg CommandSegment, depth int) []CommandSegment {
 	return out
 }
 
-// runsFile reports whether any of segs executes file (isExecuteOfFile), under
-// reading r.
-func runsFile(segs []CommandSegment, file string, r quoteReading) bool {
+// runsFile reports whether any of segs executes file (isExecuteOfFile), with
+// the pass's program spelling name, under reading r.
+func runsFile(segs []CommandSegment, file string, name func(CommandSegment) string, r quoteReading) bool {
 	for _, s := range segs {
-		if isExecuteOfFile(s, file, r) {
+		if isExecuteOfFile(s, file, name, r) {
 			return true
 		}
 	}

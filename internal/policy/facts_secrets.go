@@ -47,6 +47,7 @@ func (e *Engine) EvaluateInlineSecrets(text string) (EvalResult, bool) {
 	}
 	if r.Decision == DecisionBlock {
 		blockDecidedBy(&r, false, f.RuleID)
+		noteNode(&r, f.RuleID, f.TaxonomyRef)
 	}
 	r = e.applyMode(r)
 	r.Explanation = buildExplanation(r)

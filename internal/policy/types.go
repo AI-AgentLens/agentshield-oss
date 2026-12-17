@@ -586,6 +586,13 @@ type EvalResult struct {
 	// kept (TestEveryBlockRecordsItsDeciders_5302 fails on such a path).
 	// Unexported: never serialized, never in the record.
 	deciders []string
+	// nodes are the taxonomy nodes of the deciders, each as the finding that
+	// decided carried it (#5304), noted beside deciders where a BLOCK is
+	// decided or raised (noteNodes). leadWithDeciders reads them to put the
+	// deciders' nodes first in TaxonomyRefs, and keptOnTie to carry a listed
+	// rule's node over from the reading that decided it. A decider with no
+	// node has no entry. Unexported: never serialized, never in the record.
+	nodes []ruleNode
 	// beneath are the rules that decided BLOCK in the rest of the evaluation
 	// of a command the protected-path check decided before the pipeline
 	// (#5329), set in audit-only mode where that evaluation already runs.
@@ -611,4 +618,29 @@ func blockDecidedBy(r *EvalResult, wasBlock bool, ids ...string) {
 		return
 	}
 	r.deciders = append([]string{}, ids...)
+}
+
+// ruleNode is one entry of EvalResult.nodes: a rule and its taxonomy node.
+type ruleNode struct{ rule, node string }
+
+// noteNode records node as the taxonomy node of rule, a finding that decided
+// r's BLOCK (#5304). An empty node, and a rule whose node is noted already,
+// add nothing: the first finding to name a rule gives its node, as the
+// combiner's first-seen order does. The slice is copied, never appended in
+// place: r may share it with another reading's result.
+func noteNode(r *EvalResult, rule, node string) {
+	if rule == "" || node == "" || r.nodeOf(rule) != "" {
+		return
+	}
+	r.nodes = append(append([]ruleNode{}, r.nodes...), ruleNode{rule, node})
+}
+
+// nodeOf returns the taxonomy node noted for rule (noteNode), or "".
+func (r EvalResult) nodeOf(rule string) string {
+	for _, n := range r.nodes {
+		if n.rule == rule {
+			return n.node
+		}
+	}
+	return ""
 }

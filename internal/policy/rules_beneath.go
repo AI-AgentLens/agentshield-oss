@@ -38,6 +38,10 @@ import "slices"
 // its reason, and their taxonomy refs (#5329).
 type rulesBeneath struct {
 	rules, reasons, taxonomy []string
+	// nodes are each rule's own node, as the rest of the evaluation noted it
+	// (EvalResult.nodes), for keptOnTie's lead (#5374, ledByListed). Never
+	// appended to the record by withRulesBeneath.
+	nodes []ruleNode
 }
 
 // recordLabel reports whether id is one of the entries the engine writes on a
@@ -83,6 +87,9 @@ func rulesBeneathOf(m EvalResult) rulesBeneath {
 		}
 		out.rules = append(out.rules, id)
 		out.reasons = append(out.reasons, m.Reasons[i])
+		if n := m.nodeOf(id); n != "" {
+			out.nodes = append(out.nodes, ruleNode{id, n})
+		}
 	}
 	if len(out.rules) == 0 {
 		return rulesBeneath{}

@@ -296,11 +296,14 @@ func (e *Engine) raiseForCarrierBody(result *EvalResult, command string, parsed 
 		}
 	}
 	// Asked only below BLOCK, so the rules on the record only recorded: this
-	// id alone decides (#5302).
+	// id alone decides (#5302), and leads the record (#5304, finish's
+	// leadWithDeciders).
 	blockDecidedBy(result, false, id)
+	hits := e.sshReceiptHits(nil, e.protectedPathHits(on, rule, cwd, true), cwd)
+	noteNode(result, id, protectedPathRefFor(rule, hits))
 	result.Decision = DecisionBlock
 	result.TriggeredRules = append(result.TriggeredRules, id)
 	result.Reasons = append(result.Reasons, fmt.Sprintf(reason, rule))
-	result.TaxonomyRefs = addProtectedPathTaxonomy(result.TaxonomyRefs, rule, e.sshReceiptHits(nil, e.protectedPathHits(on, rule, cwd, true), cwd))
+	result.TaxonomyRefs = addProtectedPathTaxonomy(result.TaxonomyRefs, rule, hits)
 	return on, true
 }

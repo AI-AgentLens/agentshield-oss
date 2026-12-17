@@ -198,7 +198,7 @@ func (e *Engine) enforcedDeciders(r EvalResult) []string {
 // records it: still BLOCK, no OriginalDecision, the rules and reasons that
 // fired, then EnforceRulesRuleID with the line naming the listed ids.
 func keptByEnforceRules(r EvalResult, ids []string) EvalResult {
-	return keptUnder(r, EnforceRulesRuleID, EnforceRulesKeptReason(ids))
+	return keptUnder(r, keptFor{why: EnforceRulesKeptReason(ids), by: EnforceRulesRuleID, ids: listedIDs(ids)})
 }
 
 // applyMode applies the engine's mode to r, a result no self-protection keep

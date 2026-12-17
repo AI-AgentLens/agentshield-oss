@@ -496,6 +496,15 @@ func (e *Engine) EvaluateQuotedFlags(command string, paths []string, parsed *ana
 	if bare := shellparse.UnquoteFlagWords(command); bare != "" {
 		readings = append(readings, func(r *Engine) EvalResult { return r.EvaluateCaseFold(bare, paths, nil, cwd, CaseFoldStricter) })
 	}
+	// #5382: a shell's `+c` is its `-c` (`bash +c 'TEXT'` runs TEXT), but the
+	// parser files the `+` word as an operand, so the text decided as data.
+	// The same stricter-of-two construction, on the text with each such
+	// cluster written with `-`: the -c twin the shell actually runs. A flag
+	// spelling like the quoted flags above, so it is their sibling here, not
+	// a layer of its own (reading_cost_fitness_test.go).
+	if dash := shellparse.RespellShellPlusC(command); dash != "" {
+		readings = append(readings, func(r *Engine) EvalResult { return r.EvaluateCaseFold(dash, paths, nil, cwd, CaseFoldStricter) })
+	}
 	// #4623: git's `-C <dir>` / `-c k=v` put a separate word before the
 	// subcommand, so `git -C /repo commit -n` read as subcommand "/repo". The
 	// same stricter-of-two construction, on the text without those options.
@@ -973,9 +982,15 @@ func keptOnTie(picked, other EvalResult) EvalResult {
 		return picked
 	}
 	picked.Decision, picked.OriginalDecision = DecisionBlock, ""
+	// A BLOCK the policy's enforce_rules kept in other's reading stands for
+	// the listed rules that decided it there, so they lead picked's record,
+	// with their reasons and nodes, before picked's own rules (#5374).
+	if other.kept.by == EnforceRulesRuleID {
+		picked = ledByListed(picked, other)
+	}
 	// Under other's lead id: a BLOCK the policy's enforce_rules kept raises
 	// picked under EnforceRulesRuleID, not as self-protection (#5302).
-	picked = keptUnder(picked, other.kept.by, other.kept.why)
+	picked = keptUnder(picked, other.kept)
 	picked.Explanation = buildExplanation(picked)
 	return picked
 }
@@ -1206,7 +1221,7 @@ func (e *Engine) keepsMaskedSelfProtectionBlock(command string, r EvalResult, pa
 		return keptFor{}, false, beneath
 	}
 	if m.kept.by == EnforceRulesRuleID {
-		return keptFor{why: m.kept.why, by: EnforceRulesRuleID}, true, beneath
+		return keptFor{why: m.kept.why, by: EnforceRulesRuleID, ids: m.kept.ids}, true, beneath
 	}
 	return keptFor{why: e.maskedKeptReason(command, m)}, true, beneath
 }
@@ -1307,6 +1322,7 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 				r.deciders = nil
 				if r.Decision == DecisionBlock {
 					blockDecidedBy(&r, false, uniBlockRules...)
+					noteUnicodeNodes(&r, uniBlockRules)
 				}
 			case decisionSeverity(uniDecision) == decisionSeverity(r.Decision):
 				r.TriggeredRules = append(r.TriggeredRules, uniRules...)
@@ -1314,8 +1330,19 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 				r.TaxonomyRefs = addUnicodeTaxonomy(r.TaxonomyRefs, uniRules)
 				if r.Decision == DecisionBlock {
 					blockDecidedBy(&r, true, uniBlockRules...)
+					noteUnicodeNodes(&r, uniBlockRules)
 				}
 			}
+		}
+		// A BLOCK's record leads with the findings that decided it, their
+		// reasons and their taxonomy nodes with them (#5304): the SaaS
+		// credits an event to its first rule and reads its first node. A
+		// raise onto a lower record (the substitution post-pass, the
+		// carrier-body raise, the Unicode fold) appended its rule after the
+		// ones that only recorded. Before any keep or the mode, so enforce
+		// mode and audit-only mode record the same order. Order only.
+		if r.Decision == DecisionBlock {
+			r = leadWithDeciders(r)
 		}
 		// Read before applyModeDowngrade: in audit-only mode a BLOCK arrives
 		// here already rewritten to AUDIT, and annotating that with
@@ -1362,7 +1389,7 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 		case kept:
 			r = e.keptRecord(command, r, why)
 		case maskedKept && len(e.enforcedDeciders(r)) == 0:
-			r = keptUnder(r, masked.by, masked.why)
+			r = keptUnder(r, masked)
 		default:
 			r = e.applyMode(r)
 		}
@@ -1440,10 +1467,12 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 				}
 			}
 			blockDecidedBy(&result, false, ProtectedPathRuleID)
+			hits := e.sshReceiptHits(parsed, e.protectedPathHits(on, rule, cwd, true), cwd)
+			noteNode(&result, ProtectedPathRuleID, protectedPathRefFor(rule, hits))
 			result.Decision = DecisionBlock
 			result.TriggeredRules = append(result.TriggeredRules, ProtectedPathRuleID)
 			result.Reasons = append(result.Reasons, fmt.Sprintf("Access to protected path denied: %s", rule))
-			result.TaxonomyRefs = addProtectedPathTaxonomy(result.TaxonomyRefs, rule, e.sshReceiptHits(parsed, e.protectedPathHits(on, rule, cwd, true), cwd))
+			result.TaxonomyRefs = addProtectedPathTaxonomy(result.TaxonomyRefs, rule, hits)
 			protectedOn = paths
 			decidedBeforePipeline = true
 			return finish(result)
@@ -1475,6 +1504,12 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 		result.deciders = nil
 		if result.Decision == DecisionBlock {
 			blockDecidedBy(&result, false, combined.TriggeredRules...)
+			// Each decider's node, as its winning finding carried it (#5304).
+			for _, f := range combined.Findings {
+				if f.Decision == string(DecisionBlock) && slices.Contains(combined.TriggeredRules, f.RuleID) {
+					noteNode(&result, f.RuleID, f.TaxonomyRef)
+				}
+			}
 		}
 		// #3995: the notes the stages left on the context ride out with the
 		// verdict. Read after RunAll; nothing decides on them.
@@ -1508,11 +1543,15 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 				// It raises onto whatever the pipeline decided: onto an AUDIT
 				// record its rules only recorded, so this id alone decides
 				// (#5302); onto a BLOCK it adds to the deciders.
+				// Onto an AUDIT record it leads the record (#5304): finish puts
+				// the deciders first (leadWithDeciders).
 				blockDecidedBy(&result, result.Decision == DecisionBlock, "protected-path-via-substitution")
+				hits := e.sshReceiptHits(parsed, e.protectedPathHits(on, rule, cwd, true), cwd)
+				noteNode(&result, "protected-path-via-substitution", protectedPathRefFor(rule, hits))
 				result.Decision = DecisionBlock
 				result.TriggeredRules = append(result.TriggeredRules, "protected-path-via-substitution")
 				result.Reasons = append(result.Reasons, fmt.Sprintf("Access to protected path denied (resolved via variable substitution): %s", rule))
-				result.TaxonomyRefs = addProtectedPathTaxonomy(result.TaxonomyRefs, rule, e.sshReceiptHits(parsed, e.protectedPathHits(on, rule, cwd, true), cwd))
+				result.TaxonomyRefs = addProtectedPathTaxonomy(result.TaxonomyRefs, rule, hits)
 				protectedOn = on
 			}
 		}
@@ -1546,6 +1585,7 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 	var bestRules []string
 	var bestReasons []string
 	var bestTaxonomy []string
+	var bestNodes []string // each best rule's own node, for noteNode (#5304)
 	matched := false
 
 	// dequotedCommand mirrors RegexAnalyzer's fix for issue #2854: a
@@ -1749,6 +1789,7 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 			bestDecision = dec
 			bestRules = []string{rule.ID}
 			bestReasons = []string{reason}
+			bestNodes = []string{rule.Taxonomy}
 			bestTaxonomy = nil
 			if rule.Taxonomy != "" {
 				bestTaxonomy = append(bestTaxonomy, rule.Taxonomy)
@@ -1757,6 +1798,7 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 		} else if decisionSeverity(dec) == decisionSeverity(bestDecision) {
 			bestRules = append(bestRules, rule.ID)
 			bestReasons = append(bestReasons, reason)
+			bestNodes = append(bestNodes, rule.Taxonomy)
 			if rule.Taxonomy != "" {
 				bestTaxonomy = append(bestTaxonomy, rule.Taxonomy)
 			}
@@ -1772,6 +1814,9 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 		result.deciders = nil
 		if result.Decision == DecisionBlock {
 			blockDecidedBy(&result, false, bestRules...)
+			for i, id := range bestRules {
+				noteNode(&result, id, bestNodes[i])
+			}
 		}
 	}
 	result.Notes = notes

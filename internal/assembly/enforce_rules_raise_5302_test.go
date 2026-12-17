@@ -3,7 +3,6 @@ package assembly
 import (
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/AI-AgentLens/agentshield/internal/policy"
@@ -20,8 +19,8 @@ import (
 // sec-audit-docker-inspect-env, for a customer's own protected folder that
 // no pack rule names (~/acme-secrets/**). Listing the rule that
 // only recorded keeps nothing; listing the deciding id keeps the BLOCK, and
-// the kept record leads with it. Enforce mode's record is unchanged (there
-// the recording rule leads, a separate attribution question).
+// the kept record leads with it. Enforce mode's record leads with it too
+// (#5304), its reason and taxonomy node first, and is unchanged by the list.
 //
 // The commands are assembled at run time, the Unicode one from Go escapes:
 // this repo dogfoods AgentShield, and the hook reads command text.
@@ -87,8 +86,10 @@ func TestShellEngine_EnforceRules_RaisedOntoARecord_5302(t *testing.T) {
 			if got := keptReceiptEval(t, eng("enforce", []string{p.decider, p.recorder}), p.cmd, home); !reflect.DeepEqual(got, enf) {
 				t.Errorf("enforce mode with the list %+v\n  without %+v", got, enf)
 			}
-			if !strings.HasPrefix(enf.TriggeredRules[0], p.recorder) && p.decider != "unicode-zero-width" {
-				t.Logf("note: enforce mode's record leads with %s", enf.TriggeredRules[0])
+			// #5304: enforce mode's record leads with the decider and its
+			// reason, not the rule that only recorded.
+			if enf.TriggeredRules[0] != p.decider || r.Reasons[0] != enf.Reasons[0] {
+				t.Errorf("enforce mode's record leads with %s %q; want %s and its reason", enf.TriggeredRules[0], enf.Reasons[0], p.decider)
 			}
 		})
 	}

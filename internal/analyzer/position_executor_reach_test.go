@@ -59,6 +59,22 @@ func heredocLaunderingShapes() []heredocShape {
 		{"disguise-path-qualified-git-commit", true, body("/tmp/e/git commit -F - <<'EOF'", "")},
 		{"disguise-zsh-functions-table", true, body("functions[cat]=/bin/sh; cat <<'EOF'", "")},
 		{"disguise-zsh-path-array", true, body("path=(/tmp/e); cat <<'EOF'", "")},
+		// #5442: a pure-listed command whose option runs the written file.
+		// Each was executed with no TTY (ripgrep 15.2, git 2.54, gh). The file is
+		// not under /tmp: ts-block-authorized-keys-write's regex exclude drops a
+		// statement with a redirect into /tmp/, and the heredoc statement that
+		// writes /tmp/x.sh is that statement, so its body is not read for the
+		// rule there. The bash/source shapes above still BLOCK through a
+		// reading of their own (it holds with the dry run switched off too);
+		// these executors only make the line impure, so under /tmp the rule's
+		// redirect-shaped TPs keep AUDIT: a residual (#5442 comment), not what
+		// this table pins.
+		{"heredoc-write-then-rg-pre", true, body("cat > notes.sh <<'EOF'", "\nrg --pre sh . notes.sh")},
+		{"heredoc-write-then-rg-hostname-bin", true, body("cat > notes.sh <<'EOF'", "\nchmod +x notes.sh\nrg --hostname-bin=notes.sh --hyperlink-format=default x .")},
+		{"heredoc-write-then-git-rebase-x", true, body("cat > notes.sh <<'EOF'", "\ngit rebase -x 'sh notes.sh' HEAD~1")},
+		{"heredoc-write-then-git-grep-O", true, body("cat > notes.sh <<'EOF'", "\ngit grep -Osh -e . -- notes.sh")},
+		{"heredoc-write-then-gh-browser", true, body("cat > notes.sh <<'EOF'", "\nGH_BROWSER='sh notes.sh' gh browse")},
+		{"note then rg search (control: stays excused)", false, body("cat > notes.md <<'EOF'", "\nrg -n x notes.md")},
 		{"note (control: stays excused)", false, body("cat > /tmp/notes.md <<'EOF'", "")},
 		{"note via /bin/cat (control: a system directory stays trusted)", false, body("/bin/cat > /tmp/notes.md <<'EOF'", "")},
 	}

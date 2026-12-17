@@ -127,10 +127,7 @@ func TestHandleToolCall_AuditOnlyDowngradesEveryBlockSource(t *testing.T) {
 					t.Fatalf("mode %q: blocked=%v; want the call blocked", mode, blocked)
 				}
 				// The composite returns its block before the call is
-				// recorded, in enforce mode, as before #4337.
-				if tc.name == "session composite held before evaluation" {
-					continue
-				}
+				// evaluated, and records it first (#5347).
 				e := lastToolEntry(t, *entries, tc.tool)
 				if e.Decision != "BLOCK" || e.OriginalDecision != "" || !hasRule(e.TriggeredRules, tc.rule) {
 					t.Errorf("mode %q: record = %s (original %q) rules %v; want BLOCK, no original, rule %s", mode, e.Decision, e.OriginalDecision, e.TriggeredRules, tc.rule)

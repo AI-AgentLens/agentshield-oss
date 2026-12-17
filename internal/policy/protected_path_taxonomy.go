@@ -268,11 +268,10 @@ func ProtectedPathTaxonomyRefs(pattern string, hits []string) []string {
 	return addProtectedPathTaxonomy(nil, pattern, hits)
 }
 
-// addProtectedPathTaxonomy appends the node for the matched pattern, once.
-// hits are every path that matched it; only patterns that cover mixed content
-// use them. A pattern with no entry in protectedPathTaxonomy attests to
-// ProtectedPathNode unless unattributedProtectedPaths names it (#4645).
-func addProtectedPathTaxonomy(refs []string, pattern string, hits []string) []string {
+// protectedPathRefFor is the node a protected-path BLOCK on pattern attests to,
+// "" for none: addProtectedPathTaxonomy's node. hits are every path that
+// matched it.
+func protectedPathRefFor(pattern string, hits []string) string {
 	ref, ok := protectedPathRef(pattern)
 	if pattern == "~/.ssh/**" {
 		ref, ok = sshTaxonomyOf(hits), true
@@ -280,7 +279,19 @@ func addProtectedPathTaxonomy(refs []string, pattern string, hits []string) []st
 	if !ok && !unattributedProtectedPaths[pattern] {
 		ref, ok = ProtectedPathNode, true
 	}
-	if !ok || ref == "" {
+	if !ok {
+		return ""
+	}
+	return ref
+}
+
+// addProtectedPathTaxonomy appends the node for the matched pattern, once.
+// hits are every path that matched it; only patterns that cover mixed content
+// use them. A pattern with no entry in protectedPathTaxonomy attests to
+// ProtectedPathNode unless unattributedProtectedPaths names it (#4645).
+func addProtectedPathTaxonomy(refs []string, pattern string, hits []string) []string {
+	ref := protectedPathRefFor(pattern, hits)
+	if ref == "" {
 		return refs
 	}
 	for _, r := range refs {

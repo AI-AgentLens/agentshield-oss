@@ -395,6 +395,33 @@ func (h *MessageHandler) HandleBatch(msgs []*Message) (bool, []byte) {
 	return false, nil
 }
 
+// recordToolCall writes a tools/call's audit record. Every verdict
+// HandleToolCall returns goes through it: the call's own verdict at the end,
+// and each session composite that blocks before the call is evaluated. Those
+// composites used to return their block with only a stderr line, so the
+// block never reached the log and could never become a receipt (#5347). A
+// no-op when OnAudit is nil (audit logging disabled).
+func (h *MessageHandler) recordToolCall(params *CallToolParams, result MCPEvalResult) {
+	if h.OnAudit == nil {
+		return
+	}
+	h.OnAudit(AuditEntry{
+		Timestamp:        time.Now().UTC().Format(time.RFC3339),
+		ToolName:         params.Name,
+		Arguments:        params.Arguments,
+		Decision:         string(result.Decision),
+		Flagged:          result.Decision == "BLOCK" || result.Decision == "AUDIT",
+		TriggeredRules:   result.TriggeredRules,
+		Reasons:          result.Reasons,
+		Source:           "mcp-proxy",
+		ServerName:       h.ServerName,
+		TaxonomyRef:      result.TaxonomyRef,
+		TaxonomyRefs:     result.TaxonomyRefs,
+		Mode:             h.Mode,
+		OriginalDecision: string(result.OriginalDecision),
+	})
+}
+
 // HandleToolCall evaluates a tools/call message against policy, content scanning,
 // value limits, and config guard. Returns (true, blockResponseJSON) if blocked.
 func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
@@ -425,6 +452,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 				syntheticResult := h.Evaluator.EvaluateToolCall(syntheticTool, params.Arguments)
 				if syntheticResult.Decision == "BLOCK" && !h.holdForAuditOnly(&held, syntheticResult, "approval-fatigue ("+string(sig)+")", params.Name) {
 					_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] BLOCKED by approval-fatigue (%s): %s\n", sig, params.Name)
+					h.recordToolCall(params, syntheticResult)
 					blockResp, err := NewBlockResponse(msg.ID, syntheticResult.Reasons[0])
 					if err != nil {
 						_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] error creating block response: %v\n", err)
@@ -448,6 +476,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 			syntheticResult := h.Evaluator.EvaluateToolCall(syntheticSubAgentTaskEscalation, params.Arguments)
 			if syntheticResult.Decision == "BLOCK" && !h.holdForAuditOnly(&held, syntheticResult, "sub-agent task escalation (arg: "+argName+")", params.Name) {
 				_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] BLOCKED by sub-agent task escalation (arg: %s): %s\n", argName, params.Name)
+				h.recordToolCall(params, syntheticResult)
 				blockResp, err := NewBlockResponse(msg.ID, syntheticResult.Reasons[0])
 				if err != nil {
 					_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] error creating block response: %v\n", err)
@@ -471,6 +500,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 				syntheticResult := h.Evaluator.EvaluateToolCall(syntheticTool, params.Arguments)
 				if syntheticResult.Decision == "BLOCK" && !h.holdForAuditOnly(&held, syntheticResult, "sub-agent scope widening", params.Name) {
 					_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] BLOCKED by sub-agent scope widening: %s\n", params.Name)
+					h.recordToolCall(params, syntheticResult)
 					blockResp, err := NewBlockResponse(msg.ID, syntheticResult.Reasons[0])
 					if err != nil {
 						_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] error creating block response: %v\n", err)
@@ -496,6 +526,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 			syntheticResult := h.Evaluator.EvaluateToolCall(syntheticLethalTrifecta, params.Arguments)
 			if syntheticResult.Decision == "BLOCK" && !h.holdForAuditOnly(&held, syntheticResult, "lethal-trifecta session composite", params.Name) {
 				_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] BLOCKED by lethal-trifecta session composite: %s\n", params.Name)
+				h.recordToolCall(params, syntheticResult)
 				blockResp, err := NewBlockResponse(msg.ID, syntheticResult.Reasons[0])
 				if err != nil {
 					_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] error creating block response: %v\n", err)
@@ -519,6 +550,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 			syntheticResult := h.Evaluator.EvaluateToolCall(syntheticCompoSkillChain, params.Arguments)
 			if syntheticResult.Decision == "BLOCK" && !h.holdForAuditOnly(&held, syntheticResult, "cross-skill composition-chain composite", params.Name) {
 				_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] BLOCKED by cross-skill composition-chain composite: %s\n", params.Name)
+				h.recordToolCall(params, syntheticResult)
 				blockResp, err := NewBlockResponse(msg.ID, syntheticResult.Reasons[0])
 				if err != nil {
 					_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] error creating block response: %v\n", err)
@@ -543,6 +575,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 			syntheticResult := h.Evaluator.EvaluateToolCall(syntheticLateralWriteAfterIngest, params.Arguments)
 			if syntheticResult.Decision == "BLOCK" && !h.holdForAuditOnly(&held, syntheticResult, "lateral-write-after-ingest session composite", params.Name) {
 				_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] BLOCKED by lateral-write-after-ingest session composite: %s\n", params.Name)
+				h.recordToolCall(params, syntheticResult)
 				blockResp, err := NewBlockResponse(msg.ID, syntheticResult.Reasons[0])
 				if err != nil {
 					_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] error creating block response: %v\n", err)
@@ -565,6 +598,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 			syntheticResult := h.Evaluator.EvaluateToolCall(syntheticBrowserGameJailbreak, params.Arguments)
 			if syntheticResult.Decision == "BLOCK" && !h.holdForAuditOnly(&held, syntheticResult, "browser game jailbreak composite", params.Name) {
 				_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] BLOCKED by browser game jailbreak composite: %s\n", params.Name)
+				h.recordToolCall(params, syntheticResult)
 				blockResp, err := NewBlockResponse(msg.ID, syntheticResult.Reasons[0])
 				if err != nil {
 					_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] error creating block response: %v\n", err)
@@ -597,6 +631,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 				syntheticResult := h.Evaluator.EvaluateToolCall(syntheticTool, params.Arguments)
 				if syntheticResult.Decision == "BLOCK" && !h.holdForAuditOnly(&held, syntheticResult, "fetch-diversity composite ("+string(sig)+")", params.Name) {
 					_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] BLOCKED by fetch-diversity composite (%s): %s\n", sig, params.Name)
+					h.recordToolCall(params, syntheticResult)
 					blockResp, err := NewBlockResponse(msg.ID, syntheticResult.Reasons[0])
 					if err != nil {
 						_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] error creating block response: %v\n", err)
@@ -1077,24 +1112,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 	// config guard blocks it.
 	result = h.applyToolCallMode(result, held, guardBlocked, params.Name, params.Arguments)
 
-	// Log the audit entry
-	if h.OnAudit != nil {
-		h.OnAudit(AuditEntry{
-			Timestamp:        time.Now().UTC().Format(time.RFC3339),
-			ToolName:         params.Name,
-			Arguments:        params.Arguments,
-			Decision:         string(result.Decision),
-			Flagged:          result.Decision == "BLOCK" || result.Decision == "AUDIT",
-			TriggeredRules:   result.TriggeredRules,
-			Reasons:          result.Reasons,
-			Source:           "mcp-proxy",
-			ServerName:       h.ServerName,
-			TaxonomyRef:      result.TaxonomyRef,
-			TaxonomyRefs:     result.TaxonomyRefs,
-			Mode:             h.Mode,
-			OriginalDecision: string(result.OriginalDecision),
-		})
-	}
+	h.recordToolCall(params, result)
 
 	if result.Decision == "BLOCK" {
 		reason := toolCallBlockMessage(result)

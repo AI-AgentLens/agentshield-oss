@@ -182,8 +182,9 @@ func TestEnforceRules_ConfigWarnings_5302(t *testing.T) {
 }
 
 // keptOnTie raises the reading a layer picked for a BLOCK the other reading
-// kept, under that BLOCK's provenance: a BLOCK the list kept keeps picked's
-// rules first and ends with the enforce_rules marker, not the
+// kept, under that BLOCK's provenance: a BLOCK the list kept leads with the
+// listed rule that kept it in the other reading, with its reason (#5374),
+// then picked's rules, and ends with the enforce_rules marker, not the
 // self-protection lead.
 func TestKeptOnTie_EnforceRulesProvenance_5302(t *testing.T) {
 	picked := EvalResult{Decision: DecisionAudit, OriginalDecision: DecisionBlock, TriggeredRules: []string{"unlisted"}, Reasons: []string{"u"}}
@@ -193,14 +194,14 @@ func TestKeptOnTie_EnforceRulesProvenance_5302(t *testing.T) {
 	}
 	got := keptOnTie(picked, other)
 	if got.Decision != DecisionBlock || got.OriginalDecision != "" ||
-		!slices.Equal(got.TriggeredRules, []string{"unlisted", EnforceRulesRuleID}) ||
-		!slices.Equal(got.Reasons, []string{"u", EnforceRulesKeptReason([]string{"listed"})}) {
-		t.Errorf("keptOnTie: %+v; want BLOCK, the picked record first, then the marker naming the listed rule", got)
+		!slices.Equal(got.TriggeredRules, []string{"listed", "unlisted", EnforceRulesRuleID}) ||
+		!slices.Equal(got.Reasons, []string{"l", "u", EnforceRulesKeptReason([]string{"listed"})}) {
+		t.Errorf("keptOnTie: %+v; want BLOCK, the listed rule first, then the picked record, then the marker naming the listed rule", got)
 	}
-	if got.kept.by != EnforceRulesRuleID || !got.kept.trailed || got.kept.led {
-		t.Errorf("provenance %+v; want by %s, trailed", got.kept, EnforceRulesRuleID)
+	if got.kept.by != EnforceRulesRuleID || !got.kept.trailed || got.kept.led || !slices.Equal(got.kept.listed(), []string{"listed"}) {
+		t.Errorf("provenance %+v; want by %s, trailed, listing the rule that kept it", got.kept, EnforceRulesRuleID)
 	}
-	if w := withoutKeptLead(got); !slices.Equal(w, []string{"unlisted"}) {
+	if w := withoutKeptLead(got); !slices.Equal(w, []string{"listed", "unlisted"}) {
 		t.Errorf("withoutKeptLead: %v; want the marker set aside", w)
 	}
 	// The self-protection lead is unchanged.

@@ -52,6 +52,16 @@ func addUnicodeTaxonomy(refs []string, rules []string) []string {
 	return refs
 }
 
+// noteUnicodeNodes notes the node of each Unicode rule in rules that has one,
+// for a BLOCK they decided (#5304).
+func noteUnicodeNodes(r *EvalResult, rules []string) {
+	for _, id := range rules {
+		if ref, ok := unicodeTaxonomyRef(id); ok {
+			noteNode(r, id, ref)
+		}
+	}
+}
+
 func containsTaxonomyRef(refs []string, ref string) bool {
 	for _, r := range refs {
 		if r == ref {

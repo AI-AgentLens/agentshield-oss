@@ -246,7 +246,7 @@ func classifyLineCall(src string, st *syntax.Stmt, call *syntax.CallExpr) lineCa
 // accepts, every word static (or the commit idiom), stdin at most a quoted
 // heredoc or a static here-string, output only to standard sinks.
 func isSlotCall(src string, st *syntax.Stmt, call *syntax.CallExpr, name string) bool {
-	if !callIsPure(src, st, call, false, nil) {
+	if !callIsPure(src, st, call, lineEnv{}, nil) {
 		return false
 	}
 	for _, w := range call.Args {
@@ -295,7 +295,7 @@ func isSlotCall(src string, st *syntax.Stmt, call *syntax.CallExpr, name string)
 // none of them `--output` (which writes the text to a file a later
 // statement could run) and none naming the git directory.
 func isGitReadCall(src string, st *syntax.Stmt, call *syntax.CallExpr) bool {
-	if !callIsPure(src, st, call, false, nil) || !redirectsOnlyToStandardSinks(st) {
+	if !callIsPure(src, st, call, lineEnv{}, nil) || !redirectsOnlyToStandardSinks(st) {
 		return false
 	}
 	if !argsPlainOutsideGitDir(call.Args[1:]) {

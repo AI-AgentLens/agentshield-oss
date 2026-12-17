@@ -98,9 +98,10 @@ func CommandLineIsPure(command string, interpHeredocExecFree func(lang, body str
 	if lineRebindsCommandLookup(file) {
 		return false
 	}
-	// Git's editor environment can be selected in another statement. Treat
-	// assignments anywhere in the line conservatively, without flow analysis.
-	gitEditorSet := false
+	// Git's editor environment, and the programs gh starts, can be selected
+	// in another statement. Treat assignments anywhere in the line
+	// conservatively, without flow analysis.
+	var env lineEnv
 	syntax.Walk(file, func(node syntax.Node) bool {
 		if a, ok := node.(*syntax.Assign); ok {
 			name := ""
@@ -114,7 +115,12 @@ func CommandLineIsPure(command string, interpHeredocExecFree func(lang, body str
 			}
 			switch name {
 			case "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "VISUAL", "EDITOR":
-				gitEditorSet = true
+				env.gitEditor = true
+			case "GH_BROWSER", "BROWSER", "GH_EDITOR", "GH_PAGER", "PAGER":
+				// #5442: gh runs $GH_BROWSER/$BROWSER <url> for browse and
+				// every --web, with or without a TTY (executed with git 2.54
+				// era gh). The editor and pager names are listed for symmetry.
+				env.ghProgram = true
 			}
 		}
 		return true
@@ -136,7 +142,7 @@ func CommandLineIsPure(command string, interpHeredocExecFree func(lang, body str
 				return false
 			}
 			if call, ok := n.Cmd.(*syntax.CallExpr); ok && len(call.Args) > 0 {
-				if !callIsPure(src, n, call, gitEditorSet, interpHeredocExecFree, legacyExecFree...) {
+				if !callIsPure(src, n, call, env, interpHeredocExecFree, legacyExecFree...) {
 					pure = false
 					return false
 				}
@@ -248,7 +254,55 @@ func sedScriptExecutes(script string) bool {
 	return false
 }
 
-func callIsPure(src string, stmt *syntax.Stmt, call *syntax.CallExpr, gitEditorSet bool, interpHeredocExecFree func(lang, body string) bool, legacyExecFree ...func(lang, body string) bool) bool {
+// lineEnv is what the line's assignments, anywhere in it, select for the
+// programs a pure-listed command starts.
+type lineEnv struct {
+	gitEditor bool // GIT_EDITOR, GIT_SEQUENCE_EDITOR, VISUAL, EDITOR
+	ghProgram bool // GH_BROWSER, BROWSER, GH_EDITOR, GH_PAGER, PAGER (#5442)
+}
+
+// rgRunsProgram: ripgrep's --pre runs COMMAND with each searched file as its
+// argument, and --hostname-bin runs a program for hyperlinks (#5442; both
+// executed with ripgrep 15.2). --pre-glob names files, not a program.
+func rgRunsProgram(args []string) bool {
+	for _, w := range args {
+		if w == "--" {
+			return false
+		}
+		flag, _, _ := strings.Cut(w, "=")
+		if flag == "--pre" || flag == "--hostname-bin" {
+			return true
+		}
+	}
+	return false
+}
+
+// gitOptionRuns: a git subcommand option that names a command to run.
+// gitcli(7): a long option may be abbreviated to a unique prefix, so any
+// prefix of long from minLen characters counts; short options may be bundled
+// and take their value attached, so any short-option word carrying the letter
+// counts (a value that happens to contain it is a harmless false positive:
+// impure only withdraws an exclusion). Options end at "--".
+func gitOptionRuns(args []string, long string, minLen int, short byte) bool {
+	for _, w := range args {
+		if w == "--" {
+			return false
+		}
+		if strings.HasPrefix(w, "--") {
+			flag, _, _ := strings.Cut(w, "=")
+			if len(flag) >= minLen && strings.HasPrefix(long, flag) {
+				return true
+			}
+			continue
+		}
+		if len(w) > 1 && w[0] == '-' && strings.IndexByte(w[1:], short) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func callIsPure(src string, stmt *syntax.Stmt, call *syntax.CallExpr, env lineEnv, interpHeredocExecFree func(lang, body string) bool, legacyExecFree ...func(lang, body string) bool) bool {
 	if !wordIsStatic(call.Args[0]) {
 		return false // `$x`, `$(…)`, `` `…` ``: the program is whatever the expansion says
 	}
@@ -270,6 +324,10 @@ func callIsPure(src string, stmt *syntax.Stmt, call *syntax.CallExpr, gitEditorS
 		case "read", "mapfile", "readarray", "unset":
 			if bindsLookupParam(args) {
 				return false // #5092: `read -r PATH <<< /tmp/e`, `unset PATH`
+			}
+		case "rg":
+			if rgRunsProgram(args) {
+				return false // #5442: `rg --pre sh . notes.md` runs notes.md
 			}
 		}
 		if name == "tee" {
@@ -298,7 +356,7 @@ func callIsPure(src string, stmt *syntax.Stmt, call *syntax.CallExpr, gitEditorS
 		// -e/--edit on message-editing subcommands is impure: an editor can
 		// execute the message (gitcli(7): bundles and unique prefixes count).
 		// Conservatively, any same-line editor assignment makes git impure too.
-		if gitEditorSet {
+		if env.gitEditor {
 			return false
 		}
 		sub := ""
@@ -369,8 +427,26 @@ func callIsPure(src string, stmt *syntax.Stmt, call *syntax.CallExpr, gitEditorS
 				}
 			}
 		}
+		// #5442: options that name a command to run (both executed with git
+		// 2.54, no TTY). `rebase -x <cmd>` runs it after each commit;
+		// `grep -O<pager>` runs the pager with the matching file names.
+		// "--ex" and "--op" are the shortest unique prefixes.
+		switch sub {
+		case "rebase":
+			if gitOptionRuns(args, "--exec", 4, 'x') {
+				return false
+			}
+		case "grep":
+			if gitOptionRuns(args, "--open-files-in-pager", 4, 'O') {
+				return false
+			}
+		}
 		return gitPureSubcommands[sub]
 	case "gh":
+		// #5442: gh starts the browser, editor or pager the line selects.
+		if env.ghProgram || env.gitEditor {
+			return false
+		}
 		return len(args) > 0 && ghPureSubcommands[args[0]]
 	case "find":
 		for _, w := range args {

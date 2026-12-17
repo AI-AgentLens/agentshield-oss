@@ -140,7 +140,7 @@ func TestShellEngine_EnforceRules_CorpusProperties_5302(t *testing.T) {
 	enfAll := er5302CorpusEngine(t, "enforce", all)
 	audHalf := er5302CorpusEngine(t, "audit-only", half)
 	audAll := er5302CorpusEngine(t, "audit-only", all)
-	var keptHalf, loweredHalf, keptAll int
+	var keptHalf, loweredHalf, keptAll, ledByOther int
 	for i, cmd := range cmds {
 		e, a := enfR[i], audR[i]
 		if got := eval(enfAll, cmd); !reflect.DeepEqual(got, e) {
@@ -170,13 +170,28 @@ func TestShellEngine_EnforceRules_CorpusProperties_5302(t *testing.T) {
 			// decided stays first, with its reason and taxonomy. Only under a
 			// protected-path BLOCK do rules follow the marker, the ones that
 			// decided BLOCK beneath it, with their refs after enforce mode's
-			// (#5329; checked in rules_beneath_corpus_5329_test.go).
+			// (#5329; checked in rules_beneath_corpus_5329_test.go). And when
+			// a reading layer's tie kept the BLOCK for listed rules another
+			// reading decided, enforce mode's record does not name them: they
+			// lead, each with its reason and node, before enforce mode's
+			// (#5374).
 			n := slices.Index(h.TriggeredRules, policy.EnforceRulesRuleID)
-			beneath := n >= 0 && (n < len(h.TriggeredRules)-1 || len(h.TaxonomyRefs) > len(e.TaxonomyRefs))
-			if n < 1 || n >= len(h.Reasons) || !reflect.DeepEqual(h.TriggeredRules[:n], e.TriggeredRules) ||
-				!reflect.DeepEqual(h.Reasons[:n], e.Reasons) || !rb5329IsPrefix(e.TaxonomyRefs, h.TaxonomyRefs) ||
+			lead := 0
+			for lead < n && slices.Contains(half, h.TriggeredRules[lead]) && !slices.Contains(e.TriggeredRules, h.TriggeredRules[lead]) {
+				lead++
+			}
+			refs := h.TaxonomyRefs
+			for len(refs) > 0 && lead > 0 && !slices.Contains(e.TaxonomyRefs, refs[0]) {
+				refs = refs[1:]
+			}
+			beneath := n >= 0 && (n < len(h.TriggeredRules)-1 || len(refs) > len(e.TaxonomyRefs))
+			if n < 1 || n >= len(h.Reasons) || !reflect.DeepEqual(h.TriggeredRules[lead:n], e.TriggeredRules) ||
+				!reflect.DeepEqual(h.Reasons[lead:n], e.Reasons) || !rb5329IsPrefix(e.TaxonomyRefs, refs) ||
 				beneath && e.TriggeredRules[0] != policy.ProtectedPathRuleID {
 				t.Errorf("%q: kept by the list with record %v %v; want enforce mode's %v %v, then %s", cmd, h.TriggeredRules, h.TaxonomyRefs, e.TriggeredRules, e.TaxonomyRefs, policy.EnforceRulesRuleID)
+			}
+			if lead > 0 {
+				ledByOther++
 			}
 		case h.Decision == policy.DecisionAudit && h.OriginalDecision == policy.DecisionBlock:
 			loweredHalf++
@@ -194,7 +209,7 @@ func TestShellEngine_EnforceRules_CorpusProperties_5302(t *testing.T) {
 	if keptHalf == 0 || loweredHalf == 0 || keptAll == 0 {
 		t.Fatalf("kept %d and lowered %d with half the ids listed, kept %d with all; the sweep must reach both", keptHalf, loweredHalf, keptAll)
 	}
-	t.Logf("%d commands, %d ids; half listed: %d kept, %d lowered; all listed: %d kept", len(cmds), len(all), keptHalf, loweredHalf, keptAll)
+	t.Logf("%d commands, %d ids; half listed: %d kept (%d led by a listed rule another reading decided), %d lowered; all listed: %d kept", len(cmds), len(all), keptHalf, ledByOther, loweredHalf, keptAll)
 }
 
 // The same properties over the existing MCP scenario corpus

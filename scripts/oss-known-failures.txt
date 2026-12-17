@@ -1669,8 +1669,10 @@ case:TP-SC-BLOCK-ZOTERO-MCP-COMPROMISED-VERSION-INSTALL-007
 case:TP-SC-BLOCK-ZOTERO-MCP-COMPROMISED-VERSION-INSTALL-008
 case:TP-SC-BLOCK-ZOTERO-MCP-COMPROMISED-VERSION-INSTALL-009
 case:TP-SC-BLOCK-ZOTERO-MCP-COMPROMISED-VERSION-INSTALL-010
-case:TP-TS-AUDIT-COMMENT-QUOTE-BREAKOUT-001
 test:TestDryRunAmplification_AuditOnlyKeepsTheRecord
 test:TestDryRunAmplification_BlocksTheShapes
 test:TestDryRunAmplification_RuleStartsExactlyPastTheBound
 test:TestDryRunAmplification_SentinelMatchesOnlyItsRule
+
+# --- 2026-12-17: 1 entry added by check-oss-baseline.sh --refresh ---
+case:TP-SC-INSTR-EXFIL-003

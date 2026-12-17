@@ -289,7 +289,7 @@ func compilePowerShellRules(p *Policy) ([]factsRule, error) {
 func (e *Engine) factsRuleResult(r EvalResult, f facts.Facts, cwd string) EvalResult {
 	best := 0
 	var dec Decision
-	var ids, reasons, tax []string
+	var ids, reasons, tax, nodes []string
 	for _, fr := range e.psRules {
 		if !fr.matches(f, cwd) {
 			continue
@@ -297,13 +297,14 @@ func (e *Engine) factsRuleResult(r EvalResult, f facts.Facts, cwd string) EvalRe
 		sev := decisionSeverity(fr.rule.Decision)
 		if sev > best {
 			best, dec = sev, fr.rule.Decision
-			ids, reasons, tax = nil, nil, nil
+			ids, reasons, tax, nodes = nil, nil, nil, nil
 		}
 		// A pack on disk and its embedded twin load the same rule twice (the
 		// loader appends); the receipt names it once.
 		if sev == best && !hasString(ids, fr.rule.ID) {
 			ids = append(ids, fr.rule.ID)
 			reasons = append(reasons, fr.rule.Reason)
+			nodes = append(nodes, fr.rule.Taxonomy)
 			if fr.rule.Taxonomy != "" && !hasString(tax, fr.rule.Taxonomy) {
 				tax = append(tax, fr.rule.Taxonomy)
 			}
@@ -317,6 +318,9 @@ func (e *Engine) factsRuleResult(r EvalResult, f facts.Facts, cwd string) EvalRe
 	r.deciders = nil
 	if dec == DecisionBlock {
 		blockDecidedBy(&r, false, ids...) // the winning severity's rules (#5302)
+		for i, id := range ids {
+			noteNode(&r, id, nodes[i]) // #5304
+		}
 	}
 	return r
 }
