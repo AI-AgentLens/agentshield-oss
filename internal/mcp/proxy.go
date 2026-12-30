@@ -382,7 +382,7 @@ func (p *Proxy) screenServerLine(h *MessageHandler, line []byte) (out []byte, ac
 			return nil, true
 		}
 	}
-	return nil, false
+	return h.screenTaskNotification(msg)
 }
 
 // NOTE: evaluateToolCall, evaluateResourceRead, and filterToolsListResponse

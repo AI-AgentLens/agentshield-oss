@@ -155,6 +155,14 @@ func (s *Server) evaluateRouted(req evaluateRequest, rc *routedCall) (resp evalu
 	kept := row.Kept()
 	resp = kept.resp
 	resp.Decision, resp.OriginalDecision = row.Combined.Decision, row.Combined.OriginalDecision
+	if also := row.Combined.Also; len(also.Rules) > 0 {
+		named := policy.EvalResult{Decision: policy.Decision(resp.Decision), TriggeredRules: resp.Rules, Reasons: resp.Reasons, TaxonomyRefs: resp.Taxonomy}.
+			WithNamesAfter(also.Rules, also.Reasons, also.TaxonomyRefs)
+		resp.Rules, resp.Reasons, resp.Taxonomy = named.TriggeredRules, named.Reasons, named.TaxonomyRefs
+		if resp.Explanation != "" {
+			resp.Explanation = named.Explanation
+		}
+	}
 	if len(rc.lanes) > 1 {
 		// As the hook: a row of more than one lane records what every lane
 		// decided, on the one receipt, after the other readings' notes the
@@ -288,7 +296,9 @@ func (s *Server) powerShellLane(cwd string) *assembly.PowerShellLane {
 		Cwd:      cwd,
 		MaxDepth: assembly.NestedDepthBound(s.maxParseDepth),
 		POSIX:    func(text string) policy.EvalResult { return s.readShell(text, cwd) },
-		Reader:   psRead,
+		// The bridges' rebuilt texts earn no is_self_mgmt label (#5640).
+		BridgePOSIX: func(text string) policy.EvalResult { return readShellOn(s.engine.WithoutSelfMgmt(), text, cwd) },
+		Reader:      psRead,
 		// The thin clients wait 5 s; past this bound a nested sh text is not
 		// read, and the call floors at AUDIT (assembly.ServerNestedPOSIXBound).
 		NestedPOSIXBound: assembly.ServerNestedPOSIXBound,

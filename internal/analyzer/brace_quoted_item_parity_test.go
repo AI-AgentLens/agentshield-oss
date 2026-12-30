@@ -23,18 +23,17 @@ import (
 // substitution runs and echo's doc-text label must be withdrawn.
 func TestQuotedBraceItemParity(t *testing.T) {
 	t.Parallel()
-	// 1,364/2,028 leaked on main (74 to ALLOW); 78 at this fix (4 to ALLOW).
-	// The residual is every probe whose plain spelling only the path check,
-	// a dataflow rule or a shell-builtin read rule BLOCKs (protected-path on
-	// a key file no text rule names, FN-SSHKEY-001's tar, the TP-SHELLREAD
-	// cases, TP-SEC-DF-CREDNET-002). Those read the parser's word-list
-	// rewrite (NormalizeBraceWordList), which does not cross a quoted part.
-	// Teaching that rewrite to cross one would replace the text every
-	// structural rule reads, so it belongs in a reading layer (stricter of
-	// two): #5433. The 4 ALLOWs are `cat ~/.{ssh,ITEM}/work_laptop_key`,
-	// where only protected-path BLOCKs.
+	// 1,364/2,028 leaked on main (74 to ALLOW); 78 at #5413 (4 to ALLOW):
+	// every probe whose plain spelling only the path check, a dataflow rule
+	// or a shell-builtin read rule BLOCKs (protected-path on a key file no
+	// text rule names, FN-SSHKEY-001's tar, the TP-SHELLREAD cases,
+	// TP-SEC-DF-CREDNET-002). Those read the parser's word-list rewrite
+	// (NormalizeBraceWordList), which does not cross a quoted part. 0 since
+	// #5433's reading layer (policy.EvaluateGroupWordList): the command is
+	// evaluated again with each such group rewritten into its word list, and
+	// kept when stricter. NormalizeBraceWordList itself is unchanged (#4540).
 	// Ratchet DOWN as they are fixed; never up without recording why.
-	const maxLeaks = 78
+	const maxLeaks = 0
 
 	rank := map[string]int{"ALLOW": 0, "AUDIT": 1, "REQUIRE_APPROVAL": 2, "BLOCK": 3}
 	engine, baseline := blockingBaseline(t)

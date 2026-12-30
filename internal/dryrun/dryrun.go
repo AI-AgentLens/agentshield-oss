@@ -16,8 +16,9 @@
 //     would have started is read here instead (its -c text or its stdin),
 //     and any other program prints one Unknown line.
 //   - open: a file reads as one Unknown line (a device reads empty, and
-//     /dev/stdin the bytes on stdin); writes are discarded. Nothing is
-//     created, truncated or appended to.
+//     /dev/stdin the bytes on stdin). Nothing on disk is created, truncated
+//     or appended to: what a write would put in a file is kept in the run's
+//     memory and read only by a side reading (files.go, #5444).
 //   - stat, readdir, access: fakes. Every path "exists" as a directory, so cd
 //     succeeds and nothing on disk is read.
 //   - the environment is fixed (Env), so no variable of this process leaks in.
@@ -87,7 +88,6 @@ import (
 	"testing"
 	"time"
 
-	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/interp"
 	"mvdan.cc/sh/v3/syntax"
 
@@ -177,6 +177,22 @@ const (
 	// process may have while one run lasts. A backstop, process-wide too.
 	BackstopGoroutines = 4096
 
+	// maxFiles is the number of paths one run keeps what it wrote into
+	// (#5444), and maxSideReadings the number of written files run that it
+	// queues for a side reading (files.go). Past either, a write or a run is
+	// not kept, and reads as before #5444. What one file holds is at most
+	// MaxTextBytes; past it, the file is not known.
+	maxFiles        = 64
+	maxSideReadings = 64
+	// maxCopyBytes is what the programs files.go models (copier: a printf
+	// program's width, what cat and tee read) may materialize in one run.
+	// It is their own count, never the run's work: before #5444 those
+	// programs printed one Unknown line and spent nothing, so a charge on
+	// the run's budgets could stop the run before a text it found then
+	// (#5459 review, C2 and C3). Past it the copier models nothing more:
+	// those programs print one Unknown line again, and the run goes on.
+	maxCopyBytes = MaxWork
+
 	// maxPipes is the number of pipeline operators in one parsed text.
 	maxPipes = 64
 	// maxChainOps bounds `|`, `||`, `&&` in one parsed text, so the
@@ -216,6 +232,27 @@ const (
 	// carrier readers know them (osascript's `do shell script`, man's pager
 	// option, env's split string, watch: shellparse.ShellSourceArgValue).
 	CarrierArg
+	// ShellFile: a shell ran a file this run wrote earlier (#5444): `bash
+	// FILE`, `sh FILE`, `bash < FILE`, or `./FILE` with a #! line naming a
+	// sh-family shell or none. A side reading (files.go).
+	ShellFile
+	// SourceFile: source (or .) read a file this run wrote earlier (#5444).
+	// A side reading (files.go).
+	SourceFile
+	// TrapBody: the text is what trap runs when its signal comes (#5547).
+	// Read after the written files (files.go).
+	TrapBody
+	// SubstitutedProgram: the program a shell or eval gets is, in whole or in
+	// part, what `$(cat <<EOF …)` prints (shellparse.ShellPrograms, #5590).
+	// Not the reach of any text Run returns.
+	SubstitutedProgram
+	// LiteralProgram: the program a shell or eval gets is written out in the
+	// command, and the run did not reach the call (shellparse.ShellPrograms,
+	// #5555). Not the reach of any text Run returns.
+	LiteralProgram
+	// ComputedArgs: a command whose arguments the run computed (Operands). Not
+	// the reach of any text Run returns.
+	ComputedArgs
 )
 
 // Text is one text the run proved would reach a program that runs it.
@@ -247,6 +284,18 @@ func (t Text) Describe() string {
 		return "stdin reached source" + named
 	case CarrierArg:
 		return "a program's argument reached a shell" + named
+	case ShellFile:
+		return "a file the command wrote reached a shell" + named
+	case SourceFile:
+		return "a file the command wrote reached source"
+	case TrapBody:
+		return "the command a trap runs"
+	case SubstitutedProgram:
+		return "a here-document printed by a substitution reached a shell"
+	case LiteralProgram:
+		return "a program written out for a shell"
+	case ComputedArgs:
+		return "a program's arguments computed at run time"
 	case RunTimeName:
 		if named == "" {
 			return "a command named at run time"
@@ -258,15 +307,29 @@ func (t Text) Describe() string {
 
 // Result is what one run found.
 type Result struct {
-	// Texts are the texts found, in the order found, without duplicates and
-	// without the command itself.
+	// Texts are the texts found, without duplicates and without the command
+	// itself: the run's own, sorted, then its side readings' (files.go),
+	// sorted, so a side reading is judged after every text the run found
+	// without it.
 	Texts []Text
+	// Traps are the commands the run's traps would run, then what cat and tee
+	// copied into a shell's stdin (pipeBuf.copied), and the texts found by
+	// interpreting those, sorted (#5547). Not in Texts, so that the engine
+	// judges them after everything else and out of a budget of their own.
+	Traps []Text
 	// Stop is why the run ended early, "" when it ran to its end. Texts found
 	// before the stop are kept.
 	Stop string
+	// Side is how many of Texts, at the end, its side readings found
+	// (files.go, #5444): Texts[:len(Texts)-Side] are the texts the run found
+	// without them. The engine judges those as it did before #5444 (ADR-006's
+	// amplification check included) and only then the side texts.
+	Side int
 	// Steps, Work and Patterns are what the run used of MaxSteps, MaxWork
 	// and MaxPatternBytes.
 	Steps, Work, Patterns int
+	// operands are the command lines of an operand run (Operands), else nil.
+	operands []string
 }
 
 // Env is the fixed environment of a run. HOME is "~" so that tilde and $HOME
@@ -315,7 +378,12 @@ func Run(script, dir string) Result {
 }
 
 // runWith is Run with the budget explicit, for tests.
-func runWith(parent context.Context, script, dir string, budget time.Duration) (res Result) {
+func runWith(parent context.Context, script, dir string, budget time.Duration) Result {
+	return runSession(parent, script, dir, budget, nil)
+}
+
+// runSession is runWith, or with operands an operand run (operands.go).
+func runSession(parent context.Context, script, dir string, budget time.Duration, operands *operandLog) (res Result) {
 	if runtime.GOOS == "windows" {
 		// The FIFO bypass in the interpreter's open is guarded by a $TMPDIR
 		// under /dev/null, which is not an absolute path on Windows. Not
@@ -333,6 +401,10 @@ func runWith(parent context.Context, script, dir string, budget time.Duration) (
 		heap:       heapBytes(),
 		seen:       map[string]bool{strings.TrimSpace(script): true},
 		pipeBase:   pipePrefix + randomToken() + "-",
+		sideStart:  -1,
+		trapStart:  -1,
+		pipedStart: -1,
+		operands:   operands,
 	}
 	defer func() {
 		res = s.result(ctx)
@@ -360,7 +432,9 @@ func runWith(parent context.Context, script, dir string, budget time.Duration) (
 				s.halt("panic")
 			}
 		}()
-		s.run(&guardedCtx{Context: ctx, s: s}, script, dir, strings.NewReader(""), io.Discard, 0)
+		gctx := &guardedCtx{Context: ctx, s: s}
+		s.run(gctx, script, dir, strings.NewReader(""), io.Discard, 0)
+		s.sideReadings(gctx)
 	}()
 	select {
 	case <-finished:
@@ -392,6 +466,7 @@ type session struct {
 
 	steps       atomic.Int64 // statements and calls started (guardedCtx.Err)
 	work        atomic.Int64 // bytes materialized (account.go)
+	copied      atomic.Int64 // bytes the copier materialized (files.go): not work
 	launches    atomic.Int64 // pipeline stages and background jobs started
 	funcCalls   atomic.Int64 // calls to the script's own functions
 	interpreted atomic.Int64 // texts handed to the interpreter to parse
@@ -412,6 +487,22 @@ type session struct {
 	pipeBase string              // serialize's pipe files: pipePrefix, a random token, "-"
 	pipes    map[string]*pipeBuf // serialize's pipes, by path
 	funcs    map[string]bool     // the names of functions the run's texts define
+	// files is what the run wrote into files, by absolute path, and side
+	// the written files a shell ran, queued for a side reading once the run
+	// itself has ended (files.go, #5444). sideStart is the number of texts
+	// the run found before its side readings began, -1 until then. traps are
+	// the trap bodies still to read, after them (#5547), and trapStart their
+	// sideStart. piped are the texts cat and tee copied into a shell's stdin,
+	// read last of all, among the traps' texts from pipedStart on.
+	files      map[string]*writtenFile
+	side       []sideReading
+	sideStart  int
+	traps      []sideReading
+	trapStart  int
+	piped      []sideReading
+	pipedStart int
+	// operands is set on an operand run, which alone fills it (operands.go).
+	operands *operandLog
 }
 
 // defines records the functions f defines, so a call to one is counted.
@@ -440,19 +531,34 @@ func (s *session) result(ctx context.Context) Result {
 			stop = "time budget"
 		}
 	}
+	s.keepUnreadTraps()
 	// Pipeline stages and jobs find texts on goroutines of their own, in an
 	// order the scheduler picks: sorted, the same run returns the same list.
 	texts := append([]Text(nil), s.texts...)
-	sort.SliceStable(texts, func(i, j int) bool {
-		if texts[i].Text != texts[j].Text {
-			return texts[i].Text < texts[j].Text
-		}
-		if texts[i].Reach != texts[j].Reach {
-			return texts[i].Reach < texts[j].Reach
-		}
-		return texts[i].Named < texts[j].Named
-	})
-	return Result{Texts: texts, Stop: stop, Steps: int(s.steps.Load()), Work: int(s.work.Load()), Patterns: int(s.patterns.Load())}
+	// The run's own texts, then its side readings' (#5444): each part
+	// sorted, so a side reading never comes before a text found without it.
+	split := s.sideStart
+	texts, traps := texts[:s.trapStart:s.trapStart], texts[s.trapStart:]
+	piped := len(traps)
+	if s.pipedStart >= 0 {
+		piped = s.pipedStart - s.trapStart
+	}
+	for _, part := range [][]Text{texts[:split], texts[split:], traps[:piped], traps[piped:]} {
+		sort.SliceStable(part, func(i, j int) bool {
+			if part[i].Text != part[j].Text {
+				return part[i].Text < part[j].Text
+			}
+			if part[i].Reach != part[j].Reach {
+				return part[i].Reach < part[j].Reach
+			}
+			return part[i].Named < part[j].Named
+		})
+	}
+	res := Result{Texts: texts, Traps: traps, Stop: stop, Side: len(texts) - split, Steps: int(s.steps.Load()), Work: int(s.work.Load()), Patterns: int(s.patterns.Load())}
+	if s.operands != nil {
+		res.operands = s.operands.lines
+	}
+	return res
 }
 
 // halt ends the run, naming why. The first reason wins.
@@ -491,7 +597,7 @@ func (s *session) add(t Text) bool {
 	}
 	s.seen[key] = true
 	s.texts = append(s.texts, t)
-	full := len(s.texts) >= MaxTexts
+	full := len(s.texts) >= MaxTexts && s.operands == nil
 	s.mu.Unlock()
 	if full {
 		s.halt("texts")
@@ -642,8 +748,25 @@ var errHalt = errors.New("dry run stopped")
 // word is what the run knows of the first word of a simple command at one
 // source position.
 type word struct {
-	dynamic bool   // its value is computed at run time
-	named   string // how, for the note: "$SHELL", "a command substitution", …
+	dynamic bool // its value is computed at run time
+	// literals are the literal words of a call that has others, unquoted;
+	// nil for a call whose words are all literal (operands.go).
+	literals []string
+	named    string // how, for the note: "$SHELL", "a command substitution", …
+	// stdin is the file its statement's last `<` redirection names, when
+	// that word is a literal (#5444).
+	stdin string
+	// ownStdin: no later command can read the stdin this command gets, so
+	// cat or tee may consume it (#5444, files.go). The statement's last
+	// redirection of fd 0 is its own `<`, `<<`, `<<-` or `<<<`, or, with
+	// none, the command is a pipeline stage of its own that reads the pipe
+	// (not the first stage, which reads the stdin around it). False at an
+	// ambiguous position (forget) and inside a function body, a group, a
+	// subshell or a loop, whose stdin is shared.
+	ownStdin bool
+	// pipe is the pipe this command reads as a pipeline stage of its own
+	// (serialize), "" when a redirection of its own replaces it.
+	pipe string
 }
 
 type posKey struct{ line, col uint }
@@ -659,6 +782,9 @@ func keyOf(p syntax.Pos) posKey { return posKey{p.Line(), p.Col()} }
 type positions struct {
 	mu sync.Mutex
 	m  map[posKey]word
+	// depth is the level of the text these positions are of: the command
+	// (0), or a shell it starts.
+	depth int
 }
 
 func (p *positions) get(k posKey) (word, bool) {
@@ -681,14 +807,102 @@ func (p *positions) forget(f *syntax.File) {
 
 func newPositions(f *syntax.File) *positions {
 	p := &positions{m: map[posKey]word{}}
+	stdin := map[posKey]string{}
+	own := map[posKey]bool{}
+	// The calls that are given a stdin of their own (ownStdin): the one
+	// simple command of a subshell that is (serialize's `( b ) < P`, the
+	// later stage of `a | b`, or the command's own `( b ) <<'EOF'`), and a
+	// later stage of a pipeline left as one (serializeOff). Walk visits
+	// them before the call's own statement.
+	given := map[posKey]bool{}
+	pipe := map[posKey]string{}
 	syntax.Walk(f, func(n syntax.Node) bool {
-		if ce, ok := n.(*syntax.CallExpr); ok && len(ce.Args) > 0 {
-			w := ce.Args[0]
-			p.m[keyOf(w.Pos())] = word{dynamic: w.Lit() == "" && !isQuotedLiteral(w), named: describeWord(w)}
+		switch n := n.(type) {
+		case *syntax.BinaryCmd:
+			// mvdan.cc/sh parses `a | b | c` as `(a | b) | c`: Y is a stage.
+			if n.Op == syntax.Pipe || n.Op == syntax.PipeAll {
+				if ce, ok := n.Y.Cmd.(*syntax.CallExpr); ok && len(ce.Args) > 0 {
+					given[keyOf(ce.Args[0].Pos())] = true
+				}
+			}
+		case *syntax.Stmt:
+			if sub, ok := n.Cmd.(*syntax.Subshell); ok && ownsStdin(n.Redirs, false) {
+				if ce := onlyCall(sub.Stmts); ce != nil {
+					k := keyOf(ce.Args[0].Pos())
+					given[k] = true
+					if rd := n.Redirs[len(n.Redirs)-1]; rd.Op == syntax.RdrIn {
+						pipe[k] = rd.Word.Lit()
+					}
+				}
+			}
+			if ce, ok := n.Cmd.(*syntax.CallExpr); ok && len(ce.Args) > 0 {
+				k := keyOf(ce.Args[0].Pos())
+				own[k] = ownsStdin(n.Redirs, given[k])
+				if ownsStdin(n.Redirs, false) || !ownsStdin(n.Redirs, true) {
+					delete(pipe, k)
+				}
+				for _, rd := range n.Redirs {
+					if rd.Op == syntax.RdrIn && (rd.N == nil || rd.N.Value == "0") && rd.Word != nil {
+						stdin[k] = rd.Word.Lit() // "" when not a literal
+					}
+				}
+			}
+		case *syntax.CallExpr:
+			if len(n.Args) > 0 {
+				w := n.Args[0]
+				k := keyOf(w.Pos())
+				p.m[k] = word{dynamic: w.Lit() == "" && !isQuotedLiteral(w), literals: literalWords(n.Args), named: describeWord(w), stdin: stdin[k], ownStdin: own[k], pipe: pipe[k]}
+			}
 		}
 		return true
 	})
 	return p
+}
+
+// ownsStdin reports whether a statement with redirs reads a stdin of its
+// own, given has whether it was given one (a pipe): its last redirection
+// of fd 0 decides, a `<`, `<<`, `<<-` or `<<<` yes, and `<&N`, `<>` or a
+// numbered output onto fd 0 no.
+func ownsStdin(redirs []*syntax.Redirect, given bool) bool {
+	own := given
+	for _, rd := range redirs {
+		fd0 := rd.N != nil && rd.N.Value == "0"
+		switch rd.Op {
+		case syntax.RdrIn, syntax.Hdoc, syntax.DashHdoc, syntax.WordHdoc:
+			if rd.N == nil || fd0 {
+				own = true
+			}
+		case syntax.RdrInOut, syntax.DplIn:
+			if rd.N == nil || fd0 {
+				own = false
+			}
+		default:
+			if fd0 {
+				own = false
+			}
+		}
+	}
+	return own
+}
+
+// onlyCall is the one simple command of stmts, the run's own accounting
+// calls (instrument) aside; nil when there is not exactly one.
+func onlyCall(stmts []*syntax.Stmt) *syntax.CallExpr {
+	var one *syntax.CallExpr
+	for _, st := range stmts {
+		ce, ok := st.Cmd.(*syntax.CallExpr)
+		if ok && len(ce.Args) > 0 {
+			switch ce.Args[0].Lit() {
+			case checkWord, launchWord, chargeWord, readWord:
+				continue
+			}
+		}
+		if !ok || len(ce.Args) == 0 || one != nil {
+			return nil
+		}
+		one = ce
+	}
+	return one
 }
 
 // isQuotedLiteral reports whether w is a quoted spelling of a fixed word
@@ -765,17 +979,32 @@ func validName(name string) bool {
 	return len(name) <= 16 && syntax.ValidName(name)
 }
 
+// whyNesting is why a text past the nesting bound is not run (#4788). The text
+// is still returned, and the caller BLOCKs it.
+const whyNesting = "nesting"
+
 // parse parses text for the interpreter, or says why it will not be run.
 func (s *session) parse(text string) (*syntax.File, string) {
 	if shellparse.ChainOperators(text) > maxChainOps {
 		return nil, "chain operators"
 	}
-	f, err := shellparse.ParseText(text, syntax.Variant(syntax.LangBash))
+	var f *syntax.File
+	var err error
+	if e := shellparse.GuardChainBound(text, func() {
+		f, err = shellparse.ParseText(text, syntax.Variant(syntax.LangBash))
+	}); e != nil {
+		return nil, whyNesting
+	}
 	if err != nil {
 		return nil, "parse error"
 	}
 	if why := vet(f); why != "" {
 		return nil, why
+	}
+	if s.operands != nil {
+		s.mu.Lock()
+		s.operands.prepare(f)
+		s.mu.Unlock()
 	}
 	if !serializeOff.Load() {
 		s.serialize(f)
@@ -917,6 +1146,7 @@ func (s *session) run(ctx context.Context, script, dir string, stdin io.Reader, 
 	}
 	s.defines(f)
 	pos := newPositions(f)
+	pos.depth = depth
 	r, err := s.runner(pos, dir, stdin, stdout, depth)
 	if err != nil && dir != "/" {
 		// The working directory is gone: start from the root instead.
@@ -934,12 +1164,10 @@ func (s *session) run(ctx context.Context, script, dir string, stdin io.Reader, 
 // the system replaced.
 func (s *session) runner(pos *positions, dir string, stdin io.Reader, stdout io.Writer, depth int) (*interp.Runner, error) {
 	return interp.New(
-		interp.Env(expand.ListEnviron(Env...)),
+		interp.Env(s.environ()),
 		interp.Dir(dir),
 		interp.StdIO(stdin, stdout, io.Discard),
-		// noglob: nothing on the fake filesystem matches a glob, so it
-		// would only cost a pattern compile no budget sees (account.go).
-		interp.Params("-f"),
+		interp.Params(s.params(depth)...),
 		// Every handler recovers its own panic (recovered): the interpreter
 		// calls them on goroutines it starts, where nothing else would.
 		interp.CallHandler(func(ctx context.Context, args []string) (out []string, err error) {
@@ -1049,6 +1277,14 @@ func (s *session) call(ctx context.Context, args []string, pos *positions) ([]st
 		s.halt(why)
 		return nil, errHalt
 	}
+	if s.operands != nil {
+		if at > 0 && !isFunc && recordsBuiltin(name) {
+			s.recordOperands(args[at-1:], hc.Pos, pos)
+		}
+		if name == "test" || name == "[" {
+			args = fileTestArgs(args)
+		}
+	}
 	switch name {
 	// The parse sites (parsesites.go): eval, source, trap and alias parse
 	// text at run time. Each gets the printed form of what s.parse made of
@@ -1070,11 +1306,25 @@ func (s *session) call(ctx context.Context, args []string, pos *positions) ([]st
 		// serves is that file (openSourced).
 		if len(rest) > 0 {
 			s.sourcePending.Add(1)
+			// A file this run wrote: read on the side (#5444). The source
+			// itself reads the file as before.
+			name := rest[0]
+			if name == "--" && len(rest) > 1 {
+				name = rest[1] // bash's source takes --; interp reads a file named --
+			}
+			if !s.sideFull() {
+				if text, ok := s.writtenAt(hc.Dir, name); ok {
+					s.queueSide(sideReading{text: text, reach: SourceFile, dir: hc.Dir, depth: pos.depth, nest: true})
+				}
+			}
 		}
 	case "trap":
 		// builtin.go "trap": the callback is the first argument after its
 		// flags, as interp's flag parser reads them; parsed when it fires.
 		if i, ok := trapCallback(rest); ok {
+			// Whatever the signal, the body is also read as a `bash -c`
+			// body is, once the run has ended (files.go, #5547).
+			s.queueTrap(sideReading{text: rest[i], reach: TrapBody, dir: hc.Dir, depth: pos.depth, nest: true})
 			run, ok := s.vetInterpreted(rest[i], pos)
 			if !ok {
 				return nil, errHalt
@@ -1289,6 +1539,9 @@ func (s *session) vetInterpreted(text string, pos *positions) (run string, ok bo
 		s.halt("parse error in an interpreted text")
 		return "", false
 	}
+	if why == whyNesting {
+		s.add(Text{Text: text, Reach: Eval}) // the caller stops the call for it
+	}
 	if why != "" {
 		s.halt(why)
 		return "", false
@@ -1432,6 +1685,13 @@ func (s *session) exec(ctx context.Context, args []string, pos *positions, dir s
 		return interp.ExitStatus(uint8(n))
 	}
 	hc := interp.HandlerCtx(ctx)
+	if s.operands != nil {
+		s.recordOperands(args, hc.Pos, pos)
+	}
+	// A file this run wrote, run by its path (`./x.sh`, behind sudo or
+	// nohup, or named like a program: `/tmp/bash`): read on the side when a
+	// sh-family shell would run it (#5444). The call goes on as before.
+	s.queueRunByPath(hc, args, pos, depth)
 	if !startsShell(args) {
 		// A program that hands an argument to a shell, as the engine's
 		// carrier readers know them.
@@ -1448,6 +1708,16 @@ func (s *session) exec(ctx context.Context, args []string, pos *positions, dir s
 				return nil
 			}
 		}
+		words := shellparse.StripExecWrappers(args)
+		// cat and tee copy their input into a file this run keeps (#5444),
+		// reading their stdin only when no later command could.
+		own := false
+		if w, ok := pos.get(keyOf(hc.Pos)); ok {
+			own = w.ownStdin
+		}
+		if s.copier(ctx, words, hc, own) {
+			return nil
+		}
 		// A program the run does not model prints what it cannot know.
 		_, _ = io.WriteString(hc.Stdout, Unknown+"\n")
 		return nil
@@ -1457,7 +1727,25 @@ func (s *session) exec(ctx context.Context, args []string, pos *positions, dir s
 	if w, ok := pos.get(keyOf(hc.Pos)); ok {
 		named = w.named
 	}
-	text, reach, ok := shellScript(words, hc.Stdin, s)
+	text, reach, ok, file := shellScript(words, hc.Stdin, s)
+	if ok && reach == ShellStdin {
+		// A shell reading its stdin from a file this run wrote (`bash <
+		// x.sh`, a literal redirection word): read on the side (#5444).
+		w, _ := pos.get(keyOf(hc.Pos))
+		if w.stdin != "" {
+			file = w.stdin
+		}
+		if t, found := s.copiedInto(w.pipe); found {
+			s.queuePiped(sideReading{text: t, named: named, reach: ShellStdin, dir: hc.Dir, depth: depth, nest: posixShell(filepath.Base(words[0]))})
+		}
+	}
+	if file != "" && !s.sideFull() {
+		// A script file this run wrote: read on the side (#5444). This
+		// shell reads what it read before.
+		if t, found := s.writtenAt(hc.Dir, file); found {
+			s.queueSide(sideReading{text: t, named: named, reach: ShellFile, dir: hc.Dir, depth: depth, nest: posixShell(filepath.Base(words[0]))})
+		}
+	}
 	if ok && !s.spend(len(text)) {
 		return errHalt
 	}
@@ -1489,8 +1777,9 @@ func posixShell(name string) bool {
 
 // shellScript returns the script a shell invocation would run, and how it
 // gets it: its -c text, or its stdin when it names no script file (or is
-// told to read stdin with -s).
-func shellScript(args []string, stdin io.Reader, s *session) (string, Reach, bool) {
+// told to read stdin with -s). When it names a script file, ok is false and
+// file is that operand (#5444).
+func shellScript(args []string, stdin io.Reader, s *session) (text string, reach Reach, ok bool, file string) {
 	cmdMode, stdinMode := false, false
 	for i := 1; i < len(args); i++ {
 		a := args[i]
@@ -1501,25 +1790,25 @@ func shellScript(args []string, stdin io.Reader, s *session) (string, Reach, boo
 			}
 			if i+1 < len(args) {
 				if cmdMode {
-					return args[i+1], ShellArg, true
+					return args[i+1], ShellArg, true, ""
 				}
 				if !stdinMode {
-					return "", 0, false // a script file
+					return "", 0, false, args[i+1] // a script file
 				}
 			}
 			i = len(args)
 		case a == "-o" && i+1 < len(args) && args[i+1] == "noexec":
-			return "", 0, false // parses, runs nothing
+			return "", 0, false, "" // parses, runs nothing
 		case a == "-o" || a == "+o" || a == "-O" || a == "+O" || a == "--rcfile" || a == "--init-file":
 			i++ // takes a value
 		case a == "--version" || a == "--help":
-			return "", 0, false // prints, runs nothing
+			return "", 0, false, "" // prints, runs nothing
 		case strings.HasPrefix(a, "--"):
 			// a long option: --norc, --login, --posix, …
 		case (strings.HasPrefix(a, "-") || strings.HasPrefix(a, "+")) && len(a) > 1:
 			flags := a[1:]
 			if a[0] == '-' && strings.ContainsRune(flags, 'n') {
-				return "", 0, false // -n: reads and parses, runs nothing
+				return "", 0, false, "" // -n: reads and parses, runs nothing
 			}
 			if a[0] == '-' && strings.ContainsRune(flags, 'c') {
 				cmdMode = true
@@ -1533,25 +1822,25 @@ func shellScript(args []string, stdin io.Reader, s *session) (string, Reach, boo
 			}
 		default:
 			if cmdMode {
-				return a, ShellArg, true
+				return a, ShellArg, true, ""
 			}
 			if !stdinMode {
-				return "", 0, false // a script file: not resolvable here
+				return "", 0, false, a // a script file: not resolvable here
 			}
 			i = len(args)
 		}
 	}
 	if cmdMode {
-		return "", 0, false // -c with nothing after it
+		return "", 0, false, "" // -c with nothing after it
 	}
 	if stdin == nil {
-		return "", 0, false
+		return "", 0, false, ""
 	}
-	text, ok := readScript(stdin, s)
+	text, ok = readScript(stdin, s)
 	if !ok {
-		return "", 0, false
+		return "", 0, false, ""
 	}
-	return text, ShellStdin, true
+	return text, ShellStdin, true, ""
 }
 
 // readScript reads a script from r: at most MaxStdin bytes, and only whole
@@ -1619,6 +1908,10 @@ func (s *session) open(ctx context.Context, path string, flag int, pos *position
 		return readOnly{strings.NewReader(string(b))}, nil
 	case strings.HasPrefix(path, "/dev/fd/"), strings.HasPrefix(path, "/proc/"):
 		return nil, &os.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+	case write && !strings.HasPrefix(path, "/dev/"):
+		// Kept in the run's memory for a side reading (#5444); nothing
+		// reaches the disk, and nothing in the run reads it back.
+		return s.openWrite(interp.HandlerCtx(ctx).Dir, path, flag), nil
 	case write || strings.HasPrefix(path, "/dev/"):
 		return nopRWC{}, nil // writes are discarded; a device reads empty
 	}
@@ -1760,9 +2053,43 @@ type pipeBuf struct {
 	s   *session
 	mu  sync.Mutex
 	buf bytes.Buffer
+	// copied is what cat, tee, and echo or printf run as programs, put into
+	// the pipe. The run reads an Unknown line for it; the shell on the other
+	// end reads it on the side (copiedInto).
+	copied writtenFile
+	// aside sends writes to copied (beside).
+	aside bool
+}
+
+// beside runs emit with what it writes kept in copied, out of the run's sight.
+func (p *pipeBuf) beside(emit func()) {
+	set := func(v bool) { p.mu.Lock(); p.aside = v; p.mu.Unlock() }
+	set(true)
+	defer set(false)
+	emit()
+}
+
+// copiedInto returns what cat and tee copied into the pipe at path.
+func (s *session) copiedInto(path string) (string, bool) {
+	if !s.isPipe(path) {
+		return "", false
+	}
+	s.mu.Lock()
+	p := s.pipes[path]
+	s.mu.Unlock()
+	if p == nil {
+		return "", false
+	}
+	return p.copied.text()
 }
 
 func (p *pipeBuf) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	aside := p.aside
+	p.mu.Unlock()
+	if aside {
+		return p.copied.Write(b)
+	}
 	if !p.s.spend(len(b)) {
 		return 0, errHalt
 	}

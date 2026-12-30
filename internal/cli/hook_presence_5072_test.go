@@ -54,7 +54,11 @@ func TestHookFile_LayoutsAreWhatSetupWrites(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cmds := s.file.Commands(data)
+		file := s.file
+		if onWindows && file.PowerShellField != "" {
+			file.Field = file.PowerShellField // where setup writes there (#5067)
+		}
+		cmds := file.Commands(data)
 		found := false
 		for _, c := range cmds {
 			switch {
@@ -62,7 +66,7 @@ func TestHookFile_LayoutsAreWhatSetupWrites(t *testing.T) {
 				found = found || c == hookentry.HookCommand
 			case onWindows:
 				// On Windows setup writes LookPath's result, the stand-in.
-				found = found || c == standIn+" hook"
+				found = found || c == standIn+" hook" || (s.name == "copilot-cli" && c == hookentry.PowerShellCommand(standIn))
 			default:
 				found = found || hookentry.MatchesHookCommand(c)
 			}

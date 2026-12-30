@@ -1379,6 +1379,9 @@ func setupGeminiCLICommand(cmd *cobra.Command, args []string) error {
 		fmt.Println("   brew tap AI-AgentLens/oss && brew install agentshield")
 		return nil
 	}
+	if err := refuseSpacedHookPath("Gemini CLI", resolveAgentShieldPath(), settingsPath, "agentshield setup gemini-cli"); err != nil {
+		return err
+	}
 	fmt.Printf("✅ agentshield found: %s\n", binPath)
 
 	// Read or initialise settings.json
@@ -1684,6 +1687,9 @@ func setupCodexCommand(cmd *cobra.Command, args []string) error {
 		fmt.Println("   brew tap AI-AgentLens/oss && brew install agentshield")
 		return nil
 	}
+	if err := refuseSpacedHookPath("Codex", resolveAgentShieldPath(), hooksPath, "agentshield setup codex"); err != nil {
+		return err
+	}
 	fmt.Printf("✅ agentshield found: %s\n", binPath)
 
 	if err := os.MkdirAll(codexDir, 0755); err != nil {
@@ -1967,7 +1973,8 @@ func printSetupInstructions() {
 	fmt.Println("  agentshield mcp-eval --tool <name> --arg k=v  # MCP policy check")
 	fmt.Println("  agentshield hook                     # IDE PreToolUse hook handler")
 	fmt.Println("  agentshield log                      # view audit trail")
-	fmt.Println("  agentshield log --summary            # audit summary")
+	fmt.Println("  agentshield log --would-block        # audit-only mode: what enforce mode would have blocked")
+	fmt.Println("  agentshield log --summary            # audit summary, with would-be blocks per rule")
 	fmt.Println("  agentshield pack list                # show policy packs")
 	fmt.Println()
 	fmt.Println("  (AgentShield is evaluation-only — there is no `run` subcommand.")

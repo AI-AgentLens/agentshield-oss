@@ -500,7 +500,7 @@ func scanArgumentValue(result *ContentScanResult, argName, text string) {
 	}
 
 	// High-entropy strings (potential encoded secrets)
-	if isHighEntropy(text, minHighEntropyLen) {
+	if isHighEntropy(withoutPathIDs(text), minHighEntropyLen) {
 		result.Findings = append(result.Findings, ContentFinding{
 			Signal:  SignalHighEntropy,
 			Detail:  "High-entropy string detected — possible encoded secret",
@@ -783,6 +783,26 @@ func containsKnownSecretPattern(text string) bool {
 		genericSecretRe.MatchString(text) ||
 		dbURIWithCredentialsRe.MatchString(text) ||
 		looksLikeEnvFileContent(text)
+}
+
+// wholeFilePathRe is one file path: absolute, under the home folder, relative with
+// a leading dot, or on a Windows drive. No whitespace, and no URL.
+var wholeFilePathRe = regexp.MustCompile(`^(?:~?/|\.{1,2}[/\\]|[A-Za-z]:[/\\])[^\s?#]*$`)
+
+// pathIDRe is a UUID or a hex digest standing as its own word in a path: a
+// session folder, a container layer, a build cache entry. A digest is written
+// in one letter case; mixed-case hex can reach the threshold on its own.
+var pathIDRe = regexp.MustCompile(`\b(?:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-f]{32,64}|[0-9A-F]{32,64})\b`)
+
+// withoutPathIDs takes the ids out of a file path before its entropy is
+// measured (#5010). An id alone stays below the threshold (one-case hex carries
+// at most 4 bits per character), but it lifts the ordinary words around it over it.
+// Any other text is returned as it is.
+func withoutPathIDs(text string) string {
+	if !wholeFilePathRe.MatchString(text) {
+		return text
+	}
+	return pathIDRe.ReplaceAllString(text, "")
 }
 
 // isHighEntropy checks if the text has suspiciously high Shannon entropy,

@@ -151,6 +151,9 @@ func TestText_DescribeNeverQuotesTheText(t *testing.T) {
 		"echo " + sq(secret) + " | builtin . /dev/stdin",
 		"echo " + sq(secret) + " | { read -r c; $c; }",
 		secret + "=bash; echo x | $" + secret,
+		"echo " + sq(secret) + " > x.sh; bash x.sh",
+		"echo " + sq(secret) + " > x.sh; source x.sh",
+		"echo " + sq(secret) + " > x.sh; ./x.sh",
 	} {
 		r := Run(cmd, "/")
 		if len(r.Texts) == 0 {
@@ -449,6 +452,10 @@ func TestRun_TouchesNothing(t *testing.T) {
 		"echo touch r.txt | { read -r c; $c; }", "echo hi | tee t.txt",
 		"echo 'echo y > s.txt' | . /dev/stdin", "umask 000; touch u.txt",
 		"chmod 000 keep.txt", "ln -s keep.txt l.txt",
+		// #5444: a file written and then run is kept in the run's memory.
+		"cat > w.sh <<'EOF'\ntouch w2.txt\nEOF\nbash w.sh",
+		"echo 'touch w3.txt' | tee w4.sh; . ./w4.sh",
+		"printf 'touch w5.txt\\n' > w6.sh; chmod +x w6.sh; ./w6.sh",
 	}
 	tmpCanary := filepath.Join(os.TempDir(), "agentshield-dryrun-canary")
 	escapes := []string{
@@ -540,6 +547,9 @@ func FuzzRun(f *testing.F) {
 		"echo " + sq(payload) + " | $SHELL",
 		"echo x | { read -r c; $c; }",
 		"echo x | eval . /dev/stdin",
+		"cat > x.sh <<'EOF'\necho y | $0\nEOF\nbash x.sh; . ./x.sh; ./x.sh",
+		"for i in 1 2 3; do echo \"echo $i > x.sh; bash x.sh\" >> x.sh; done; bash x.sh",
+		"echo x | tee -a a b c | cat - a > d; source d",
 		`a=(1 2 3); echo "${a[@]:1}" | ${SHELL:-bash} -c "$(cat)"`,
 		"f() { echo $1 | bash; }; f " + sq(payload),
 		"x=$((1<<62)); y=$((x*x)); echo $((y/0))",

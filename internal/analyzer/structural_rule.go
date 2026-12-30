@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -39,11 +40,27 @@ type StructuralRule struct {
 	ArgsAny  []string // any positional arg matches any glob; on an ALLOW (not negated), EVERY arg must (#4595)
 	ArgsNone []string // no positional arg matches any of these
 
+	// Word patterns, set only on a block of an `action:` rule (ActionRule),
+	// which never allows and never negates (word_pattern.go).
+	ArgsRegex []WordPattern // some operand, or value attached to a long option, matches one
+	ArgsAt    []ArgAt       // the operand at each position matches
+
+	// wordHome is the home folder those patterns read as `~`. The structural
+	// analyzer sets it for one evaluation.
+	wordHome *homeSpelling
+
+	// slashGlobs makes `*` in ArgsAny and ArgsNone stop at '/' on Windows too
+	// (globOS). Set on a block of an `action:` rule.
+	slashGlobs bool
+
 	// Pipe analysis
 	HasPipe         *bool    // command contains a pipe operator
 	PipeTo          []string // RHS of pipe is one of these executables
 	PipeToFlagsNone []string // don't match if the pipe_to segment has any of these flags
-	PipeFrom        []string // LHS of pipe is one of these executables
+	// PipeToRunsStdin: the pipe_to segment's program is its standard input
+	// (`| bash`, not `| bash scripts/x.sh`).
+	PipeToRunsStdin bool
+	PipeFrom        []string // LHS of pipe is one of these executables, upstream of the pipe_to segment
 
 	// Modifiers
 	Negate bool // invert match result
@@ -137,6 +154,17 @@ func matchStructuralRuleAs(parsed *ParsedCommand, rule StructuralRule, r quoteRe
 		}
 	}
 
+	// An ALLOW takes findings away from the whole command, so every statement
+	// has to earn it (#5166).
+	if rule.Decision == "ALLOW" && !rule.Negate {
+		for _, seg := range segments {
+			if !matchSegment(seg, rule, r, home) {
+				return false
+			}
+		}
+		return true
+	}
+
 	// Check each segment for command-level predicates.
 	for _, seg := range segments {
 		if matchSegment(seg, rule, r, home) {
@@ -167,7 +195,9 @@ func matchSegment(seg CommandSegment, rule StructuralRule, r quoteReading, home 
 		len(rule.FlagsAny) == 0 &&
 		len(rule.FlagsNone) == 0 &&
 		len(rule.ArgsAny) == 0 &&
-		len(rule.ArgsNone) == 0
+		len(rule.ArgsNone) == 0 &&
+		len(rule.ArgsRegex) == 0 &&
+		len(rule.ArgsAt) == 0
 	noPipeConstraints := rule.HasPipe == nil &&
 		len(rule.PipeTo) == 0 &&
 		len(rule.PipeFrom) == 0
@@ -221,6 +251,8 @@ func matchSegment(seg CommandSegment, rule StructuralRule, r quoteReading, home 
 		}
 	}
 
+	globOS := rule.globOS(runtime.GOOS)
+
 	// --- ArgsAny on an ALLOW: EVERY positional arg matches a glob (#4595) ---
 	// An ALLOW vouches for the whole invocation, so its argument predicate
 	// must hold for every operand, never for any one. With "at least one",
@@ -235,7 +267,7 @@ func matchSegment(seg CommandSegment, rule StructuralRule, r quoteReading, home 
 		for _, arg := range seg.Args {
 			ok := false
 			for _, pattern := range rule.ArgsAny {
-				if matchArgGlobHome(arg, pattern, r, home) {
+				if matchArgGlobHome(arg, pattern, r, home, runtime.GOOS, globOS) {
 					ok = true
 					break
 				}
@@ -258,10 +290,10 @@ func matchSegment(seg CommandSegment, rule StructuralRule, r quoteReading, home 
 	if len(rule.ArgsAny) > 0 {
 		found := false
 		for _, arg := range seg.Args {
-			if operandCarveOut && argMatchesAny(arg, rule.ArgsNone, r, home) {
+			if operandCarveOut && argMatchesAny(arg, rule.ArgsNone, r, home, globOS) {
 				continue
 			}
-			if argMatchesAny(arg, rule.ArgsAny, r, home) {
+			if argMatchesAny(arg, rule.ArgsAny, r, home, globOS) {
 				found = true
 				break
 			}
@@ -275,14 +307,14 @@ func matchSegment(seg CommandSegment, rule StructuralRule, r quoteReading, home 
 	if len(rule.ArgsNone) > 0 && !operandCarveOut {
 		for _, arg := range seg.Args {
 			for _, pattern := range rule.ArgsNone {
-				if matchArgGlobHome(arg, pattern, r, home) {
+				if matchArgGlobHome(arg, pattern, r, home, runtime.GOOS, globOS) {
 					return false
 				}
 			}
 		}
 	}
 
-	return true
+	return matchArgPatterns(seg, rule, r)
 }
 
 // matchPipePredicates checks pipeline-level predicates against the full
@@ -303,61 +335,55 @@ func matchPipePredicates(parsed *ParsedCommand, rule StructuralRule) bool {
 		}
 	}
 
-	// --- PipeTo: RHS of any pipe is one of these executables ---
-	// PipeToFlagsNone: disqualify a pipe_to match if the RHS segment has any of these flags.
-	if len(rule.PipeTo) > 0 {
-		if !hasPipeOp {
-			return false
+	if len(rule.PipeTo) == 0 && len(rule.PipeFrom) == 0 {
+		return true
+	}
+
+	// --- PipeTo: a segment that reads a pipe is one of these executables ---
+	// --- PipeFrom: a segment that writes one is one of these ---
+	var sinks, sources []int
+	for i, op := range parsed.Operators {
+		if op != "|" {
+			continue
 		}
-		found := false
-		for i, op := range parsed.Operators {
-			if op == "|" && i+1 < len(parsed.Segments) {
-				rhs := parsed.Segments[i+1]
-				if stringInList(rhs.Executable, rule.PipeTo) {
-					// Check PipeToFlagsNone: if pipe_to segment has any of these flags, skip this match.
-					disqualified := false
-					for _, flag := range rule.PipeToFlagsNone {
-						if shellFlagIsNotProgram(rhs, flag) {
-							continue // #4599: errexit / job control, stdin is still the script
-						}
-						if segmentHasFlag(rhs, flag) {
-							disqualified = true
-							break
-						}
-					}
-					if !disqualified {
-						found = true
-						break
-					}
-				}
-			}
+		if i+1 < len(parsed.Segments) && matchPipeSink(parsed, i+1, rule) {
+			sinks = append(sinks, i+1)
 		}
-		if !found {
+		if i < len(parsed.Segments) && stringInList(parsed.Segments[i].Executable, rule.PipeFrom) {
+			sources = append(sources, i)
+		}
+	}
+	if len(rule.PipeFrom) == 0 {
+		return len(sinks) > 0
+	}
+	if len(rule.PipeTo) == 0 {
+		return len(sources) > 0
+	}
+	// Both: the source's output has to be able to reach the sink (#5494).
+	for _, from := range sources {
+		if parsed.PipeFeeds(from, sinks) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchPipeSink checks the segment at i, which reads a pipe, against pipe_to
+// and its two conditions.
+func matchPipeSink(parsed *ParsedCommand, i int, rule StructuralRule) bool {
+	seg := parsed.Segments[i]
+	if !stringInList(seg.Executable, rule.PipeTo) {
+		return false
+	}
+	for _, flag := range rule.PipeToFlagsNone {
+		if shellFlagIsNotProgram(seg, flag) {
+			continue // #4599: errexit / job control, stdin is still the script
+		}
+		if segmentHasFlag(seg, flag) {
 			return false
 		}
 	}
-
-	// --- PipeFrom: LHS of any pipe is one of these executables ---
-	if len(rule.PipeFrom) > 0 {
-		if !hasPipeOp {
-			return false
-		}
-		found := false
-		for i, op := range parsed.Operators {
-			if op == "|" && i < len(parsed.Segments) {
-				lhs := parsed.Segments[i]
-				if stringInList(lhs.Executable, rule.PipeFrom) {
-					found = true
-					break
-				}
-			}
-		}
-		if !found {
-			return false
-		}
-	}
-
-	return true
+	return !rule.PipeToRunsStdin || parsed.RunsStdin(i)
 }
 
 // segmentHasFlag checks if a segment has a flag by short name, long name,
@@ -391,6 +417,10 @@ func segmentHasFlag(seg CommandSegment, flag string) bool {
 func isGitCommitSegment(seg CommandSegment) bool {
 	return (seg.Executable == "git" || seg.Program == "git") && seg.SubCommand == "commit"
 }
+
+// FlagAliases is flagAliases for the policy engine, which reads the long
+// names a structural rule's short flags stand for (#5275).
+func FlagAliases(flag string) []string { return flagAliases(flag) }
 
 // flagAliases returns known short↔long aliases for common flags.
 // This allows rules to use "r" and match "--recursive", or vice versa.
@@ -503,9 +533,21 @@ func matchWordGlob(word, pattern, goos string) bool {
 	return word == pattern
 }
 
-// globMatch is filepath.Match as goos runs it. Production passes
-// runtime.GOOS, so this is filepath.Match itself; only a unit test asks for
-// Windows' reading on another OS. Windows takes '\' as the separator and
+// globOS is the OS whose filepath.Match compares rule's argument globs, on a
+// host that runs goos. A structural rule uses the host's own, so on Windows `*`
+// crosses '/' and stops at a backslash. An `action:` rule reads its globs the
+// same on every host: `*` stops at '/' (ADR-033).
+func (rule StructuralRule) globOS(goos string) string {
+	if rule.slashGlobs {
+		return "linux"
+	}
+	return goos
+}
+
+// globMatch is filepath.Match as goos runs it. A structural rule passes
+// runtime.GOOS, so for it this is filepath.Match itself; an action rule passes
+// "linux" on Windows too (globOS), and a unit test asks for Windows' reading on
+// another OS. Windows takes '\' as the separator and
 // never as an escape, and '/' as an ordinary byte, so here '\' becomes this
 // OS's '/' and '/' becomes NUL, a byte no argument carries. That is exact
 // except inside a character-class range spanning either byte (`[!-0]`).
@@ -513,6 +555,9 @@ func globMatch(pattern, name, goos string) (bool, error) {
 	if goos == "windows" && runtime.GOOS != "windows" {
 		toLocal := strings.NewReplacer("/", "\x00", `\`, "/")
 		pattern, name = toLocal.Replace(pattern), toLocal.Replace(name)
+	}
+	if goos != "windows" {
+		return path.Match(pattern, name) // filepath.Match off Windows
 	}
 	return filepath.Match(pattern, name)
 }
@@ -535,9 +580,9 @@ func stringInList(s string, list []string) bool {
 	return false
 }
 
-func argMatchesAny(arg string, patterns []string, r quoteReading, home *homeSpelling) bool {
+func argMatchesAny(arg string, patterns []string, r quoteReading, home *homeSpelling, globOS string) bool {
 	for _, pattern := range patterns {
-		if matchArgGlobHome(arg, pattern, r, home) {
+		if matchArgGlobHome(arg, pattern, r, home, runtime.GOOS, globOS) {
 			return true
 		}
 	}

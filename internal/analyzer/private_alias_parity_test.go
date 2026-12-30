@@ -409,7 +409,9 @@ func TestPrivateAliasTmpIsABudgetedGap(t *testing.T) {
 	corp := runPrivateAliasSweep(t, decide, corpus, privateAliasTmpRoot, nil)
 	leaked, evaluated := len(pack.leaks)+len(corp.leaks), pack.evaluated+corp.evaluated
 	// Measured 2026-10-17: 117 of 890 variants; with /tmp read short, 0.
-	const maxLeaksTmpAlias = 117
+	// 98 of 1,046 since ADR-021: the home-redirect rules record, so their
+	// variants are no longer BLOCKing probes.
+	const maxLeaksTmpAlias = 98
 	assertProbeNotVacuous(t, "private-alias /tmp gap", evaluated, 1)
 	t.Logf("private-alias /tmp gap: %d of %d /private/tmp variants of BLOCKing probes decide lower (budget %d)", leaked, evaluated, maxLeaksTmpAlias)
 	if leaked > maxLeaksTmpAlias {

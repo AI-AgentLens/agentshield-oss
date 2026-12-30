@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/AI-AgentLens/agentshield/internal/auth"
 	"github.com/AI-AgentLens/agentshield/internal/config"
@@ -59,6 +62,9 @@ func statusCommand(cmd *cobra.Command, args []string) error {
 	creds, _ := auth.Load()
 	if creds != nil && creds.Token != "" {
 		fmt.Printf("  Logged in: %s (%s)\n", creds.User.Email, creds.Server)
+		if line := signInExpiryLine(creds, time.Now()); line != "" {
+			fmt.Println(line)
+		}
 		if isHeartbeatRunning() {
 			fmt.Printf("  Heartbeat: running\n")
 		} else {
@@ -145,9 +151,115 @@ func statusCommand(cmd *cobra.Command, args []string) error {
 		auditPath = cfg.LogPath
 	}
 	checkAuditLog(auditPath)
+	for _, line := range []string{uploadGapLine(auditQueueDir()), uploadWaitingLine(auditQueueDir()), uploadSetAsideLine(auditQueueDir())} {
+		if line != "" {
+			fmt.Println(line)
+		}
+	}
 	fmt.Println()
 
 	return nil
+}
+
+// signInExpiryLine names the day the stored sign-in expires, from seven days
+// before, and says so once it has; otherwise "". It is the token's own claim,
+// shown and never acted on: whether the sign-in works is the server's answer.
+func signInExpiryLine(creds *auth.Credentials, now time.Time) string {
+	exp, ok := creds.TokenExpiry()
+	if !ok || exp.Sub(now) > 7*24*time.Hour {
+		return ""
+	}
+	day := exp.Local().Format("2006-01-02")
+	if !now.Before(exp) {
+		return fmt.Sprintf("  ⚠  Sign-in expired on %s: events wait on this machine until you run 'agentshield login'", day)
+	}
+	return fmt.Sprintf("  ⚠  Sign-in expires on %s: run 'agentshield login' when it has", day)
+}
+
+// uploadGapLine says how many audit events this machine never uploaded because
+// the upload queue had no room, or "" when there are none. The queue has counted
+// them since #4467 and nothing read the count, so a hole in the SaaS record was
+// invisible (#5301).
+func uploadGapLine(queueDir string) string {
+	n := readAuditState(queueDir).Dropped
+	if n <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("  ⚠  %d event(s) were never uploaded: the upload queue was full, as it gets when the server is unreachable for long. "+
+		"They were written to the local audit log only", n)
+}
+
+// uploadWaitingLine says that uploads are failing now, while the events can
+// still be saved, or "" when the last attempt worked or nothing waits. Both
+// losses of #5301 began as a rejected login that nothing reported: `status`
+// prints "Logged in" for as long as a token is on disk, accepted or not.
+func uploadWaitingLine(queueDir string) string {
+	s := readAuditState(queueDir)
+	st, err := os.Lstat(filepath.Join(queueDir, auditQueueFileName))
+	if err != nil || s.Failures <= 0 {
+		return ""
+	}
+	waiting := st.Size()
+	if s.Cursor > 0 && s.Cursor <= waiting {
+		waiting -= s.Cursor
+	}
+	if waiting == 0 {
+		return ""
+	}
+	const mb = 1 << 20
+	return fmt.Sprintf("  ⚠  Uploads are failing: %d attempt(s) in a row, %.1f MB of events waiting. Past %.0f MB only blocked actions are still queued, past %.0f MB nothing is. "+
+		"If the server is reachable, your sign-in has probably expired: run 'agentshield login'",
+		s.Failures, float64(waiting)/mb, float64(auditQueueLimit(false))/mb, float64(auditQueueLimit(true))/mb)
+}
+
+// uploadSetAsideLine says how many queue lines the uploader gave up on and
+// why, or "" when there are none. The reasons are in dead.jsonl until that is
+// full; after that a line is only counted (dead_dropped), and its reason is
+// not known.
+func uploadSetAsideLine(queueDir string) string {
+	path := filepath.Join(queueDir, auditDeadFileName)
+	var refused, otherAccount, unreadable int64
+	if f, err := openRegularNoFollow(path, os.O_RDONLY, 0); err == nil {
+		data, _ := io.ReadAll(io.LimitReader(f, auditDeadMaxBytes))
+		_ = f.Close()
+		for _, line := range bytes.Split(data, []byte{'\n'}) {
+			if len(bytes.TrimSpace(line)) == 0 {
+				continue
+			}
+			var rec struct {
+				Reason string `json:"reason"`
+			}
+			_ = json.Unmarshal(line, &rec)
+			switch {
+			case rec.Reason == deadOtherAccount:
+				otherAccount++
+			case strings.HasPrefix(rec.Reason, deadRefused):
+				refused++
+			default:
+				unreadable++
+			}
+		}
+	}
+	notKept := readAuditState(queueDir).DeadDropped
+	var why []string
+	for _, c := range []struct {
+		n    int64
+		what string
+	}{
+		{refused, "refused by the server or a proxy in front of it"},
+		{otherAccount, "recorded under another account than the one logged in"},
+		{unreadable, "damaged or not readable by this version"},
+		{notKept, "not kept because that file was full"},
+	} {
+		if c.n > 0 {
+			why = append(why, fmt.Sprintf("%d %s", c.n, c.what))
+		}
+	}
+	if len(why) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("  ⚠  %d event(s) were set aside and will not be uploaded: %s. See %s",
+		refused+otherAccount+unreadable+notKept, strings.Join(why, "; "), path)
 }
 
 // uncategorizedRules returns the ids of the user's own rules that name no

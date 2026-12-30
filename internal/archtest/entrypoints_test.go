@@ -44,7 +44,6 @@ var directConstructionSites = map[string]entryPoint{
 	"internal/assembly/assembly.go:ShellEngine":  {surface: "composition root, shell", calls: 1},
 	"internal/assembly/assembly.go:MCPEvaluator": {surface: "composition root, MCP", calls: 1},
 	"internal/cli/scan.go:scanCommand":           {surface: "agentshield scan (self-test, shell and MCP)", calls: 2},
-	"cmd/mcp-gen/dedup.go:NewCoverageChecker":    {surface: "mcp-gen coverage checker (build tool)", calls: 1},
 	"samples/mcp-demo/main.go:main":              {surface: "MCP demo sample", calls: 1},
 }
 

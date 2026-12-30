@@ -37,20 +37,23 @@ import (
 //
 // # Not a complete list of spellings (#5104, adversarial pass 1)
 //
-// The mechanisms are few, but their SPELLINGS are not closed. Known open,
-// each found by pass 1 and executing in bash or zsh:
+// The mechanisms are few, but their SPELLINGS are not closed. Pass 1 on
+// #5104 found two families executing in bash or zsh; #5437 (the adversarial
+// review of a heredoc_body rule, probe c3) closed both as listed:
 //
-//   - PATH written outside an assignment node: `for PATH in`, `let PATH=0`,
-//     `((PATH=0))`, `$((PATH=0))`, `[[ 1 -eq PATH=0 ]]`, `x[PATH=0]=1`, zsh
-//     `set -A path`, bash `set -k`, bash 5.1+ `wait -p PATH`;
+//   - PATH written outside an assignment node: `for PATH in`, `select`,
+//     `let PATH=0`, `((PATH=0))`, `$((PATH=0))`, `[[ 1 -eq PATH=0 ]]`,
+//     `x[PATH=0]=1`, zsh `set -A path`, bash `set -k`, bash 5.1+
+//     `wait -p PATH` (lineWritesParamOutsideAssignment);
 //   - a sink word the shell reads differently from NormalizeExecName:
 //     `"\/bin/cat"`, `'"/bin/cat'`, `'=/bin/cat'`, bash `=/bin/cat` (each a
-//     cwd-relative file), and zsh `$"/bin/cat"`.
+//     cwd-relative file), and zsh `$"/bin/cat"`. Purity now trusts a command
+//     word only when it is one unquoted literal with no backslash and no
+//     leading `=` (commandWordIsPlain).
 //
-// So this only removes exemptions; it never establishes that a name is the
-// program. A narrowing must not rely on it as a guarantee: that is why #5092's
-// mirror of heredoc_body onto ts-block-agentshield-log-truncate was dropped.
-// The exemptions it gates were already open to these spellings on main.
+// Closing a list does not close the class. This still only removes
+// exemptions; it never establishes that a name is the program, and a new
+// spelling found tomorrow is open on every exemption it gates.
 //
 // # The residual, on purpose
 //
@@ -94,6 +97,24 @@ func commandWordNamesUntrustedFile(word string) bool {
 	return path.Clean(word) != word || !systemCommandDirs[path.Dir(word)]
 }
 
+// commandWordIsPlain reports whether a command word is one unquoted literal
+// that every shell reads as its own text: no quoting, no backslash, and no
+// leading `=` in front of a path (in bash `=/bin/cat` is a cwd-relative
+// file; zsh's `=cat` is the program a bare `cat` finds, so it stays).
+// NormalizeExecName folds `"\/bin/cat"` and `'=/bin/cat'` to `/bin/cat`, but
+// the shell runs a cwd-relative file for each (#5104 pass 1), so a name
+// purity trusts must be spelled plainly (#5437).
+func commandWordIsPlain(w *syntax.Word) bool {
+	if w == nil || len(w.Parts) != 1 {
+		return false
+	}
+	lit, ok := w.Parts[0].(*syntax.Lit)
+	if !ok || lit.Value == "" || strings.Contains(lit.Value, `\`) {
+		return false
+	}
+	return !(strings.HasPrefix(lit.Value, "=") && strings.Contains(lit.Value, "/"))
+}
+
 // lookupParamName returns the parameter an assignment-shaped word writes:
 // `PATH=/x`, `PATH+=/x`, `functions[cat]=sh`, or a bare `PATH` (a
 // declaration with no value, or a read/unset operand). It strips an index
@@ -110,6 +131,10 @@ func lookupParamName(word string) string {
 // writes a lookup parameter, declares a nameref (whose writes land on another
 // name), or declares a name only known at run time (`export "$v=/x"`).
 func lineRebindsCommandLookup(file *syntax.File) bool {
+	// #5437: the spellings that write a name outside an assignment node.
+	if lineWritesParamOutsideAssignment(file, func(name string) bool { return lookupParams[name] }) {
+		return true
+	}
 	rebinds := false
 	syntax.Walk(file, func(node syntax.Node) bool {
 		switch n := node.(type) {

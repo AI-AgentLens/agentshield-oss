@@ -12,7 +12,7 @@ import (
 )
 
 // Issue #4560 at the shell hook surface: the event the hook records for a
-// built-in unicode-zero-width BLOCK carries the approved taxonomy node, in the
+// built-in unicode-zero-width finding carries the approved taxonomy node, in the
 // returned event, the local audit log line and the SaaS wire payload. The
 // policy package pins the engine; this pins that the hook does not drop it.
 
@@ -35,15 +35,15 @@ func enforceHome(t *testing.T) string {
 	return home
 }
 
-func TestEvaluateCommand_ZeroWidthBlockEventCarriesInvisibleUnicodeNode(t *testing.T) {
+func TestEvaluateCommand_ZeroWidthEventCarriesInvisibleUnicodeNode(t *testing.T) {
 	home := enforceHome(t)
 	// Assembled from the code point: a literal invisible character in source
 	// is unreviewable.
 	command := "echo hel" + string(rune(0x200B)) + "lo"
 
 	result, event := evaluateCommand(command, "/workspace/acme-api", "claude-code-hook", "sess-4560")
-	if result.Decision != policy.DecisionBlock {
-		t.Fatalf("decision = %s, want BLOCK (rules=%v)", result.Decision, result.TriggeredRules)
+	if result.Decision != policy.DecisionAudit { // ADR-025: recorded, not stopped
+		t.Fatalf("decision = %s, want AUDIT (rules=%v)", result.Decision, result.TriggeredRules)
 	}
 	if event == nil {
 		t.Fatal("evaluateCommand returned a nil AuditEvent")
@@ -60,8 +60,8 @@ func TestEvaluateCommand_ZeroWidthBlockEventCarriesInvisibleUnicodeNode(t *testi
 	if len(logged) != 1 {
 		t.Fatalf("expected 1 logged event, got %d", len(logged))
 	}
-	if logged[0].Decision != "BLOCK" || !reflect.DeepEqual(logged[0].TaxonomyRefs, want) {
-		t.Errorf("logged event = {decision:%s taxonomy:%v}, want {BLOCK %v}", logged[0].Decision, logged[0].TaxonomyRefs, want)
+	if logged[0].Decision != "AUDIT" || !reflect.DeepEqual(logged[0].TaxonomyRefs, want) {
+		t.Errorf("logged event = {decision:%s taxonomy:%v}, want {AUDIT %v}", logged[0].Decision, logged[0].TaxonomyRefs, want)
 	}
 
 	payload, err := buildAuditPayload(event, "")

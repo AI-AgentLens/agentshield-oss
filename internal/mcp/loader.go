@@ -30,9 +30,6 @@ type MCPPack struct {
 	StructuralRules  []MCPStructuralRule `yaml:"structural_rules,omitempty"`
 	SemanticRules    []MCPSemanticRule   `yaml:"semantic_rules,omitempty"`
 	DataLabels       []policy.DataLabel  `yaml:"data_labels,omitempty"`
-	// Generated is an advisory timestamp on generator-produced packs (e.g.
-	// mcp-generated.yaml, produced by cmd/mcp-gen) — metadata only.
-	Generated string `yaml:"generated,omitempty"`
 }
 
 // MCPPackInfo describes a loaded MCP pack for reporting. It is an alias of

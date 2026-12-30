@@ -6,6 +6,7 @@ import (
 	"github.com/AI-AgentLens/agentshield/internal/analyzer"
 	"github.com/AI-AgentLens/agentshield/internal/datalabel"
 	"github.com/AI-AgentLens/agentshield/internal/guardian"
+	"github.com/AI-AgentLens/agentshield/internal/regexlit"
 )
 
 // BuildAnalyzerPipeline creates a full analyzer registry from the engine's policy rules.
@@ -16,6 +17,13 @@ import (
 // customer regex or unknown validator name). Per BUG-DL-007, init errors are
 // surfaced to callers instead of silently disabling Layer 7.
 func BuildAnalyzerPipeline(pol *Policy, maxParseDepth int) (*analyzer.Registry, error) {
+	return buildAnalyzerPipeline(pol, maxParseDepth, nil)
+}
+
+// buildAnalyzerPipeline is BuildAnalyzerPipeline with the matchers the caller
+// has already compiled for pol's rules (analyzer.NewRegexAnalyzerWithMatchers);
+// nil compiles every pattern here.
+func buildAnalyzerPipeline(pol *Policy, maxParseDepth int, compiled map[string]*regexlit.Matcher) (*analyzer.Registry, error) {
 	if maxParseDepth <= 0 {
 		maxParseDepth = 2
 	}
@@ -24,6 +32,7 @@ func BuildAnalyzerPipeline(pol *Policy, maxParseDepth int) (*analyzer.Registry, 
 	// Each rule goes to the analyzer matching its match type.
 	var regexRules []analyzer.RegexRule
 	var structuralRules []analyzer.StructuralRule
+	var actionRules []analyzer.ActionRule
 	var dataflowRules []analyzer.DataflowRule
 	var semanticRules []analyzer.UserSemanticRule
 	var statefulRules []analyzer.StatefulRule
@@ -34,6 +43,18 @@ func BuildAnalyzerPipeline(pol *Policy, maxParseDepth int) (*analyzer.Registry, 
 		// disabled rules never get evaluated, never produce findings, never
 		// show up in audit logs as "fired then suppressed."
 		if pol.IsRuleDisabled(r.ID) {
+			continue
+		}
+
+		// Action match → StructuralAnalyzer. It carries no other matcher, so
+		// nothing below applies to it, and a rule that has one anyway is off as
+		// a whole. It is skipped before the checks below, which fail the engine:
+		// a fault in an action rule costs that rule only, and
+		// Policy.ConfigWarnings reports it (ADR-033).
+		if r.Match.Action != nil {
+			if rule, ok := compileActionRule(r); ok {
+				actionRules = append(actionRules, rule)
+			}
 			continue
 		}
 
@@ -99,7 +120,7 @@ func BuildAnalyzerPipeline(pol *Policy, maxParseDepth int) (*analyzer.Registry, 
 				RegexExclude:       r.Match.CommandRegexExclude,
 				IntentExclude:      r.Match.CommandIntentExclude,
 				IntentDowngrade:    r.Match.CommandIntentDowngrade,
-				PositionExclude:    r.Match.CommandPositionExclude,
+				PositionExclude:    r.Match.PositionLabels(),
 				FoldSeparators:     r.Match.CommandFoldSeparators,
 				RequireCI:          contextRequireCI(r.Match),
 				CaptureUnderCwd:    r.Match.CaptureUnderCwd,
@@ -109,7 +130,7 @@ func BuildAnalyzerPipeline(pol *Policy, maxParseDepth int) (*analyzer.Registry, 
 
 		// Structural match → StructuralAnalyzer
 		if r.Match.Structural != nil {
-			structuralRules = append(structuralRules, convertStructuralRule(r))
+			structuralRules = append(structuralRules, withRuleMetadata(structuralRuleOf(r.Match.Structural), r))
 		}
 
 		// Dataflow match → DataflowAnalyzer
@@ -128,9 +149,10 @@ func BuildAnalyzerPipeline(pol *Policy, maxParseDepth int) (*analyzer.Registry, 
 		}
 	}
 
-	regex := analyzer.NewRegexAnalyzer(regexRules)
+	regex := analyzer.NewRegexAnalyzerWithMatchers(regexRules, compiled)
 	structural := analyzer.NewStructuralAnalyzer(maxParseDepth)
 	structural.SetUserRules(structuralRules)
+	structural.SetActionRules(actionRules)
 	// Layer 2.5: substitute constant `Name=value` assignments through the AST
 	// so split-concat bypasses (P1=~/.ssh; P2=id_rsa; cat $P1/$P2) surface a
 	// concrete path the engine can re-check after the pipeline. Stateless,
@@ -279,16 +301,11 @@ func contextRequireCI(m Match) *bool {
 	return m.Context.CI
 }
 
-// convertStructuralRule converts a policy.Rule with a StructuralMatch into
-// an analyzer.StructuralRule (crossing the package boundary without import cycles).
-func convertStructuralRule(r Rule) analyzer.StructuralRule {
-	sm := r.Match.Structural
+// structuralRuleOf converts a StructuralMatch into an analyzer.StructuralRule
+// (crossing the package boundary without import cycles). withRuleMetadata adds
+// the rule it belongs to.
+func structuralRuleOf(sm *StructuralMatch) analyzer.StructuralRule {
 	return analyzer.StructuralRule{
-		ID:              r.ID,
-		Decision:        string(r.Decision),
-		Confidence:      r.Confidence,
-		Reason:          r.Reason,
-		Taxonomy:        r.Taxonomy,
 		Executable:      []string(sm.Executable),
 		SubCommand:      sm.SubCommand,
 		FlagsAll:        sm.FlagsAll,
@@ -299,9 +316,19 @@ func convertStructuralRule(r Rule) analyzer.StructuralRule {
 		HasPipe:         sm.HasPipe,
 		PipeTo:          sm.PipeTo,
 		PipeToFlagsNone: sm.PipeToFlagsNone,
+		PipeToRunsStdin: sm.PipeToRunsStdin,
 		PipeFrom:        sm.PipeFrom,
 		Negate:          sm.Negate,
 	}
+}
+
+func withRuleMetadata(sr analyzer.StructuralRule, r Rule) analyzer.StructuralRule {
+	sr.ID = r.ID
+	sr.Decision = string(r.Decision)
+	sr.Confidence = r.Confidence
+	sr.Reason = r.Reason
+	sr.Taxonomy = r.Taxonomy
+	return sr
 }
 
 // convertDataflowRule converts a policy.Rule with a DataflowMatch into
@@ -356,7 +383,9 @@ func convertStatefulRule(r Rule) analyzer.StatefulRule {
 			ExecutableAny:         step.ExecutableAny,
 			FlagsAny:              step.FlagsAny,
 			FlagsNone:             step.FlagsNone,
+			RunsStdin:             step.RunsStdin,
 			ArgsAny:               step.ArgsAny,
+			SubcommandAny:         step.SubcommandAny,
 			RedirectOpsAny:        step.RedirectOpsAny,
 			StdoutToFile:          step.StdoutToFile,
 			ArgsWrittenFile:       step.ArgsWrittenFile,
@@ -419,7 +448,10 @@ func NewEngineWithAnalyzers(p *Policy, maxParseDepth int) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	registry, err := BuildAnalyzerPipeline(p, maxParseDepth)
+	// The engine has compiled every rule's command_regex and
+	// command_regex_exclude (NewEngine); the regex analyzer reads the same
+	// patterns, so it shares those matchers.
+	registry, err := buildAnalyzerPipeline(p, maxParseDepth, engine.regexCache)
 	if err != nil {
 		return nil, err
 	}

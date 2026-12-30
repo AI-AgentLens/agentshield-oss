@@ -187,6 +187,22 @@ func TestPowerShellLane_TwinPOSIX(t *testing.T) {
 	}
 }
 
+// TestPowerShellLane_BridgePOSIX: a rebuilt text is read with BridgePOSIX and
+// a nested bash text with POSIX, also when the two are the same characters: the
+// nested reading, which may earn the is_self_mgmt label, is not reused (#5640).
+func TestPowerShellLane_BridgePOSIX(t *testing.T) {
+	var seen, bridge []string
+	l := twinLane(t, true, &seen)
+	l.BridgePOSIX = func(text string) policy.EvalResult {
+		bridge = append(bridge, text)
+		return policy.EvalResult{Decision: policy.DecisionBlock, OriginalDecision: policy.DecisionBlock, TriggeredRules: []string{"bridge-rule"}}
+	}
+	r, err := l.Read("bash -c 'git status'; git status")
+	if err != nil || r.Decision != policy.DecisionBlock || !slices.Equal(seen, []string{"git status"}) || !slices.Equal(bridge, []string{"git status"}) {
+		t.Errorf("%s %v, POSIX saw %q, BridgePOSIX saw %q; want one reading each and BridgePOSIX's BLOCK", r.Decision, err, seen, bridge)
+	}
+}
+
 // encodePS is -EncodedCommand's encoding: UTF-16LE, base64.
 func encodePS(s string) string {
 	var b []byte

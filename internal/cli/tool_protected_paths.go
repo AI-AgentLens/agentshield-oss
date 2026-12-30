@@ -51,16 +51,21 @@ const (
 // parse: under managed fail_closed that blocks, elsewhere it is said out loud.
 // cfg nil (config.Load failed) returns nothing, so no rule is switched off:
 // the caller already reports that failure.
-func toolCallShellPolicy(cfg *config.Config, local localDisables) (in policy.ToolCallInputs, warnings []string) {
+func toolCallShellPolicy(cfg *config.Config, local localDisables) (in policy.ToolCallInputs, warnings, missing []string) {
 	if cfg == nil {
-		return policy.ToolCallInputs{}, nil
+		return policy.ToolCallInputs{}, nil, nil
 	}
 	in, infos, err := policy.LoadDeclaredToolCallInputs(cfg.PolicyPath, filepath.Join(cfg.ConfigDir, "packs"))
 	if err != nil {
 		warnings = append(warnings, fmt.Sprintf("shell policy protected_paths could not be fully read (%v); tool calls are checked against what loaded", err))
+		// The error is about one of the two and does not say which.
+		missing = append(missing, cfg.PolicyPath+" or "+filepath.Join(cfg.ConfigDir, "packs"))
 	}
 	for _, fp := range policy.FailedPacks(infos) {
 		warnings = append(warnings, fmt.Sprintf("pack %s failed to parse (%v); its protected_paths are not applied to tool calls", fp.Path, fp.LoadError))
+		if fp.Enabled {
+			missing = append(missing, fp.Path)
+		}
 	}
 	if local == managedIgnoresLocalDisables {
 		// The shell path's own predicate, on the same list, so the two
@@ -69,5 +74,5 @@ func toolCallShellPolicy(cfg *config.Config, local localDisables) (in policy.Too
 		dropLocalDisablesWhenManaged(user, cfg)
 		in.DisableRules = user.DisableRules
 	}
-	return in, warnings
+	return in, warnings, missing
 }

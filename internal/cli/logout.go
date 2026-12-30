@@ -55,6 +55,10 @@ func logoutCommand(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
+	if err := enterprise.CheckSignInChangeAllowed(); err != nil {
+		return err
+	}
+
 	// Stop heartbeat daemon
 	stopHeartbeatDaemon()
 

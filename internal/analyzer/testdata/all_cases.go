@@ -340,5 +340,8 @@ func AllTestCases() []TestCase {
 	// folder, Defender, format.com, WMI subscriptions, LSASS and hive dumps,
 	// and the AUDIT-tier enumeration, account and Remote Desktop rules.
 	all = append(all, WindowsNativeCases...)
+	// A pipe into an interpreter that runs a script file, and a producer and an
+	// interpreter in two different pipelines (#5494, #5384, #4549).
+	all = append(all, PipeSinkOperandCases...)
 	return all
 }

@@ -2,6 +2,7 @@ package policy
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/AI-AgentLens/agentshield/internal/analyzer"
@@ -116,7 +117,7 @@ func (p *Policy) ConfigWarnings() []string {
 	if p == nil {
 		return nil
 	}
-	return append(append(p.allowlistWarnings(), trustedHostsWarnings(p)...), enforceRulesWarnings(p)...)
+	return slices.Concat(p.allowlistWarnings(), trustedHostsWarnings(p), enforceRulesWarnings(p), p.actionWarnings())
 }
 
 // allowlistWarnings are ConfigWarnings' lines about the opt-in outbound

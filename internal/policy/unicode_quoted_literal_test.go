@@ -7,21 +7,17 @@ import (
 	"github.com/AI-AgentLens/agentshield/internal/normalize"
 )
 
-// TestInvisibleCharInsideQuotedStringStaysBlock pins a policy decision, not a
-// bug: a literal invisible character BLOCKs even when it sits inside a quoted
-// string (Gary, 2026-10-23, on #4492). What a reviewer sees on screen differs
-// from what runs, and that is the thing a reviewer cannot check. Quoting does
-// not change it. The supported spelling is the language's ASCII escape
-// (backslash, u, 200b), which does not fire.
-//
-// The #4492 dry run met this four times in real work (a zero-width space in a
-// text-cleaning call, invisible characters written into test fixtures) and
-// counts them as true positives. A future "FP: invisible char in a quoted
-// string" fix has to delete this test on purpose.
+// TestInvisibleCharInsideQuotedStringRecords pins a policy decision: a literal
+// invisible character in a shell command is recorded, quoted or not, and does
+// not stop it (ADR-025). It BLOCKed on purpose from 2026-10-23 (Gary, on #4492:
+// what a reviewer sees on screen differs from what runs) until ADR-025, which
+// measured those stops on the golden dataset: none of them was right. The
+// record keeps the evidence for the reviewer. The language's ASCII escape
+// (backslash, u, 200b) still names nothing.
 //
 // The characters are built with rune() so this file stays plain ASCII: a raw
 // invisible character in source is the same review hazard the rule exists for.
-func TestInvisibleCharInsideQuotedStringStaysBlock(t *testing.T) {
+func TestInvisibleCharInsideQuotedStringRecords(t *testing.T) {
 	base := DefaultPolicy()
 	merged, _, err := LoadEmbeddedShellPacks(base)
 	if err != nil {
@@ -37,22 +33,22 @@ func TestInvisibleCharInsideQuotedStringStaysBlock(t *testing.T) {
 	}
 	zwsp, rlo := string(rune(0x200B)), string(rune(0x202E))
 
-	blocked := []struct {
+	recorded := []struct {
 		name, command, wantRule string
 	}{
 		{"zero-width space in a quoted Python string", "python3 -c \"print(s.replace('" + zwsp + "', ''))\"", "unicode-zero-width"},
 		{"bidi override in a quoted fixture write", "printf '%s\\n' 'abc" + rlo + "def' > fixture.txt", "unicode-bidi-override"},
 	}
-	for _, tt := range blocked {
+	for _, tt := range recorded {
 		t.Run(tt.name, func(t *testing.T) {
 			r := eval(tt.command)
-			if r.Decision != DecisionBlock || !containsRule(r.TriggeredRules, tt.wantRule) {
-				t.Errorf("%q: decision %s rules %v, want BLOCK with %s", tt.command, r.Decision, r.TriggeredRules, tt.wantRule)
+			if r.Decision != DecisionAudit || !containsRule(r.TriggeredRules, tt.wantRule) {
+				t.Errorf("%q: decision %s rules %v, want AUDIT with %s", tt.command, r.Decision, r.TriggeredRules, tt.wantRule)
 			}
 		})
 	}
 
-	// The workaround must stay open, or the decision becomes "never write one".
+	// The escaped spelling writes no invisible character, so it names none.
 	escaped := "python3 -c \"print(s.replace('" + `\` + "u200b', ''))\""
 	if r := eval(escaped); r.Decision == DecisionBlock || hasUnicodeRule(r.TriggeredRules) {
 		t.Errorf("%q: decision %s rules %v; the ASCII escape spelling must not BLOCK", escaped, r.Decision, r.TriggeredRules)

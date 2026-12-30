@@ -84,7 +84,7 @@ func init() {
 		// defense-in-depth BLOCK that wrongly breaks every enterprise npm registry setup.
 		// NOTE (issue #1897 follow-up): pip.conf is also intentionally excluded — enterprise
 		// private PyPI mirrors require writing pip.conf. Currently still BLOCK via the
-		// generated community rule mcp-gen-protected-path-pip (**/.pip/**); when that rule
+		// community rule mcp-gen-protected-path-pip (**/.pip/**); when that rule
 		// is also downgraded, remove it from here too.
 		{"~/.pypirc", "package-config", "Writing to PyPI config could leak credentials or redirect uploads."},
 		{"~/.yarnrc", "package-config", "Writing to yarn config could redirect package installs to a malicious registry."},

@@ -220,6 +220,25 @@ func isGitCommitMessageStdinSink(args []*syntax.Word) bool {
 // unaffected: its single Lit part reproduces the pre-#3730 whole-body
 // behavior exactly.
 //
+// # The closing delimiter stays (#5399)
+//
+// mvdan/sh ends a heredoc's LAST part after the closing delimiter line, not
+// before it: for `cat > n <<'EOF'⏎body⏎EOF⏎next`, the part's Value is
+// "body⏎" but its span is "body⏎EOF" (both delimiter kinds, `<<-` too).
+// Until #5399 the redaction replaced that whole span, so the redacted text
+// was an unterminated heredoc: on re-parse every later statement became
+// body, DequoteCommand returned "", and PositionExcluded's subtraction check
+// could not see a real match after the heredoc. A notes heredoc in front of
+// `cat <<'X' > ~/.aws/cred""entials` excused the write (adversarial review
+// of #5399, five probes; live on main for every heredoc_body rule).
+//
+// Now the redaction of the last part stops at the newline before the
+// delimiter line, so the delimiter stays and the statements after it parse
+// as statements. The ITEMS keep main's text, delimiter line included, so
+// attribution decides exactly as before and the change can only raise:
+// subtraction sees as much text as before, and more renderings of it. A
+// redacted text that still does not parse returns (nil, "") — no exemption.
+//
 // Returns (nil, "") when the command has no qualifying heredoc, when parsing
 // fails, or when nothing was rewritten — the same no-op sentinel convention
 // as InertLoopWordLists, SearchToolNeedles, NormalizeIFS and DequoteCommand.
@@ -234,7 +253,8 @@ func HeredocBodies(command string) (items []string, redacted string) {
 		return nil, ""
 	}
 
-	var spans []byteSpan
+	var spans []heredocBodySpan
+	unsure := false
 	syntax.Walk(file, func(node syntax.Node) bool {
 		st, ok := node.(*syntax.Stmt)
 		if !ok || len(st.Redirs) == 0 {
@@ -285,7 +305,7 @@ func HeredocBodies(command string) (items []string, redacted string) {
 			// untouched — neither redacted nor collected as an item — so it
 			// stays visible to the pattern matcher in both attribution and
 			// subtraction. See "Quoted vs. unquoted delimiter" above.
-			for _, part := range r.Hdoc.Parts {
+			for i, part := range r.Hdoc.Parts {
 				lit, ok := part.(*syntax.Lit)
 				if !ok {
 					continue
@@ -294,26 +314,43 @@ func HeredocBodies(command string) (items []string, redacted string) {
 				if s < 0 || e > len(command) || s >= e {
 					continue
 				}
-				spans = append(spans, byteSpan{s, e})
+				cut := e
+				if i == len(r.Hdoc.Parts)-1 {
+					// The last part runs through the closing delimiter
+					// line (see "The closing delimiter stays", above).
+					// Redact only up to the newline before that line.
+					nl := strings.LastIndexByte(command[s:e], '\n')
+					if nl < 0 {
+						unsure = true
+						return false
+					}
+					cut = s + nl
+				}
+				spans = append(spans, heredocBodySpan{item: byteSpan{s, e}, cut: cut})
 			}
 		}
 		return true
 	})
-	if len(spans) == 0 {
+	if unsure || len(spans) == 0 {
 		return nil, ""
 	}
 
-	sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
+	sort.Slice(spans, func(i, j int) bool { return spans[i].item.start < spans[j].item.start })
 	var sb strings.Builder
 	last := 0
 	for _, s := range spans {
-		if s.start < last {
+		if s.item.start < last {
 			continue // overlapping span — skip defensively, never corrupt the text
 		}
-		sb.WriteString(command[last:s.start])
+		// The item keeps main's text (the body, and for the last part the
+		// delimiter line too), so attribution decides exactly as before.
+		items = append(items, command[s.item.start:s.item.end])
+		if s.cut <= s.item.start {
+			continue // nothing but the delimiter line: nothing to redact
+		}
+		sb.WriteString(command[last:s.item.start])
 		sb.WriteString(HeredocBodyPlaceholder)
-		last = s.end
-		items = append(items, command[s.start:s.end])
+		last = s.cut
 	}
 	sb.WriteString(command[last:])
 
@@ -321,5 +358,19 @@ func HeredocBodies(command string) (items []string, redacted string) {
 	if out == command {
 		return nil, ""
 	}
+	// The redacted text has to parse, or the statements after a heredoc
+	// would read as its body and subtraction could not see them (#5399).
+	if _, err := ParseText(out, syntax.KeepComments(false), syntax.Variant(syntax.LangBash)); err != nil {
+		return nil, ""
+	}
 	return items, out
+}
+
+// heredocBodySpan is one literal part of a qualifying heredoc body: item is
+// the part as mvdan/sh reports it (the attribution text, unchanged since
+// #3397), and cut is where its redaction ends, which is before the closing
+// delimiter line for the last part (#5399).
+type heredocBodySpan struct {
+	item byteSpan
+	cut  int
 }

@@ -173,6 +173,9 @@ func (hp *HTTPProxy) Shutdown(ctx context.Context) error {
 // handleMCP is the main HTTP handler for all MCP messages.
 // Supports POST (client→server requests) and GET (SSE session init).
 func (hp *HTTPProxy) handleMCP(w http.ResponseWriter, r *http.Request) {
+	if hp.refuseCrossSite(w, r) {
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 		hp.handlePost(w, r)
@@ -387,7 +390,7 @@ func (hp *HTTPProxy) forwardPost(w http.ResponseWriter, origReq *http.Request, b
 
 	// Copy relevant headers from the original request
 	copyHeaders(req.Header, origReq.Header)
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", upstreamContentType(origReq.Header))
 	// The proxy negotiates compression for itself (copyHeaders withheld the
 	// client's Accept-Encoding) and decodes the answer before scanning it.
 	req.Header.Set("Accept-Encoding", "gzip")
@@ -400,7 +403,8 @@ func (hp *HTTPProxy) forwardPost(w http.ResponseWriter, origReq *http.Request, b
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if responseIsSSE(resp) {
+	// A client reads a non-2xx answer as text whatever its label (#5624).
+	if !isErrorStatus(resp.StatusCode) && responseIsSSE(resp) {
 		// SSE response — stream events, scanning tools/list responses
 		rd.idleIfStreamable(w, resp, hp.streamIdleTimeout)
 		hp.relaySSE(w, resp)
@@ -429,6 +433,7 @@ func (hp *HTTPProxy) forwardPost(w http.ResponseWriter, origReq *http.Request, b
 // never scanned. An unambiguous label is forwarded as sent.
 func (hp *HTTPProxy) relayJSON(w http.ResponseWriter, resp *http.Response) {
 	labelJSON(resp.Header) // every writer below copies resp.Header
+	hp.screenContentType(resp.Header)
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		_, _ = fmt.Fprintf(hp.stderr, "[AgentShield MCP-HTTP] error reading upstream response: %v\n", err)
@@ -447,7 +452,9 @@ func (hp *HTTPProxy) relayJSON(w http.ResponseWriter, resp *http.Response) {
 			return
 		}
 		body, _ := hp.filterJSONResponse(raw)
-		hp.writeJSONResponse(w, resp, body, false)
+		if !hp.screenErrorStatusBody(w, resp, body) {
+			hp.writeJSONResponse(w, resp, body, false)
+		}
 		return
 	}
 
@@ -481,8 +488,10 @@ func (hp *HTTPProxy) relayJSON(w http.ResponseWriter, resp *http.Response) {
 			hp.writeBlockedJSON(w, resp, errResp)
 			return
 		}
+		// An error body is read as text, so it need not be a message (#5624).
+		readable := a.complete() || isErrorStatus(resp.StatusCode) && a.err == nil && len(a.out) > 0
 		switch {
-		case !a.complete():
+		case !readable:
 		case forward == nil:
 			forward = &a
 		case forward.err != nil && a.err == nil:
@@ -502,7 +511,9 @@ func (hp *HTTPProxy) relayJSON(w http.ResponseWriter, resp *http.Response) {
 			return
 		}
 		body, _ := hp.filterJSONResponse(forward.out)
-		hp.writeJSONResponse(w, resp, body, true)
+		if !hp.screenErrorStatusBody(w, resp, body) {
+			hp.writeJSONResponse(w, resp, body, true)
+		}
 		return
 	}
 
@@ -515,6 +526,9 @@ func (hp *HTTPProxy) relayJSON(w http.ResponseWriter, resp *http.Response) {
 		return
 	}
 	body, acted := hp.filterJSONResponse(raw)
+	if hp.screenErrorStatusBody(w, resp, body) {
+		return
+	}
 	if !acted {
 		hp.auditUnscannableEncoding(contentEncoding, undecodableDetail(codings, lastErr))
 	}
@@ -582,7 +596,7 @@ func (hp *HTTPProxy) screenRelayedJSON(w http.ResponseWriter, resp *http.Respons
 		hp.writeBlockedJSON(w, resp, errResp)
 		return true
 	}
-	return hp.screenErrorStatusBody(w, resp, body)
+	return false
 }
 
 // filterBatch applies one to every member of a JSON-RPC batch array (#4070).
@@ -661,12 +675,24 @@ func (hp *HTTPProxy) filterJSONMessage(h *MessageHandler, body []byte) ([]byte, 
 	}
 	msg, kind, perr := ParseMessage(scanned)
 	if perr != nil || !isServerResponse(msg) {
-		if perr == nil && serverInitiatedSuppressed(h, msg, kind) {
-			return nil, true
+		if perr == nil {
+			if serverInitiatedSuppressed(h, msg, kind) {
+				return nil, true
+			}
+			if out, acted := h.screenTaskNotification(msg); acted {
+				return out, true
+			}
 		}
 		msg = nil
 	}
-	if filtered := hp.dispatchServerData(h, msg, scanned); filtered != nil {
+	filtered := hp.dispatchServerData(h, msg, scanned)
+	if filtered != nil {
+		scanned = filtered
+	}
+	if neutral := h.screenEnvelopeKeys(scanned); neutral != nil {
+		return neutral, true
+	}
+	if filtered != nil {
 		return filtered, true
 	}
 	return body, false
@@ -729,7 +755,7 @@ func (hp *HTTPProxy) filterSSEMessage(h *MessageHandler, data []byte) ([]byte, b
 	if serverInitiatedSuppressed(h, msg, kind) {
 		return nil, true
 	}
-	return nil, false
+	return h.screenTaskNotification(msg)
 }
 
 // serverInitiatedSuppressed runs the handling that only applies to a
@@ -1142,6 +1168,8 @@ func copyHeaders(dst, src http.Header) {
 		// Forwarding it widens nothing: replayed events arrive on a stream
 		// relaySSE scans like any other.
 		"Last-Event-Id",
+		// Who called (#5625): the server's own check of web callers needs it.
+		"Origin",
 	}
 
 	for key, values := range src {

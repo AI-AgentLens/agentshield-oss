@@ -57,7 +57,7 @@ import (
 )
 
 // stackedCeiling is the number of full evaluations the stacked trigger
-// command (10 triggers, about 170 bytes) costs through the production entry
+// command (12 triggers, about 200 bytes) costs through the production entry
 // point, the same on darwin and linux. ADR-005 bounds each path to
 // maxRewritesPerPath rewrites plus one all-rewrites path, so the cost grows
 // with the square of the layers that fire, not with 2^k: 55 since ADR-005
@@ -65,7 +65,15 @@ import (
 // both texts at the four layers whose rewrite can break a match), 513 before
 // it. (The first pin, 273, carried the zsh trigger, which makes
 // the text one bash cannot parse and hid the parse-based layers' cost.)
-const stackedCeiling = 55
+// 56 since #5433's word-list reading (11 triggers): it is one leaf
+// evaluation beside the tree, not a nested layer (a nested first version
+// cost 73).
+// 65 since #5584's reading without env (12 triggers, ADR-044), also beside
+// the tree: one leaf evaluation, with or without an assignment behind env, and the all-rewrites pass on the reading (8
+// here) when a layer had something to rewrite in it. Without that pass it is
+// 57 and `env PYTHONPATH=/private/var/tmp/x prog` decides below its twin
+// (TestEnvAssignment_ComposesWithOneMoreReading_5584).
+const stackedCeiling = 65
 
 // readingCost is one reading layer: a statement that makes the layer evaluate
 // twice, and its entry point called with the layer on (its production mode)
@@ -83,7 +91,14 @@ type readingCost struct {
 	// 513 without, #5397's review). It is checked on its own and left out of
 	// the stacked command.
 	hidesOtherLayers bool
-	eval             func(e *Engine, cmd string, paths []string, parsed *analyzer.ParsedCommand, cwd string, on bool) EvalResult
+	// groupCopies marks a trigger holding a brace or glob group. Such a
+	// group makes every evaluation of the command pay the text rules'
+	// whole-text copies (#5413, #5416), which is #5417's cost, not a
+	// reading layer's. It is counted in the stacked command, but kept out
+	// of the timed one (TestReadingCost_CraftedCommandBytesToCodexBudget),
+	// so that test measures exactly what it measured before #5433.
+	groupCopies bool
+	eval        func(e *Engine, cmd string, paths []string, parsed *analyzer.ParsedCommand, cwd string, on bool) EvalResult
 }
 
 func literal(s string) func() string { return func() string { return s } }
@@ -98,10 +113,10 @@ var readingCosts = map[string]readingCost{
 		},
 	},
 	"LeadingCommentMode": {
-		// A zero-width character keeps a comment line from being skipped
+		// A tag character keeps a comment line from being skipped
 		// (#5340), so the command is read both ways. The character scan
 		// BLOCKs it as written.
-		trigger:         literal("# note​\nls /tmp"),
+		trigger:         literal("# note\U000e0041\nls /tmp"),
 		blocksAsWritten: true,
 		eval: func(e *Engine, c string, p []string, pc *analyzer.ParsedCommand, cwd string, on bool) EvalResult {
 			return e.EvaluateLeadingComment(c, p, pc, cwd, pick(on, LeadingCommentSkip, LeadingCommentOff))
@@ -151,6 +166,25 @@ var readingCosts = map[string]readingCost{
 		trigger: literal("ls /private/var/log"),
 		eval: func(e *Engine, c string, p []string, pc *analyzer.ParsedCommand, cwd string, on bool) EvalResult {
 			return e.EvaluatePrivateAlias(c, p, pc, cwd, pick(on, PrivateAliasStricter, PrivateAliasOff))
+		},
+	},
+	"GroupWordListMode": {
+		// A glob group around literal text: the word list reads
+		// `ls /tmp/a`. A brace group with a quoted item (`ls /tmp/{a,' '}`)
+		// branches the reading the same way, but its whole-text
+		// alternatives (#5413, ADR-007) make every evaluation of the stacked
+		// command dearer on main too: #5417's cost, not this reading's
+		// (ADR-015 has the timings).
+		trigger:     literal(`ls /tmp/@(a)`),
+		groupCopies: true,
+		eval: func(e *Engine, c string, p []string, pc *analyzer.ParsedCommand, cwd string, on bool) EvalResult {
+			return e.EvaluateGroupWordList(c, p, pc, cwd, pick(on, GroupWordListStricter, GroupWordListOff))
+		},
+	},
+	"EnvAssignmentMode": {
+		trigger: literal("env A=1 ls /tmp"),
+		eval: func(e *Engine, c string, p []string, pc *analyzer.ParsedCommand, cwd string, on bool) EvalResult {
+			return e.EvaluateEnvAssignment(c, p, pc, cwd, pick(on, EnvAssignmentStricter, EnvAssignmentOff))
 		},
 	},
 	"QuotedCommandWordsMode": {
@@ -229,6 +263,23 @@ func stackedTriggers() string {
 	var keys []string
 	for k, rc := range readingCosts {
 		if !rc.blocksAsWritten && !rc.hidesOtherLayers {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	lines := make([]string, 0, len(keys))
+	for _, k := range keys {
+		lines = append(lines, readingCosts[k].trigger())
+	}
+	return strings.Join(lines, "\n")
+}
+
+// timedStackTriggers is stackedTriggers without the group triggers
+// (groupCopies), one per line, in the same order.
+func timedStackTriggers() string {
+	var keys []string
+	for k, rc := range readingCosts {
+		if !rc.blocksAsWritten && !rc.hidesOtherLayers && !rc.groupCopies {
 			keys = append(keys, k)
 		}
 	}
@@ -442,7 +493,14 @@ func TestReadingCost_CraftedCommandBytesToCodexBudget(t *testing.T) {
 	// Three copies of the stack, about 550 bytes. Cost is linear in length at
 	// a fixed number of evaluations (M1: 7.7 s/KiB at 550 bytes, 7.3 s/KiB
 	// at 2.2 KB), so one size is enough to extrapolate from.
-	cmd := strings.Repeat(stackedTriggers()+"\n", 3)
+	// Group triggers are left out (groupCopies): a group costs every
+	// evaluation the text rules' whole-text copies, which is #5417's cost.
+	// Measured with the method below, main against #5433 interleaved on an
+	// M1 under load (2026-12-20): with a brace line (`ls /tmp/{a,' '}`) a
+	// crafted command reaches Codex's budget at about 1,440 bytes on main,
+	// with a glob line (`ls /tmp/@(a)`) about 2,340, and #5433's reading
+	// changes either by about 1%. Restore them here when #5417 lands.
+	cmd := strings.Repeat(timedStackTriggers()+"\n", 3)
 	n := normalize.NormalizeCommand(cmd, readingCostCwd)
 	best := time.Duration(1<<63 - 1)
 	evals := 0

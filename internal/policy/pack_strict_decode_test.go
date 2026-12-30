@@ -128,6 +128,9 @@ func TestPackYAML_StrictDecode(t *testing.T) {
 				if err := strictDecode(data, &pack); err != nil {
 					t.Errorf("strict decode failed — mis-indented or unknown field (see #2863):\n%v", err)
 				}
+				for _, p := range actionBlockProblems(pack) {
+					t.Error(p)
+				}
 			})
 			checked++
 		}
@@ -136,6 +139,49 @@ func TestPackYAML_StrictDecode(t *testing.T) {
 		t.Fatal("no shell pack files found — packsRoot() is wrong")
 	}
 	t.Logf("strict-decoded %d shell pack files", checked)
+}
+
+// actionBlockProblems is the strict decode of the pack's `action:` blocks. The
+// match key decodes itself, so that an unknown key switches one rule off
+// instead of failing the file (ADR-033), and KnownFields does not reach inside
+// a type that does. What it found is a config warning.
+func actionBlockProblems(pack policy.Pack) []string {
+	return (&policy.Policy{Rules: pack.Rules}).ConfigWarnings()
+}
+
+// TestPackYAML_StrictDecode_CatchesUnknownActionKey is the control for the
+// line above: strictDecode alone accepts the fixture.
+func TestPackYAML_StrictDecode_CatchesUnknownActionKey(t *testing.T) {
+	const fixture = `
+name: Negative Fixture
+rules:
+- id: fixture-action-typo
+  match:
+    action:
+      executable: tool
+      arg_regex: ['x']
+  decision: BLOCK
+  reason: fixture
+`
+	var pack policy.Pack
+	if err := strictDecode([]byte(fixture), &pack); err != nil {
+		t.Fatalf("KnownFields now reaches inside an action block (%v); actionBlockProblems may be redundant", err)
+	}
+	got := actionBlockProblems(pack)
+	if len(got) != 1 || !strings.Contains(got[0], "fixture-action-typo") || !strings.Contains(got[0], "arg_regex") {
+		t.Errorf("problems %q: want one that names the rule and the key", got)
+	}
+}
+
+// TestPackYAML_StrictDecode_CatchesUnknownMatchKey: Match decodes itself too
+// (it keeps an `action:` that is null), in the form KnownFields does reach
+// through.
+func TestPackYAML_StrictDecode_CatchesUnknownMatchKey(t *testing.T) {
+	const fixture = "name: f\nrules:\n- id: r\n  match: {command_regex: x, comand_prefix: [y]}\n  decision: BLOCK\n"
+	var pack policy.Pack
+	if err := strictDecode([]byte(fixture), &pack); err == nil || !strings.Contains(err.Error(), "comand_prefix") {
+		t.Errorf("strict decode does not report an unknown match key: %v", err)
+	}
 }
 
 // TestPackYAML_StrictDecode_CatchesRuleLevelIntentExclude is the negative

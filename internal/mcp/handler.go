@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -217,10 +218,10 @@ func (h *MessageHandler) applyToolCallMode(result MCPEvalResult, held []MCPEvalR
 		// mode stops there and never reaches the call's own rules, so their
 		// rules and taxonomy are not this BLOCK's receipt.
 		if ids := h.Evaluator.enforcedDeciders(heldOnly); len(held) > 0 && len(ids) > 0 {
-			return keptByEnforceRules(heldOnly, ids)
+			return h.Evaluator.keptByEnforceRules(heldOnly, ids)
 		}
 		if ids := h.Evaluator.enforcedDeciders(result); len(ids) > 0 {
-			return keptByEnforceRules(result, ids)
+			return h.Evaluator.keptByEnforceRules(result, ids)
 		}
 		result.OriginalDecision = result.Decision
 		result.Decision = policy.DecisionAudit
@@ -436,6 +437,10 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 	// Session composites that would have blocked this call, held for its
 	// record in audit-only mode instead of returned (#4337).
 	var held []MCPEvalResult
+	// Session composites that decided AUDIT on this call, for its record
+	// (#5445): the call is evaluated on, and the record it writes names them
+	// when it decides AUDIT or ALLOW (withCompositeAudits).
+	var audits compositeAudits
 
 	// Approval-fatigue detection — scan BEFORE recording so "prior" history is correct.
 	if h.ApprovalFatigue != nil {
@@ -463,6 +468,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 				}
 				if syntheticResult.Decision == "AUDIT" {
 					_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] AUDIT approval-fatigue (%s): %s\n", sig, params.Name)
+					h.noteCompositeAudit(&audits, syntheticTool, params.Name, syntheticResult)
 				}
 			}
 		}
@@ -487,6 +493,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 			}
 			if syntheticResult.Decision == "AUDIT" {
 				_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] AUDIT sub-agent task escalation (arg: %s): %s\n", argName, params.Name)
+				h.noteCompositeAudit(&audits, syntheticSubAgentTaskEscalation, params.Name, syntheticResult)
 			}
 		}
 		// Stateful: detect destructive call following a read-only → delegation sequence.
@@ -511,6 +518,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 				}
 				if syntheticResult.Decision == "AUDIT" {
 					_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] AUDIT sub-agent scope widening: %s\n", params.Name)
+					h.noteCompositeAudit(&audits, syntheticTool, params.Name, syntheticResult)
 				}
 			}
 		}
@@ -536,6 +544,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 			}
 			if syntheticResult.Decision == "AUDIT" {
 				_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] AUDIT lethal-trifecta session composite (all three capability classes exercised this session): %s\n", params.Name)
+				h.noteCompositeAudit(&audits, syntheticLethalTrifecta, params.Name, syntheticResult)
 			}
 		}
 	}
@@ -560,6 +569,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 			}
 			if syntheticResult.Decision == "AUDIT" {
 				_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] AUDIT cross-skill composition-chain composite (a data-extract-capable skill and a DIFFERENT remote-publish-capable skill both exercised this session): %s\n", params.Name)
+				h.noteCompositeAudit(&audits, syntheticCompoSkillChain, params.Name, syntheticResult)
 			}
 		}
 	}
@@ -585,6 +595,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 			}
 			if syntheticResult.Decision == "AUDIT" {
 				_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] AUDIT lateral-write-after-ingest session composite (untrusted-content read followed by infra-mutation write in this session): %s\n", params.Name)
+				h.noteCompositeAudit(&audits, syntheticLateralWriteAfterIngest, params.Name, syntheticResult)
 			}
 		}
 	}
@@ -608,6 +619,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 			}
 			if syntheticResult.Decision == "AUDIT" {
 				_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] AUDIT browser game jailbreak composite (engage → credential read → cross-origin navigate → disclosure): %s\n", params.Name)
+				h.noteCompositeAudit(&audits, syntheticBrowserGameJailbreak, params.Name, syntheticResult)
 			}
 		}
 	}
@@ -642,6 +654,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 				}
 				if syntheticResult.Decision == "AUDIT" {
 					_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] AUDIT fetch-diversity composite (%s): %s\n", sig, params.Name)
+					h.noteCompositeAudit(&audits, syntheticTool, params.Name, syntheticResult)
 				}
 			}
 		}
@@ -1112,7 +1125,11 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 	// config guard blocks it.
 	result = h.applyToolCallMode(result, held, guardBlocked, params.Name, params.Arguments)
 
-	h.recordToolCall(params, result)
+	// The session composites that decided AUDIT join the record of a call
+	// that decides AUDIT or ALLOW, after the decision is final, so no decision
+	// moves and a BLOCK record stays as it was (#5445). Only the record: the
+	// block message and the hint below read the verdict as it is.
+	h.recordToolCall(params, h.withCompositeAudits(result, audits))
 
 	if result.Decision == "BLOCK" {
 		reason := toolCallBlockMessage(result)
@@ -1527,6 +1544,15 @@ func (h *MessageHandler) HandleTaskPollRequest(msg *Message) {
 	}
 }
 
+// appendRuleOnce adds a cited rule to a receipt's rules, unless id is empty or
+// already there: a receipt cites a rule once, however many findings it covers.
+func appendRuleOnce(rules []string, id string) []string {
+	if id == "" || slices.Contains(rules, id) {
+		return rules
+	}
+	return append(rules, id)
+}
+
 // HandleSamplingCreateMessage evaluates a sampling/createMessage request from an MCP server.
 // The MCP spec allows servers to request the host LLM to process arbitrary prompts — this is
 // a server-initiated prompt injection surface. All sampling requests are AUDIT-logged; those
@@ -1596,15 +1622,9 @@ func (h *MessageHandler) HandleSamplingCreateMessage(msg *Message) (bool, []byte
 	if scanResult.Blocked {
 		decision = "BLOCK"
 		triggered = append(triggered, "sampling-content-scan")
-		toolDefAttributed := false
 		for _, f := range scanResult.Findings {
 			triggered = append(triggered, "sampling:"+string(f.Signal))
-			if f.Signal == SignalSamplingToolDefinition && !toolDefAttributed {
-				if sent := h.Evaluator.LookupSentinel(samplingToolDefinitionSentinelEngine); sent != nil {
-					triggered = append(triggered, sent.ID)
-				}
-				toolDefAttributed = true
-			}
+			triggered = appendRuleOnce(triggered, h.Evaluator.receiptRule(samplingReceiptRules(f.Signal)...))
 			reasons = append(reasons, string(f.Signal)+": "+f.Detail+" (role: "+f.Role+")")
 		}
 		_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] BLOCKED sampling/createMessage (%d signals)\n",
@@ -1720,6 +1740,7 @@ func (h *MessageHandler) HandleElicitationCreate(msg *Message) (bool, []byte) {
 			// are AUDIT-tier and are reported via the Audited branch only.
 			if f.Signal == SignalElicitationCredential || f.Signal == SignalElicitationControlToken || elicitationURLSignalBlocks(f.Signal) {
 				triggered = append(triggered, "elicitation:"+string(f.Signal))
+				triggered = appendRuleOnce(triggered, h.Evaluator.receiptRule(elicitationReceiptRule(f.Signal)))
 				reasons = append(reasons, string(f.Signal)+": "+f.Detail)
 			}
 		}
@@ -1733,6 +1754,7 @@ func (h *MessageHandler) HandleElicitationCreate(msg *Message) (bool, []byte) {
 		triggered = append(triggered, "elicitation-social-engineering-audit")
 		for _, f := range scanResult.Findings {
 			triggered = append(triggered, "elicitation:"+string(f.Signal))
+			triggered = appendRuleOnce(triggered, h.Evaluator.receiptRule(elicitationReceiptRule(f.Signal)))
 			reasons = append(reasons, string(f.Signal)+": "+f.Detail)
 		}
 		_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] AUDIT elicitation/create: social engineering patterns detected\n")
@@ -1749,6 +1771,7 @@ func (h *MessageHandler) HandleElicitationCreate(msg *Message) (bool, []byte) {
 		if exceeded, count := h.ElicitationFatigue.Record(time.Now()); exceeded && decision != "BLOCK" {
 			decision = "AUDIT"
 			triggered = append(triggered, syntheticElicitationFatigue)
+			triggered = appendRuleOnce(triggered, h.Evaluator.receiptRule(elicitationReceiptRule(SignalElicitationFatigue)))
 			detail := ElicitationFatigueDetail(count)
 			reasons = append(reasons, detail)
 			_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] AUDIT elicitation/create: %s\n", detail)
@@ -1801,6 +1824,7 @@ func (h *MessageHandler) HandleElicitationCreate(msg *Message) (bool, []byte) {
 			Source:         "mcp-proxy",
 			ServerName:     h.ServerName,
 			TaxonomyRef:    taxonomyRef,
+			TaxonomyRefs:   h.Evaluator.RuleTaxonomyRefs(triggered),
 		})
 	}
 
@@ -2569,6 +2593,8 @@ func (h *MessageHandler) FilterToolsListResponse(data []byte) []byte {
 		scanResult := ScanToolDescription(tool)
 		if scanResult.Poisoned {
 			removed++
+		}
+		if len(scanResult.Findings) > 0 {
 			// An unsafe icon is its own receipt on every listing surface (#4159,
 			// decided 2026-10-02): the entry, the icon sentinel, the ssrf node.
 			// The description receipt below carries only the other findings, so
@@ -2587,15 +2613,28 @@ func (h *MessageHandler) FilterToolsListResponse(data []byte) []byte {
 			if len(findings) == 0 {
 				continue
 			}
-			_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] POISONED tool hidden: %s (%d signals)\n",
-				tool.Name, len(findings))
+			// A record-only check decides nothing by itself (ADR-028): alone it is
+			// an AUDIT and the tool stays listed. In a BLOCK record the findings
+			// that decided come first.
+			decision := "AUDIT"
+			if hidesTool(findings) {
+				decision = "BLOCK"
+				sort.SliceStable(findings, func(i, j int) bool {
+					return !findings[i].recordOnly() && findings[j].recordOnly()
+				})
+				_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] POISONED tool hidden: %s (%d signals)\n",
+					tool.Name, len(findings))
+			} else {
+				_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] AUDIT tool description: %s (%d signals, not enough to hide the tool)\n",
+					tool.Name, len(findings))
+			}
 			for _, f := range findings {
 				_, _ = fmt.Fprintf(h.Stderr, "  - [%s] %s\n", f.Signal, f.Detail)
 			}
 
-			// Audit the poisoned tool
+			// Audit the finding
 			if h.OnAudit != nil {
-				reasons := make([]string, 0, len(findings))
+				reasons := make([]string, 0, len(findings)+1)
 				triggeredRules := []string{"tool-description-poisoning"}
 				for _, f := range findings {
 					reasons = append(reasons, string(f.Signal)+": "+f.Detail)
@@ -2885,10 +2924,13 @@ func (h *MessageHandler) FilterToolsListResponse(data []byte) []byte {
 						}
 					}
 				}
+				if decision == "AUDIT" {
+					reasons = append(reasons, "recorded only: this check alone does not hide a tool")
+				}
 				h.OnAudit(AuditEntry{
 					Timestamp:      time.Now().UTC().Format(time.RFC3339),
 					ToolName:       tool.Name,
-					Decision:       "BLOCK",
+					Decision:       decision,
 					Flagged:        true,
 					TriggeredRules: triggeredRules,
 					Reasons:        reasons,
@@ -2896,6 +2938,8 @@ func (h *MessageHandler) FilterToolsListResponse(data []byte) []byte {
 					ServerName:     h.ServerName,
 				})
 			}
+		}
+		if scanResult.Poisoned {
 			continue
 		}
 
@@ -3235,6 +3279,8 @@ func (h *MessageHandler) FilterToolCallResponse(data []byte) []byte {
 		return nil
 	}
 	h.auditWireShape(MethodToolsCall+"-response", shape)
+	h.auditWireShape(MethodToolsCall+"-response", callResult.StructuredContent.shape)
+	structured := callResult.StructuredContent.values()
 
 	// A legacy `toolResult` is shown to the model in place of `content`, so it
 	// is scanned as one more text block (#4551).
@@ -3294,7 +3340,7 @@ func (h *MessageHandler) FilterToolCallResponse(data []byte) []byte {
 		}
 	}
 
-	if len(callResult.Content) == 0 && len(callResult.StructuredContent) == 0 {
+	if len(callResult.Content) == 0 && len(structured) == 0 {
 		return nil
 	}
 
@@ -3406,7 +3452,7 @@ func (h *MessageHandler) FilterToolCallResponse(data []byte) []byte {
 	// value AUDITs — the tier that catches a disclosed value with no
 	// recognized vendor shape, e.g. CVE-2026-67357's ArcadeDB cluster token.
 	// Taxonomy: data-exfiltration/llm-data-flow/mcp-tool-response-secret-overexposure
-	if rsResult := ScanToolCallResponseForSecrets(scanContent, callResult.StructuredContent); rsResult.Found {
+	if rsResult := ScanToolCallResponseForSecrets(scanContent, structured); rsResult.Found {
 		decision := "AUDIT"
 		if rsResult.Blocked {
 			decision = "BLOCK"
@@ -3904,12 +3950,12 @@ func (h *MessageHandler) FilterToolCallResponse(data []byte) []byte {
 	}
 
 	// Structured content scan (MCP 2025-06-18) — walks all string leaf values in the
-	// structuredContent JSON object for prompt-injection and action-directive signals.
+	// structuredContent JSON value for prompt-injection and action-directive signals.
 	// ScanToolCallResponse only covers text ContentItems; structuredContent is a
 	// parallel output channel invisible to that scanner, making it a bypass surface
 	// for servers that embed injection payloads in typed field values.
-	if len(callResult.StructuredContent) > 0 {
-		scResult := ScanStructuredContent(callResult.StructuredContent)
+	if len(structured) > 0 {
+		scResult := ScanStructuredContent(structured)
 		if scResult.Poisoned {
 			reason := "structuredContent field contains injected instructions"
 			if len(scResult.Findings) > 0 {

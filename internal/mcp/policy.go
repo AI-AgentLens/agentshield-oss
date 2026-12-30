@@ -292,7 +292,18 @@ type MCPEvalResult struct {
 	decidedBy    []string
 	riderRules   int
 	riderReasons int
+
+	// tied are the deciders a tie took from a reading it dropped
+	// (tiedBlock) that this record does not name, each with the reason and,
+	// when the dropped reading's record named that rule alone, the taxonomy
+	// node it had there (#5349). keptByEnforceRules puts a listed one first
+	// on a kept record, so a BLOCK the list kept names the rule that kept
+	// it. Never serialized, and read nowhere else.
+	tied []tiedRule
 }
+
+// tiedRule is one entry of MCPEvalResult.tied.
+type tiedRule struct{ id, reason, node string }
 
 // placeholderRule is one entry of MCPEvalResult.placeholderRules.
 type placeholderRule struct {
@@ -327,8 +338,10 @@ func (e AuditEntry) AllTaxonomyRefs() []string {
 }
 
 // RuleTaxonomyRefs returns the declared taxonomy refs of the loaded rules
-// (tool, sentinel and resource rules) with the given ids, in order. Ids that
-// name no such rule, such as a Go scanner's signal label, are skipped.
+// (tool, sentinel, structural and resource rules) with the given ids, in
+// order. Ids that name no such rule, such as a Go scanner's signal label, are
+// skipped, and so is a structural rule whose node depends on the matched path
+// (TaxonomyFrom): its declared node could be the wrong one.
 //
 // It is the fallback for a proxy audit entry that names its rules but carries
 // no taxonomy (#4734): the description scan, schema drift, rug-pull. It reads
@@ -345,6 +358,11 @@ func (e *PolicyEvaluator) RuleTaxonomyRefs(ruleIDs []string) []string {
 	byID := make(map[string]string)
 	for _, r := range declared.Rules {
 		if r.Taxonomy != "" {
+			byID[r.ID] = r.Taxonomy
+		}
+	}
+	for _, r := range declared.StructuralRules {
+		if r.Taxonomy != "" && r.TaxonomyFrom == "" {
 			byID[r.ID] = r.Taxonomy
 		}
 	}
@@ -401,6 +419,14 @@ type PolicyEvaluator struct {
 	// rule's exclude_when_harness_tool clause may skip it (#5324). Every
 	// other entry point leaves it false.
 	harnessTool bool
+	// recordFor is set only on the view attributeHarnessRead evaluates with:
+	// the harness file tool whose equivalent MCP call is being read. A rule
+	// that excludes that tool by exclude_when is not recorded on its call.
+	recordFor string
+	// memo is set only on the view evaluateWithMemo evaluates through: this
+	// one call's regexMemo, shared by all its readings (#4701). nil runs
+	// every regexp directly.
+	memo *regexMemo
 }
 
 // selfProtectIndex is the lazily built set of self-protection rule ids. It
@@ -580,6 +606,18 @@ func (e *PolicyEvaluator) LookupSentinel(engine string) *MCPRule {
 	return e.SentinelRules[engine]
 }
 
+// receiptRule returns the first of the rule ids that the loaded policy declares
+// with a node, or "" when it declares none. A Go scanner's receipt cites the
+// result, so it never names a rule this install does not have (#5667).
+func (e *PolicyEvaluator) receiptRule(ruleIDs ...string) string {
+	for _, id := range ruleIDs {
+		if len(e.RuleTaxonomyRefs([]string{id})) > 0 {
+			return id
+		}
+	}
+	return ""
+}
+
 // EvaluateToolCall checks a tool call against the MCP policy.
 // Returns the most restrictive matching decision.
 func (e *PolicyEvaluator) EvaluateToolCall(toolName string, arguments map[string]interface{}) MCPEvalResult {
@@ -660,6 +698,17 @@ func (e *PolicyEvaluator) evaluate(toolName string, arguments map[string]interfa
 		}
 	}
 
+	return e.evaluateWithMemo(toolName, arguments, toolDescription, history, newRegexMemo())
+}
+
+// evaluateWithMemo is evaluate after the blocked-tools check, on a view that
+// carries the call's regexMemo: one memo for every reading of this one call,
+// the attribution readings included, dropped when it returns (#4701). memo
+// nil runs every regexp directly; the differential tests compare the two.
+func (e *PolicyEvaluator) evaluateWithMemo(toolName string, arguments map[string]interface{}, toolDescription string, history []RecordedCall, memo *regexMemo) MCPEvalResult {
+	view := *e
+	view.memo = memo
+	e = &view
 	result := e.evaluateReadings(toolName, arguments, toolDescription, history)
 	result = e.foldProtectedPath(result, arguments)
 	result = e.attributeHarnessRead(result, toolName, arguments)
@@ -825,18 +874,22 @@ func (e *PolicyEvaluator) attributeHarnessRead(result MCPEvalResult, toolName st
 			equivArgs["path"] = fp
 		}
 	}
+	view := *e.asMCPServerTool()
 	// Edit carries its payload as new_string; write rules that read the content
 	// look for `content`.
-	if _, has := resolveField(arguments, "content"); !has {
-		if ns, ok := resolveField(arguments, "new_string"); ok {
-			equivArgs["content"] = ns
-		}
+	if _, has := resolveField(arguments, "content"); has {
+		// The call was read as written, so a rule that leaves this tool to its
+		// file-write twin (#4923) has nothing to add. An Edit's new_string is
+		// read only here, so there the rule is still recorded.
+		view.recordFor = toolName
+	} else if ns, ok := resolveField(arguments, "new_string"); ok {
+		equivArgs["content"] = ns
 	}
 	// No description and no history: the equivalence is about the path
 	// alone, so semantic and sequence rules have nothing to say here. The
 	// value readings only, not the #4937 alias readings: the harness call is
 	// out of that change's scope, so what it records stays what main records.
-	equiv := e.asMCPServerTool().evaluateValueReadings(mcpName, equivArgs, "", nil)
+	equiv := view.evaluateValueReadings(mcpName, equivArgs, "", nil)
 	blocks := equiv.Decision == policy.DecisionBlock && len(equiv.TriggeredRules) > 0
 	// #4958 (review C2): a rule the placeholder reading lowered to AUDIT
 	// BLOCKed here on main and was named on this receipt. It still fired, so
@@ -867,7 +920,7 @@ func (e *PolicyEvaluator) attributeHarnessRead(result MCPEvalResult, toolName st
 			continue
 		}
 		out.TriggeredRules = append(out.TriggeredRules, p.id)
-		out.Reasons = append(out.Reasons, fmt.Sprintf("Recorded, not enforced (%s): as %s this call matches the rule %s, which decides AUDIT because every credential value it matched is visibly a placeholder (#4958) — %s", issue, mcpName, p.id, p.reason))
+		out.Reasons = append(out.Reasons, fmt.Sprintf("Recorded, not enforced (%s): as %s this call matches the rule %s, which decides AUDIT because every credential value it matched is visibly a placeholder (#4958) or a plain variable reference (#5562) — %s", issue, mcpName, p.id, p.reason))
 		taxonomy = append(taxonomy, p.taxonomy...)
 	}
 	for _, p := range equiv.fileWriteRules {
@@ -975,11 +1028,14 @@ func (e *PolicyEvaluator) evaluateRules(toolName string, arguments map[string]in
 	for _, rule := range e.policy.StructuralRules {
 		// #5324: skipped for the harness's own tool, before any matcher runs,
 		// exactly as exclude_when skips first inside matchStructuralRule.
-		if excusedAsHarnessTool(rule.Match, e.harnessTool, toolName, arguments) {
+		if excusedAsHarnessTool(rule.Match, e.harnessTool, toolName, arguments, e.memo) {
 			continue
 		}
-		if matchStructuralRule(toolName, arguments, rule) {
-			decision, reason := structuralRuleVerdict(toolName, arguments, rule)
+		if e.recordFor != "" && rule.Match.ExcludeWhen != nil && rule.Match.ExcludeWhen.matchesWith(e.recordFor, arguments, e.memo) {
+			continue
+		}
+		if matchStructuralWith(toolName, arguments, rule.Match, e.memo) {
+			decision, reason := structuralRuleVerdict(toolName, arguments, rule, e.memo)
 			if decision != rule.Decision {
 				result.placeholderRules = append(result.placeholderRules, placeholderRule{rule.ID, reason, structuralRuleTaxonomy(rule, arguments)})
 			}
@@ -1369,7 +1425,7 @@ func (e *PolicyEvaluator) matchRuleFold(toolName string, arguments map[string]in
 			}
 			matched := false
 			for _, valStr := range values {
-				if re.MatchString(valStr) {
+				if e.memo.matchString(re, valStr) {
 					matched = true
 					break
 				}
@@ -1388,7 +1444,7 @@ func (e *PolicyEvaluator) matchRuleFold(toolName string, arguments map[string]in
 	// value satisfies ANY listed pattern. Unlike ArgumentRegexPatterns this
 	// predicate takes no argument name — the whole point is not needing one.
 	if len(m.ArgumentValueRegexAny) > 0 {
-		if !matchAnyArgumentValueRegex(arguments, m.ArgumentValueRegexAny) {
+		if !matchAnyArgumentValueRegex(arguments, m.ArgumentValueRegexAny, e.memo) {
 			return false
 		}
 	}
@@ -1442,10 +1498,10 @@ func (e *PolicyEvaluator) matchRuleFold(toolName string, arguments map[string]in
 	if m.Structural != nil {
 		// #5324: the structural block's exclude_when_harness_tool, read as
 		// on a structural_rules entry.
-		if excusedAsHarnessTool(*m.Structural, e.harnessTool, toolName, arguments) {
+		if excusedAsHarnessTool(*m.Structural, e.harnessTool, toolName, arguments, e.memo) {
 			return false
 		}
-		if !matchStructural(toolName, arguments, *m.Structural) {
+		if !matchStructuralWith(toolName, arguments, *m.Structural, e.memo) {
 			return false
 		}
 		// Structural match counts as a specification

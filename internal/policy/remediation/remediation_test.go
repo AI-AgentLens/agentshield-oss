@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/AI-AgentLens/agentshield/internal/policy"
+	"github.com/AI-AgentLens/agentshield/internal/shellparse"
 )
 
 func TestSuggestForShell_RendersDisableCommand(t *testing.T) {
@@ -199,6 +200,15 @@ func TestSuggestForMCP_KeptBlockHintSkipsSelfProtectRecord_5095(t *testing.T) {
 func TestSelfProtectRuleID_MatchesPolicy(t *testing.T) {
 	if selfProtectRuleID != policy.SelfProtectRuleID {
 		t.Errorf("selfProtectRuleID %q, policy.SelfProtectRuleID %q", selfProtectRuleID, policy.SelfProtectRuleID)
+	}
+}
+
+func TestNestingRuleID_MatchesShellparse(t *testing.T) {
+	if nestingRuleID != shellparse.NestingRuleID {
+		t.Errorf("nestingRuleID %q, shellparse.NestingRuleID %q", nestingRuleID, shellparse.NestingRuleID)
+	}
+	if out := SuggestForShell([]string{nestingRuleID}, "a", false); strings.Contains(out, "rule disable") || !strings.Contains(out, "agentshield check") {
+		t.Errorf("hint offers a rule nothing can disable, or lost the replay line:\n%s", out)
 	}
 }
 

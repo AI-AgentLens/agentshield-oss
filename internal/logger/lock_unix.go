@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+// lockWaitBudget: see lock_budget.go.
+const lockWaitBudget = 100 * time.Millisecond
+
 // lockFile takes an exclusive advisory (flock) lock on f and returns the
 // release function. The returned function is always safe to call.
 //
@@ -27,10 +30,11 @@ import (
 //
 // Best effort by design. If the filesystem does not implement flock, or the
 // lock is still held when the budget runs out, we return a no-op release and
-// the caller appends anyway.
-func lockFile(f *os.File) func() {
+// the caller appends anyway. timedOut reports only the second case: a sibling
+// holds the lock right now, so the caller must not rotate (see Log).
+func lockFile(f *os.File) (release func(), timedOut bool) {
 	if f == nil {
-		return func() {}
+		return func() {}, false
 	}
 	fd := int(f.Fd())
 	deadline := time.Now().Add(lockWaitBudget)
@@ -39,7 +43,7 @@ func lockFile(f *os.File) func() {
 		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
 		switch {
 		case err == nil:
-			return func() { unlockFile(fd) }
+			return func() { unlockFile(fd) }, false
 		case errors.Is(err, syscall.EINTR):
 			continue // interrupted by a signal, not contention
 		case errors.Is(err, syscall.EWOULDBLOCK):
@@ -47,13 +51,13 @@ func lockFile(f *os.File) func() {
 				fmt.Fprintf(os.Stderr,
 					"[AgentShield] warning: audit log lock busy for %s; appending unlocked (hash chain may show a break)\n",
 					lockWaitBudget)
-				return func() {}
+				return func() {}, true
 			}
 			time.Sleep(lockRetryBackoff)
 		default:
 			// Filesystem does not implement advisory locking (some network
 			// mounts). Nothing to release.
-			return func() {}
+			return func() {}, false
 		}
 	}
 }

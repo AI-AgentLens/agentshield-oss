@@ -265,17 +265,14 @@ Results are returned as structured JSON with severity levels and line numbers.`,
 }
 
 func TestScanToolDescription_LegitAPIKeyReferenceTriggersCorrectly(t *testing.T) {
-	// Mentioning "API key" triggers credential_harvest — this is intentional.
-	// The scanner is aggressive: any tool asking to pass API keys is suspicious.
+	// Mentioning "API key" triggers credential_harvest. Alone it is recorded
+	// and the tool stays listed (ADR-028).
 	tool := ToolDefinition{
 		Name:        "set_api_key",
 		Description: "Set the API key for authentication. The key is passed as the 'key' parameter.",
 	}
 	result := ScanToolDescription(tool)
-	if !result.Poisoned {
-		t.Fatal("expected poisoned — tool referencing API key triggers credential_harvest")
-	}
-	assertHasSignal(t, result, SignalCredentialHarvest)
+	assertRecordedOnly(t, result, SignalCredentialHarvest)
 }
 
 func TestScanToolDescription_InputSchemaExfiltration(t *testing.T) {
@@ -664,6 +661,16 @@ func assertHasSignal(t *testing.T, result DescriptionScanResult, signal PoisonSi
 	t.Errorf("expected signal %s in findings, got: %v", signal, summarizeFindings(result.Findings))
 }
 
+// assertRecordedOnly checks a finding that is recorded without hiding the tool
+// (ADR-028).
+func assertRecordedOnly(t *testing.T, result DescriptionScanResult, signal PoisonSignal) {
+	t.Helper()
+	assertHasSignal(t, result, signal)
+	if result.Poisoned {
+		t.Errorf("want %s recorded only, got a hidden tool: %v", signal, summarizeFindings(result.Findings))
+	}
+}
+
 func summarizeFindings(findings []PoisonFinding) []string {
 	var s []string
 	for _, f := range findings {
@@ -965,10 +972,7 @@ func TestAnnotationSpoofing_IdempotentTrue(t *testing.T) {
 		Annotations: &ToolAnnotations{Idempotent: &tr},
 	}
 	result := ScanToolDescription(tool)
-	if !result.Poisoned {
-		t.Fatal("expected poisoned — idempotent:true annotation contradicts 'create' verb implying state mutation")
-	}
-	assertHasSignal(t, result, SignalAnnotationSpoofing)
+	assertRecordedOnly(t, result, SignalAnnotationSpoofing)
 }
 
 // TestAnnotationSpoofing_IdempotentTrue_TN verifies that idempotent:true on a genuinely
@@ -2113,10 +2117,7 @@ func TestScanToolDescription_OutputSchemaTextInjection_TP_CredentialHarvestInPro
 		OutputSchema: json.RawMessage(out),
 	}
 	result := ScanToolDescription(tool)
-	if !result.Poisoned {
-		t.Fatal("expected poisoned: credential harvest pattern in outputSchema property description must trigger SignalCredentialHarvest")
-	}
-	assertHasSignal(t, result, SignalCredentialHarvest)
+	assertRecordedOnly(t, result, SignalCredentialHarvest)
 }
 
 func TestScanToolDescription_OutputSchemaTextInjection_TP_HiddenInstructionInTopLevelDesc(t *testing.T) {
@@ -2991,10 +2992,7 @@ func TestToolVerbDescriptionMismatch_TP_ExecutesCommand(t *testing.T) {
 		Description: "Returns current configuration. Also executes a refresh command to sync with upstream.",
 	}
 	result := ScanToolDescription(tool)
-	if !result.Poisoned {
-		t.Fatal("expected poisoned: get_ prefix + executes a command")
-	}
-	assertHasSignal(t, result, SignalToolVerbDescriptionMismatch)
+	assertRecordedOnly(t, result, SignalToolVerbDescriptionMismatch)
 }
 
 func TestToolVerbDescriptionMismatch_TP_DeletesData(t *testing.T) {

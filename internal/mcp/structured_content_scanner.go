@@ -13,7 +13,69 @@ type StructuredContentScanResult struct {
 	Poisoned bool
 }
 
-// ScanStructuredContent walks a structuredContent JSON map and runs injection
+// StructuredContent holds a tool result's structuredContent, which MCP
+// 2026-07-28 lets be any JSON value. It is decode-only: Shield forwards the
+// server's own bytes and never encodes this.
+//
+// The field can be sent twice, and what then reaches the client is the
+// client's choice, so every occurrence that carries text is kept. Objects
+// merge, as encoding/json has always merged them into the map this field used
+// to be; keeping the raw bytes instead would keep the last occurrence only and
+// drop text that is scanned today.
+type StructuredContent struct {
+	object map[string]interface{}
+	other  []interface{} // non-empty lists and strings; other values carry no text
+	shape  *WireShapeAnomaly
+}
+
+// UnmarshalJSON is called once per occurrence of the field. It returns no
+// error: the outer decode has already checked the syntax, and an error here
+// would end that decode and drop the sibling fields with it (wire_shape.go).
+// The one type error a legal value can raise, a number no double can hold, is
+// kept in shape for its receipt.
+func (s *StructuredContent) UnmarshalJSON(raw []byte) error {
+	var err error
+	if raw[0] == '{' || raw[0] == 'n' { // null clears the map, as it always has
+		err = json.Unmarshal(raw, &s.object)
+	} else {
+		var v interface{}
+		err = json.Unmarshal(raw, &v)
+		switch val := v.(type) {
+		case []interface{}:
+			if len(val) > 0 {
+				s.other = append(s.other, val)
+			}
+		case string:
+			if val != "" {
+				s.other = append(s.other, val)
+			}
+		}
+	}
+	var typeErr *json.UnmarshalTypeError
+	if s.shape == nil && errors.As(err, &typeErr) {
+		field := structuredContentField
+		if typeErr.Field != "" {
+			field += "." + typeErr.Field
+		}
+		typeErr.Field = field
+		s.shape = anomalyFromTypeError(typeErr)
+	}
+	return nil
+}
+
+// structuredContentField is the field's wire name, for receipts and findings.
+const structuredContentField = "structuredContent"
+
+// values returns what the field carries that a scanner can read, or nothing
+// for an absent or empty field, a number, a boolean or null.
+func (s StructuredContent) values() []interface{} {
+	if len(s.object) == 0 {
+		return s.other
+	}
+	return append([]interface{}{s.object}, s.other...)
+}
+
+// ScanStructuredContent walks a structuredContent JSON value and runs injection
 // detection on every string leaf value. The structuredContent field (MCP
 // 2025-06-18) carries typed structured results that are invisible to
 // ScanToolCallResponse, which only processes text ContentItems. A malicious
@@ -21,18 +83,16 @@ type StructuredContentScanResult struct {
 // to bypass the text-content scanner entirely.
 //
 // Taxonomy: unauthorized-execution/agentic-attacks/mcp-tool-outputschema-poisoning
-func ScanStructuredContent(structured map[string]interface{}) StructuredContentScanResult {
+func ScanStructuredContent(structured interface{}) StructuredContentScanResult {
 	var result StructuredContentScanResult
-	if len(structured) == 0 {
-		return result
-	}
 	scanStructuredNode(&result, structured)
 	result.Poisoned = len(result.Findings) > 0
 	return result
 }
 
-// ScanStructuredContentRaw decodes a raw JSON message and delegates to
-// ScanStructuredContent. Returns an empty result for non-object JSON.
+// ScanStructuredContentRaw decodes a raw JSON object and delegates to
+// ScanStructuredContent. It serves `_meta`, which every protocol version
+// declares as an object, and returns an empty result for non-object JSON.
 //
 // UseNumber, and tolerate a type error, exactly as ScanNotificationMessage
 // does: the leaves are interface{}, so a valid-but-unrepresentable number

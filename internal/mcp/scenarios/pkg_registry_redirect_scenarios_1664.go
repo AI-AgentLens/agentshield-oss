@@ -57,11 +57,11 @@ var PkgRegistryRedirectScenarios1664 = []Scenario{
 		Description:      "append_file to ~/.npmrc adding scoped registry redirect — must be flagged (AUDIT)",
 	},
 
-	// pip.conf — still BLOCK from the generated community rule mcp-gen-protected-path-pip
+	// pip.conf — still BLOCK from the community rule mcp-gen-protected-path-pip
 	// which covers **/.pip/** and **/.config/pip/** (auto-generated from shell rules).
-	// The premium mcp-sc-block-pip-conf-write is now AUDIT, but the generated community rule
+	// The premium mcp-sc-block-pip-conf-write is now AUDIT, but the community rule
 	// takes precedence (BLOCK > AUDIT = most_restrictive_wins). Fixing pip.conf writes
-	// to AUDIT requires modifying the generated community rule — tracked as follow-up.
+	// to AUDIT requires modifying the community rule — tracked as follow-up.
 	{
 		ID:               "MCP-TP-1664-005",
 		ToolName:         "write_file",
@@ -277,7 +277,7 @@ var PkgRegistryRedirectScenarios1664 = []Scenario{
 		Category:         "supply-chain/registry-redirect",
 		Description:      "write_file to ~/.npmrc with enterprise scoped registry URL — must NOT be BLOCKED (AUDIT only, issue #1897 regression test)",
 	},
-	// NOTE: pip.conf write_file is still BLOCK from the generated community rule
+	// NOTE: pip.conf write_file is still BLOCK from the community rule
 	// mcp-gen-protected-path-pip (**/.pip/**). Fixing this requires modifying the
 	// generated community pack — tracked as a follow-up to issue #1897.
 }

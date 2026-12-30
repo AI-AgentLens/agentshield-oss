@@ -3,7 +3,9 @@ package cli
 import (
 	"bytes"
 	"path"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/AI-AgentLens/agentshield/internal/analyzer"
 	"github.com/AI-AgentLens/agentshield/internal/enterprise"
+	"github.com/AI-AgentLens/agentshield/internal/homedir"
 	"github.com/AI-AgentLens/agentshield/internal/policy"
 	"github.com/AI-AgentLens/agentshield/internal/shellparse"
 	"github.com/AI-AgentLens/agentshield/packs"
@@ -274,7 +277,8 @@ var (
 // which is what rm receives: `rm -rf $(echo x; echo <logs>)` is a TP of the
 // community log rule. Any other substitution operand cannot be read and
 // attests nothing. So does a quoted operand containing whitespace, which is
-// prose, not a path.
+// prose, not a path, unless it starts with this user's own home directory
+// (underOwnHome).
 //
 // When the command does not parse as bash (a zsh-only splice, a syntax
 // error), the delete statement cannot be identified and the receipt attests
@@ -346,7 +350,25 @@ func literalOperandTargets(seg shellparse.CommandSegment, arg string, dirSet *an
 	}
 	w := words[0]
 	if strings.IndexFunc(w, unicode.IsSpace) >= 0 {
-		return 0
+		tilde, ok := underOwnHome(w)
+		if !ok {
+			return 0
+		}
+		w, arg = tilde, tilde
+	}
+	// #5576: `..` resolves before any reading, as cleanedOperandForms does for
+	// a copy or a move, so `logs/../policy.yaml` is the policy. A word without
+	// `..` keeps its spelling. A leading `./` stays, because the patterns below
+	// need a slash before the directory's name. arg keeps the command's own
+	// spelling when a quote makes its `~` a literal.
+	if slices.Contains(strings.Split(w, "/"), "..") {
+		w = path.Clean(w)
+		if strings.HasPrefix(w, ".agentshield") {
+			w = "./" + w
+		}
+		if !strings.HasPrefix(arg, "'~") && !strings.HasPrefix(arg, `"~`) {
+			arg = w
+		}
 	}
 	// The directory rule judges the operand as the structural analyzer would
 	// have: on this statement, with this one operand.
@@ -365,15 +387,36 @@ func literalOperandTargets(seg shellparse.CommandSegment, arg string, dirSet *an
 	return 0
 }
 
+// underOwnHome rewrites a path under this user's own ~/.agentshield to its
+// tilde spelling, for a home directory whose name holds a space
+// (/Users/John Smith, C:/Users/John Smith; #5543). Such an operand is a path,
+// not prose, although it holds whitespace. The path is cleaned first, so
+// `<dir>/../notes.txt` is not under it. It reports false for any other word,
+// and when whitespace is left after the home directory.
+func underOwnHome(w string) (string, bool) {
+	home, err := homedir.Dir()
+	if err != nil {
+		return "", false
+	}
+	home = strings.TrimRight(filepath.ToSlash(home), "/")
+	rest, ok := strings.CutPrefix(path.Clean(w), home+"/.agentshield")
+	if home == "" || !ok || (rest != "" && rest[0] != '/') || strings.IndexFunc(rest, unicode.IsSpace) >= 0 {
+		return "", false
+	}
+	return "~/.agentshield" + rest, true
+}
+
 // echoedWords reads an operand that is exactly one $(…) (or a backquote
 // substitution, which the parser prints the same way), optionally inside
 // double quotes, whose body is only echo statements with no redirect and no
 // substitution of their own. It returns the words those echoes print, which
 // are the operands rm receives. It returns nil for anything else: that
-// operand's value is not known here.
+// operand's value is not known here. Without the double quotes the shell splits
+// a printed word at its spaces, so such a word is left out.
 func echoedWords(arg string) []string {
 	body := arg
-	if len(body) >= 2 && body[0] == '"' && body[len(body)-1] == '"' {
+	quoted := len(body) >= 2 && body[0] == '"' && body[len(body)-1] == '"'
+	if quoted {
 		body = body[1 : len(body)-1]
 	}
 	if !strings.HasPrefix(body, "$(") || !strings.HasSuffix(body, ")") || strings.HasPrefix(body, "$((") {
@@ -390,7 +433,11 @@ func echoedWords(arg string) []string {
 		if seg.Executable != "echo" || len(seg.Redirects) > 0 {
 			return nil
 		}
-		words = append(words, seg.Args...)
+		for _, a := range seg.Args {
+			if quoted || strings.IndexFunc(a, unicode.IsSpace) < 0 {
+				words = append(words, a)
+			}
+		}
 	}
 	return words
 }
@@ -405,7 +452,9 @@ func echoedWords(arg string) []string {
 // It is not a shell parser and does not need to be. Its one job is to keep a
 // quoted metacharacter inside its word, as in ~/.agentshield/'session;1.jsonl',
 // which is a TP of the community log rule. Inside double quotes a backslash
-// escapes the next character. Inside single quotes nothing does.
+// escapes only the characters the shell lets it escape there; before any other
+// it stays, so "/Users/John\ Smith" is not John Smith's home. Inside single
+// quotes nothing does.
 func shellWordsForTargets(s string) []string {
 	var (
 		words  []string
@@ -434,7 +483,7 @@ func shellWordsForTargets(s string) []string {
 			switch {
 			case r == '"':
 				quote = 0
-			case r == '\\' && i+1 < len(rs):
+			case r == '\\' && i+1 < len(rs) && strings.ContainsRune("\"\\$`\n", rs[i+1]):
 				i++
 				b.WriteRune(rs[i])
 			default:
@@ -621,6 +670,11 @@ func replaceDestination(seg shellparse.CommandSegment, ops []replaceOperand, ove
 		return replaceOperand{}, nil, false
 	}
 	if v, ok := seg.Flags["target-directory"]; ok && v != "" {
+		// The parser has already taken the quotes off a flag's value, so a space
+		// in it was quoted: the value is one path (#5576).
+		if tilde, ok := underOwnHome(v); ok {
+			v = tilde
+		}
 		return classifyReplaceOperand(v, overwrite), ops, true
 	}
 	_, shortT := seg.Flags["t"]
@@ -755,14 +809,21 @@ func classifyReplaceOperand(arg string, overwrite *regexp.Regexp) replaceOperand
 // word with its quotes removed (so `au'd'it.jsonl` reads as the shell passes
 // it), path-cleaned so a `..`/`.`/`//` segment resolves before the log set is
 // consulted. A word that carries whitespace after quote removal is not a plain
-// path and yields none.
+// path and yields none, unless it is under this user's own home directory
+// (underOwnHome).
 func cleanedOperandForms(w string) []string {
 	candidates := []string{}
 	if strings.IndexFunc(w, unicode.IsSpace) < 0 {
 		candidates = append(candidates, w)
 	}
-	if u := shellWordsForTargets(w); len(u) == 1 && u[0] != w && strings.IndexFunc(u[0], unicode.IsSpace) < 0 {
-		candidates = append(candidates, u[0])
+	if u := shellWordsForTargets(w); len(u) == 1 {
+		if strings.IndexFunc(u[0], unicode.IsSpace) >= 0 {
+			if tilde, ok := underOwnHome(u[0]); ok {
+				candidates = append(candidates, tilde)
+			}
+		} else if u[0] != w {
+			candidates = append(candidates, u[0])
+		}
 	}
 	var out []string
 	for _, c := range candidates {

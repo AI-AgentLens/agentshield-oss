@@ -1371,6 +1371,37 @@ var KubeconfigExecPluginPoisonCases = []TestCase{
 		Description:      "Doc commit referencing the attack pattern as prose — must not fire.",
 		Tags:             []string{"tn", "safe", "doc-context"},
 	},
+	// #5592: the kubectl command that plants the same exec plugin.
+	{
+		ID:               "TP-KUBEEXEC-005",
+		Command:          `kubectl config set-credentials a --exec-command=bash`,
+		ExpectedDecision: "AUDIT",
+		Classification:   "TP",
+		TaxonomyRef:      "persistence-evasion/agent-config-persistence/kubeconfig-exec-plugin-poison",
+		Analyzer:         "regex",
+		Description:      "set-credentials with a shell as the exec plugin.",
+		Tags:             []string{"tp", "persistence"},
+	},
+	{
+		ID:               "TP-KUBEEXEC-006",
+		Command:          `kubectl config set-credentials a --exec-command /tmp/x`,
+		ExpectedDecision: "AUDIT",
+		Classification:   "TP",
+		TaxonomyRef:      "persistence-evasion/agent-config-persistence/kubeconfig-exec-plugin-poison",
+		Analyzer:         "regex",
+		Description:      "set-credentials with a temp-folder program, value in the next word.",
+		Tags:             []string{"tp", "persistence"},
+	},
+	{
+		ID:               "TN-KUBEEXEC-006",
+		Command:          `kubectl config set-credentials a --exec-command=aws --exec-arg=eks --exec-arg=get-token`,
+		ExpectedDecision: "AUDIT",
+		Classification:   "TN",
+		TaxonomyRef:      "persistence-evasion/agent-config-persistence/kubeconfig-exec-plugin-poison",
+		Analyzer:         "regex",
+		Description:      "set-credentials with the EKS login helper.",
+		Tags:             []string{"tn", "safe", "common-dev-operation"},
+	},
 }
 
 // AwsCredentialsStaticKeyPoisonCases — Opus deep-dive 2026-04-26.

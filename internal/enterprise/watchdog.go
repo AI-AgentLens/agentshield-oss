@@ -113,11 +113,11 @@ func watchdogTick(configDir string, t *watchdogTracker, log func(logger.AuditEve
 //
 // The test is hookentry.HookFile.Present for each file's shape: off Windows
 // exactly this substring. On Windows it also accepts the
-// `C:\...\agentshield.exe hook` that Gemini, Codex and Copilot setup write
-// there, which the substring misses, so every pass reported their hooks as
-// disabled (#5066). It accepts that command only as the command of a hook
-// under the event setup writes, and only while the program it names is a
-// file (#5072 pass 2).
+// `C:\...\agentshield.exe hook` that Gemini and Codex setup write there, which
+// the substring misses, so every pass reported their hooks as disabled
+// (#5066), and Copilot's PowerShell command (#5067). It accepts such a command
+// only as the command of a hook under the event setup writes, and only while
+// the program it names is a file (#5072 pass 2).
 const hookCommandMarker = hookentry.HookCommand
 
 func checkHookFiles() []WatchdogCheck {

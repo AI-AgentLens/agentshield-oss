@@ -14,6 +14,9 @@
 // over than the rule's own minimum key length, is positive evidence that the
 // value is not a key. Every secret scanner's test suite needs such fixtures.
 //
+// A quoted value that is, whole, one plain variable reference
+// (${ANTHROPIC_API_KEY}) reads as a placeholder too: reference.go, #5562.
+//
 // The definition, exactly:
 //
 //   - the body is the value after its provider prefix;
@@ -270,9 +273,12 @@ func (c *Capture) Classify(s string, skip func(start, end int) bool) (matched, k
 }
 
 // placeholderMatch reports whether match m's body is a placeholder, and
-// where the body starts. Three readings, each counting a doubtful case as
+// where the body starts. Four readings, each counting a doubtful case as
 // key material:
 //
+//   - A group that is a whole quoted value and one plain variable reference
+//     is a placeholder (quotedReference, #5562). Every other reference-like
+//     text falls through to the readings below.
 //   - A group that holds a whole value (it starts the match, or follows a
 //     quote, `=`, `:` or whitespace) loses one provider prefix
 //     (TrimProviderPrefix).
@@ -292,6 +298,9 @@ func (c *Capture) placeholderMatch(s string, m []int) (bodyStart int, placeholde
 		a, b := m[2*i], m[2*i+1]
 		if a < 0 {
 			continue
+		}
+		if quotedReference(s, a, b) {
+			return a, true
 		}
 		body := s[a:b]
 		extra := 0

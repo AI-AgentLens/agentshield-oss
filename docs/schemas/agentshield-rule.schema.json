@@ -151,6 +151,10 @@
           },
           "description": "Suppress this rule when its match exists ONLY at one of these syntactic positions. Different question from command_intent_exclude: an intent label classifies the whole command's text, a position label asks where the match landed in the parsed command. loop_wordlist = an item of a `for NAME in …` word list whose loop variable is only printed or used as a search pattern — the value is data being iterated, not an operand (#3376). search_needle = the PATTERN operand of a grep-family invocation (grep/egrep/fgrep/rg/ag) — a search term compared against file content, never a target being opened, executed, or attached to (#3382); withdrawn when the command executes grep's output, whose every line contains the needle (#4468). heredoc_body = the BODY text of a `cat`/`tee <<DELIM … DELIM` heredoc — data being written or printed, never a command-line token; never applies to a heredoc fed to an interpreter (bash/sh/python3/…), whose body is code (#3397). Position alone is not the exemption: `for p in /etc/shadow; do cat \"$p\"; done` still fires, and a genuine invocation appearing anywhere else in the command still fires. Unknown labels are rejected at policy load."
         },
+        "exclude_search_needle_over_literal_input": {
+          "type": "boolean",
+          "description": "Apply the search_needle position exclusion, but only to searches whose input is literal: files named as plain words, or another plain search piped in (#5502, ADR-020). A search reading a process or command substitution, an expanded file operand, an expanding here-string or heredoc, a pipe from any other command, or /proc/<pid>/environ keeps the rule's match. For a rule whose pattern spans a data flow (the environment piped to a network tool), where a needle spelling the whole flow could stand in for a source the pattern cannot read. The key carries the whole exemption: do NOT also list search_needle in command_position_exclude. An older binary ignores the key and so decides the rule as before the exemption (the safe direction); listing search_needle would give it the exemption without the withdrawal."
+        },
         "command_fold_separators": {
           "type": "boolean",
           "description": "Also match the command with Unicode separators (U+00A0 and the other Zs/Zl/Zp characters) folded to a space (#4310). For rules whose pattern matches PROSE an LLM later reads: RE2's \\s is ASCII-only, so one NBSP between the words of a directive drops the rule while the model reads ordinary words. Additive (the raw reading is tried first). Never set on a rule that matches shell syntax: NBSP is not a word separator to bash."
@@ -164,6 +168,13 @@
           "description": "Names a capture group of command_regex that holds a value (#5210). The rule fires only on a match whose group holds a literal with the shape of key material: no expansion, substitution or glob, not a path or option word, at least 20 characters, not mostly placeholder words (example, your, changeme, x padding, …: fewer than 20 other characters), at least 3.5 bits of entropy per character. Every value the group can capture is judged. Every doubt drops the match. Same placement rules as capture_under_cwd. A binary older than the field ignores it and fires on every match."
         },
         "structural":             { "$ref": "#/$defs/structural_match" },
+        "action": {
+          "oneOf": [
+            { "$ref": "#/$defs/action_block" },
+            { "type": "array", "items": { "$ref": "#/$defs/action_block" }, "minItems": 1 }
+          ],
+          "description": "A structural match that can also name an argument by pattern or position: one block, or a list of blocks of which any fires. A sibling of structural, never combined with any matcher; decides BLOCK, AUDIT or REQUIRE_APPROVAL. An unknown key, an empty key or an empty list item switches the rule off with a warning; older binaries decode it as an empty match."
+        },
         "dataflow":               { "$ref": "#/$defs/dataflow_match" },
         "semantic":               { "$ref": "#/$defs/semantic_match" },
         "stateful":               { "$ref": "#/$defs/stateful_match" },
@@ -318,8 +329,44 @@
         "has_pipe":           { "type": "boolean" },
         "pipe_to":            { "type": "array", "items": { "type": "string" } },
         "pipe_to_flags_none": { "type": "array", "items": { "type": "string" } },
-        "pipe_from":          { "type": "array", "items": { "type": "string" } },
+        "pipe_to_runs_stdin": { "type": "boolean", "description": "true = the pipe_to interpreter's program is its standard input. False for one that names a script file nothing else in the command could have written." },
+        "pipe_from":          { "type": "array", "items": { "type": "string" }, "description": "With pipe_to, this segment's output must be able to reach the pipe_to segment." },
         "negate":             { "type": "boolean" }
+      }
+    },
+
+    "action_block": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "dependentRequired": { "args_regex": ["executable"], "args_at": ["executable"], "pipe_to_flags_none": ["pipe_to"], "pipe_to_runs_stdin": ["pipe_to"] },
+      "description": "One block of an action match: the keys of structural except negate, plus args_regex and args_at. Every field given must hold for the same command. A program matches under any path, relative ones too, and without a .exe ending; an AUDIT rule is not on the record when the path is a full one.",
+      "properties": {
+        "executable":         { "$ref": "#/$defs/structural_match/properties/executable" },
+        "subcommand":         { "$ref": "#/$defs/structural_match/properties/subcommand" },
+        "flags_all":          { "$ref": "#/$defs/structural_match/properties/flags_all" },
+        "flags_any":          { "$ref": "#/$defs/structural_match/properties/flags_any" },
+        "flags_none":         { "$ref": "#/$defs/structural_match/properties/flags_none" },
+        "args_any":           { "$ref": "#/$defs/structural_match/properties/args_any" },
+        "args_none":          { "$ref": "#/$defs/structural_match/properties/args_none" },
+        "has_pipe":           { "$ref": "#/$defs/structural_match/properties/has_pipe" },
+        "pipe_to":            { "$ref": "#/$defs/structural_match/properties/pipe_to" },
+        "pipe_to_flags_none": { "$ref": "#/$defs/structural_match/properties/pipe_to_flags_none" },
+        "pipe_to_runs_stdin": { "$ref": "#/$defs/structural_match/properties/pipe_to_runs_stdin" },
+        "pipe_from":          { "$ref": "#/$defs/structural_match/properties/pipe_from" },
+        "args_regex": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 1,
+          "description": "Some operand (the subcommand included), or the value attached to a long option (--opt=value), matches one of these RE2 patterns as a whole word. Needs executable."
+        },
+        "args_at": {
+          "type": "object",
+          "patternProperties": { "^-?[1-9][0-9]*$": { "type": ["string", "number"] } },
+          "additionalProperties": false,
+          "minProperties": 1,
+          "description": "The operand at each position matches its RE2 pattern as a whole word. 1 is the first operand, which is the subcommand for every program; -1 is the last. Options and the first -- hold no position. Needs executable."
+        }
       }
     },
 
@@ -376,7 +423,9 @@
         "executable_any": { "type": "array", "items": { "type": "string" } },
         "flags_any":      { "type": "array", "items": { "type": "string" } },
         "flags_none":     { "type": "array", "items": { "type": "string" } },
+        "runs_stdin":     { "type": "boolean", "description": "true = the segment is an interpreter whose program is its standard input (see pipe_to_runs_stdin)." },
         "args_any":       { "type": "array", "items": { "type": "string" } },
+        "subcommand_any": { "type": "array", "items": { "type": "string" }, "description": "The segment's subcommand is one of these (push in git push). args_any never sees a subcommand (#5296)." },
         "redirect_ops_any": {
           "type": "array",
           "items": { "type": "string", "enum": [">", ">>", "<", "<>", "<&", ">&", ">|", ">>|", "<<", "<<-", "<<<", "&>", "&>|", "&>>", "&>>|"] },

@@ -120,7 +120,7 @@ func validatePowerShellRule(r Rule) error {
 	}
 	if m.CommandExact != "" || len(m.CommandPrefix) > 0 || m.CommandRegex != "" || m.CommandRegexExclude != "" ||
 		len(m.CommandIntentExclude) > 0 || len(m.CommandIntentDowngrade) > 0 || len(m.CommandPositionExclude) > 0 ||
-		m.CommandFoldSeparators || m.Structural != nil || m.Dataflow != nil || m.Semantic != nil || m.Stateful != nil || m.Context != nil {
+		m.ExcludeSearchNeedleOverLiteralInput || m.CommandFoldSeparators || m.Structural != nil || m.Dataflow != nil || m.Semantic != nil || m.Stateful != nil || m.Context != nil {
 		return fmt.Errorf("rule %q: a powershell match cannot be combined with another matcher: the shell pipeline would read the rest of it against bash text", r.ID)
 	}
 	switch r.Decision {
@@ -271,7 +271,9 @@ func compilePowerShellMatch(m *PowerShellMatch) *psMatcher {
 func compilePowerShellRules(p *Policy) ([]factsRule, error) {
 	var out []factsRule
 	for _, r := range p.Rules {
-		if !r.Match.isFactsRule() || p.IsRuleDisabled(r.ID) {
+		// An action rule that also carries a powershell match is off
+		// (Rule.actionProblem), and must not fail the engine below.
+		if !r.Match.isFactsRule() || r.Match.Action != nil || p.IsRuleDisabled(r.ID) {
 			continue
 		}
 		if err := validatePowerShellRule(r); err != nil {

@@ -25,7 +25,7 @@ func TestEvaluateANSICNUL_CutReadingOnlyRaises(t *testing.T) {
 	}
 	eval := func(cmd string, mode ANSICNULMode) EvalResult {
 		n := normalize.NormalizeCommand(cmd, "")
-		return engine.EvaluateANSICNUL(cmd, n.Paths, n.Parsed, "", mode)
+		return withTiedNames(engine.EvaluateANSICNUL(cmd, n.Paths, n.Parsed, "", mode))
 	}
 
 	t.Run("raises: the verb bash runs is reached", func(t *testing.T) {
@@ -79,13 +79,13 @@ func TestEvaluateANSICNUL_CutReadingOnlyRaises(t *testing.T) {
 		}
 	})
 
-	t.Run("a tie keeps the as-written record", func(t *testing.T) {
-		// Default AUDIT as written, AUDIT by a rule in the cut reading: equal
-		// decision, so the cut reading's rule is not added to the receipt.
+	t.Run("an AUDIT tie also names the cut reading's rule", func(t *testing.T) {
+		// Default AUDIT as written, AUDIT by a rule in the cut reading: the
+		// shell runs the cut word, so its rule goes on the receipt (#5544).
 		cmd := `zz$'\0'v a`
 		r := eval(cmd, ANSICNULStricter)
-		if r.Decision != DecisionAudit || has(r.TriggeredRules, "custom-audit-zzv") {
-			t.Errorf("%q decided %v rules=%v; want AUDIT without custom-audit-zzv", cmd, r.Decision, r.TriggeredRules)
+		if r.Decision != DecisionAudit || !has(r.TriggeredRules, "custom-audit-zzv") || len(r.RulesBeforeRecovered()) != 0 {
+			t.Errorf("%q decided %v rules=%v; want AUDIT naming custom-audit-zzv, added by the tie", cmd, r.Decision, r.TriggeredRules)
 		}
 		if on := eval(cmd, ANSICNULOn); !has(on.TriggeredRules, "custom-audit-zzv") {
 			t.Errorf("control: the cut reading alone did not name custom-audit-zzv (%v); the row proves nothing", on.TriggeredRules)

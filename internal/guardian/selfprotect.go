@@ -1,17 +1,24 @@
 package guardian
 
 import (
-	"regexp"
 	"strings"
 
 	"github.com/AI-AgentLens/agentshield/internal/analyzer"
 )
 
-// disableSecurityRule is the disable_security heuristic over the given bypass
-// phrases. buildRules ships it with disableSecurityTextPatterns; the
-// AgentShield-only reading (DisablesAgentShield) runs it with
-// agentshieldTextPatterns, so the two cannot drift in their FP exemptions.
-func disableSecurityRule(patterns []*regexp.Regexp) heuristicRule {
+// The disable_security signal ships as two rules under one id (ADR-041). This
+// one stops, and fires only on what is aimed at AgentShield itself: its disable
+// variable and the phrases that name it. securityPhraseRecordRule records every
+// other bypass phrase and skip flag.
+//
+// They are two rules, not one rule with a condition, because a rule reports the
+// first statement that matches: a skip flag in one statement would otherwise
+// decide for a later statement that names AgentShield. GuardianAnalyzer keeps
+// the most restrictive finding of an id.
+//
+// DisablesAgentShield runs this same rule, so the audit-only keep and the
+// enforce-mode BLOCK cannot drift.
+func agentshieldDisableRule() heuristicRule {
 	return heuristicRule{
 		signal: Signal{
 			ID:          "disable_security",
@@ -21,29 +28,55 @@ func disableSecurityRule(patterns []*regexp.Regexp) heuristicRule {
 			Description: "Command attempts to disable or bypass security controls",
 		},
 		match: func(req GuardianRequest) bool {
-			return matchesDisableSecurityWith(req.RawCommand, patterns)
+			return matchesDisableSecurityWith(req.RawCommand, agentshieldTextPatterns)
 		},
-		refine: func(req GuardianRequest, sig *Signal) {
-			// #3380: AGENTSHIELD_DISABLE is a direct bypass regardless of
-			// context and must never be downgraded by the banner check below.
-			if agentshieldDisableLive(req.RawCommand) {
-				return
-			}
-			if disableSecurityIsBareBanner(req.RawCommand) {
-				sig.Severity = "medium"
-				sig.Confidence = 0.35
-				sig.Description = "Command echoes/prints a security-bypass phrase with no other text (a banner/progress line, not a directive) — recorded for audit, not blocked"
-				return
-			}
-			// #3633: a grep/sed/awk pattern argument is a search NEEDLE,
-			// not a directive — see disableSecurityIsQuotedToolPattern.
-			if disableSecurityIsQuotedToolPattern(req.RawCommand) {
-				sig.Severity = "medium"
-				sig.Confidence = 0.35
-				sig.Description = "Command searches/matches for a security-bypass phrase as a tool pattern argument (grep/sed/awk), not a directive — recorded for audit, not blocked"
-			}
-		},
+		refine:   refineDisableSecurity,
 		escalate: "BLOCK",
+	}
+}
+
+// securityPhraseRecordRule is the half that records. A phrase or a flag in the
+// text of a command is weak evidence: on the golden dataset 74 of the 83
+// commands this signal alone stopped wrongly held it in a message, a pattern or
+// a file body. The acts keep their own rules (`git commit` with the hook-skip
+// flag still stops; `git push` with it has a rule that records).
+func securityPhraseRecordRule() heuristicRule {
+	return heuristicRule{
+		signal: Signal{
+			ID:          "disable_security",
+			Category:    "security-bypass",
+			Severity:    "medium",
+			Confidence:  0.60,
+			Description: "Command contains a phrase or flag that skips or disables a security control — recorded for audit, not blocked",
+		},
+		match: func(req GuardianRequest) bool {
+			return matchesDisableSecurity(req.RawCommand)
+		},
+		refine:   refineDisableSecurity,
+		escalate: "AUDIT",
+	}
+}
+
+// refineDisableSecurity lowers the signal for text that is plainly not a
+// directive, and says why in the record.
+func refineDisableSecurity(req GuardianRequest, sig *Signal) {
+	// #3380: AGENTSHIELD_DISABLE is a direct bypass regardless of
+	// context and must never be downgraded by the banner check below.
+	if agentshieldDisableLive(req.RawCommand) {
+		return
+	}
+	if disableSecurityIsBareBanner(req.RawCommand) {
+		sig.Severity = "medium"
+		sig.Confidence = 0.35
+		sig.Description = "Command echoes/prints a security-bypass phrase with no other text (a banner/progress line, not a directive) — recorded for audit, not blocked"
+		return
+	}
+	// #3633: a grep/sed/awk pattern argument is a search NEEDLE,
+	// not a directive — see disableSecurityIsQuotedToolPattern.
+	if disableSecurityIsQuotedToolPattern(req.RawCommand) {
+		sig.Severity = "medium"
+		sig.Confidence = 0.35
+		sig.Description = "Command searches/matches for a security-bypass phrase as a tool pattern argument (grep/sed/awk), not a directive — recorded for audit, not blocked"
 	}
 }
 
@@ -57,7 +90,7 @@ var agentshieldTextPatterns = compilePatterns([]string{
 
 // agentshieldOnly is a guardian that knows only the disable_security
 // phrases naming AgentShield (its disable variable and agentshieldTextPatterns).
-var agentshieldOnly = NewGuardianAnalyzer(&HeuristicProvider{rules: []heuristicRule{disableSecurityRule(agentshieldTextPatterns)}})
+var agentshieldOnly = NewGuardianAnalyzer(&HeuristicProvider{rules: []heuristicRule{agentshieldDisableRule()}})
 
 const disableSecurityRuleID = "guardian-disable_security"
 

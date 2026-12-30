@@ -9,6 +9,7 @@ import (
 
 	"github.com/AI-AgentLens/agentshield/internal/analyzer/testdata"
 	"github.com/AI-AgentLens/agentshield/internal/normalize"
+	"github.com/AI-AgentLens/agentshield/internal/ossbuild"
 	"github.com/AI-AgentLens/agentshield/internal/pathnorm"
 	"github.com/AI-AgentLens/agentshield/internal/policy"
 )
@@ -155,21 +156,47 @@ var caseFoldRank = map[policy.Decision]int{
 // Ratchet DOWN: an entry that stops leaking fails the test until removed, so
 // this list is always exactly the open gap. 10 entries of 2,241 variants at
 // measurement (2026-10-05); with the fold off the same sweep leaks 1,191.
+// The six ~/.azure/accessTokens.json rows closed when #5458 made that file a
+// protected path (2026-12-20); 4 remain.
 var caseFoldKnownGaps = map[string]bool{
+	"TP-SEC-BLOCK-CHROME-LOGIN-003|title":  true,
+	"TP-SEC-BLOCK-CHROME-LOGIN-003|upper":  true,
+	"sec-block-chrome-login-db/TP-2|title": true,
+	"sec-block-chrome-login-db/TP-2|upper": true,
+}
+
+// caseFoldKnownGapsCommunityOnly leak only in the published OSS tree. The
+// case-insensitive protection of ~/.azure/accessTokens.json is the premium
+// protected path (#5458, packs/premium/secrets-pii-advanced.yaml); the
+// community rule matches the exact spelling only. ADR-008: the community tier
+// is kept, not grown.
+var caseFoldKnownGapsCommunityOnly = map[string]bool{
 	"TP-CLOUDCRED-003|one":                       true,
 	"TP-CLOUDCRED-003|title":                     true,
 	"TP-CLOUDCRED-003|upper":                     true,
 	"sec-block-cloud-cred-structural/TP-2|one":   true,
 	"sec-block-cloud-cred-structural/TP-2|title": true,
 	"sec-block-cloud-cred-structural/TP-2|upper": true,
-	"TP-SEC-BLOCK-CHROME-LOGIN-003|title":        true,
-	"TP-SEC-BLOCK-CHROME-LOGIN-003|upper":        true,
-	"sec-block-chrome-login-db/TP-2|title":       true,
-	"sec-block-chrome-login-db/TP-2|upper":       true,
+}
+
+// caseFoldGaps is the open gap for this build: the community-only rows count
+// only when packs/premium is absent.
+func caseFoldGaps() map[string]bool {
+	gaps := map[string]bool{}
+	for k := range caseFoldKnownGaps {
+		gaps[k] = true
+	}
+	if !ossbuild.PremiumPacksPresent() {
+		for k := range caseFoldKnownGapsCommunityOnly {
+			gaps[k] = true
+		}
+	}
+	return gaps
 }
 
 func TestCaseFoldCredentialPathParity(t *testing.T) {
 	engine, _ := blockingBaseline(t)
+	gaps := caseFoldGaps()
 	decide := func(cmd string, mode policy.CaseFoldMode) policy.EvalResult {
 		n := normalize.NormalizeCommand(cmd, "")
 		return engine.EvaluateCaseFold(cmd, n.Paths, n.Parsed, "", mode)
@@ -198,7 +225,7 @@ func TestCaseFoldCredentialPathParity(t *testing.T) {
 			key := p.id + "|" + v.name
 			if caseFoldRank[got.Decision] < caseFoldRank[canon.Decision] {
 				leaks++
-				if caseFoldKnownGaps[key] {
+				if gaps[key] {
 					stillOpen[key] = true
 				} else {
 					unexpected = append(unexpected, fmt.Sprintf("%s: %s -> %s : %s", key, canon.Decision, got.Decision, variant))
@@ -236,7 +263,7 @@ func TestCaseFoldCredentialPathParity(t *testing.T) {
 			"On APFS/NTFS the variant opens the same file. Fix the fold, or — only if the canonical spelling is itself mixed-case — add the key to caseFoldKnownGaps with the reason.\n%s",
 			len(unexpected), joinLines(unexpected))
 	}
-	for key := range caseFoldKnownGaps {
+	for key := range gaps {
 		if !stillOpen[key] {
 			t.Errorf("known gap %q no longer leaks — remove it from caseFoldKnownGaps (ratchet down)", key)
 		}
@@ -386,7 +413,7 @@ func TestCaseFoldParityRegexFallback(t *testing.T) {
 			}
 			evaluated++
 			key := p.id + "|" + v.name
-			if got := decide(variant, policy.CaseFoldStricter); got != policy.DecisionBlock && !caseFoldKnownGaps[key] {
+			if got := decide(variant, policy.CaseFoldStricter); got != policy.DecisionBlock && !caseFoldGaps()[key] {
 				unexpected = append(unexpected, fmt.Sprintf("%s: BLOCK -> %s : %s", key, got, variant))
 			}
 			if decide(variant, policy.CaseFoldOff) != policy.DecisionBlock {

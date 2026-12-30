@@ -16,7 +16,7 @@
 // Classify is Claude Code's check. The Windsurf, Cursor, Gemini, Codex and
 // Copilot recognisers use MatchesHookCommand and HookFile, which keep the
 // looser tests those surfaces always had and add only the Windows command
-// (#5066). On Windows, Classify's shell form adds only the forward-slash
+// (#5066) and, for Copilot, the PowerShell command (#5067). On Windows, Classify's shell form adds only the forward-slash
 // spelling, the one Claude Code's Git Bash can start.
 //
 // Each test comes in two strengths. Classify, MatchesHookCommand and
@@ -46,7 +46,8 @@ const (
 	// Subcommand is the one argument an exec-form entry must pass.
 	Subcommand = "hook"
 	// HookCommand is the two-word command the Windsurf and Cursor templates
-	// write, and the suffix of the one Codex, Gemini CLI and Copilot CLI get.
+	// write, and the suffix of the one Codex, Gemini CLI and, off Windows,
+	// Copilot CLI get.
 	HookCommand = BinaryName + " " + Subcommand
 )
 
@@ -180,8 +181,8 @@ func isWindowsShellHookCommand(cmd string) bool {
 // isWindowsHookCommand reports whether cmd is exactly the command setup
 // writes on Windows, `<binPath> hook`, where binPath is the absolute path
 // exec.LookPath or os.Executable returns there, with backslashes (Codex,
-// Gemini CLI, Copilot CLI) or, for Claude Code's shell form, forward slashes
-// (#5066). Claude Code's shell form accepts only the forward-slash spelling
+// Gemini CLI, and Copilot CLI before #5067) or, for Claude Code's shell form,
+// forward slashes (#5066). Claude Code's shell form accepts only the forward-slash spelling
 // (isWindowsShellHookCommand).
 //
 // It is a structural test, not a wider suffix, so `echo C:\x\agentshield.exe
@@ -204,20 +205,29 @@ func isWindowsShellHookCommand(cmd string) bool {
 //
 // A path with a space or one of those characters is not recognised, as on
 // POSIX, where such a path is split by the shell. setup writes it unquoted
-// all the same. Which shell runs it was measured for Claude Code only (Git
-// Bash); for Codex, Gemini CLI and Copilot CLI it is not measured (#5066).
+// all the same. Which shell runs it was measured for Claude Code (Git Bash)
+// and Copilot CLI (bash, #5067, so setup writes PowerShellCommand there now);
+// for Codex and Gemini CLI it is not measured (#5066).
 func isWindowsHookCommand(cmd string) bool {
 	prog, ok := strings.CutSuffix(cmd, " "+Subcommand)
-	if !ok || len(prog) < 3 {
-		return false
-	}
-	if !isASCIILetter(prog[0]) || prog[1] != ':' || (prog[2] != '\\' && prog[2] != '/') {
+	if !ok || !isWindowsBinaryPath(prog) {
 		return false
 	}
 	for _, r := range prog[3:] {
 		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune(`\/._-~`, r) {
 			return false
 		}
+	}
+	return true
+}
+
+// isWindowsBinaryPath reports whether prog is a drive letter, a colon, a
+// separator and a path whose last element is ASCII and names the binary as
+// isExecProgramOn reads it on Windows. It says nothing about the characters
+// in between.
+func isWindowsBinaryPath(prog string) bool {
+	if len(prog) < 3 || !isASCIILetter(prog[0]) || prog[1] != ':' || (prog[2] != '\\' && prog[2] != '/') {
+		return false
 	}
 	base := prog[strings.LastIndexAny(prog, `/\`)+1:]
 	for i := 0; i < len(base); i++ {
@@ -229,6 +239,101 @@ func isWindowsHookCommand(cmd string) bool {
 }
 
 func isASCIILetter(b byte) bool { return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' }
+
+// The text PowerShellCommand puts around the program.
+const (
+	powerShellHead = "$LASTEXITCODE = $null; & '"
+	powerShellTail = "' " + Subcommand + "; if ($null -eq $LASTEXITCODE) { exit 1 }; exit $LASTEXITCODE"
+)
+
+// PowerShellCommand is the hook command for the binary at binPath as
+// PowerShell source (#5067):
+//
+//	$LASTEXITCODE = $null; & '<binPath>' hook; if ($null -eq $LASTEXITCODE) { exit 1 }; exit $LASTEXITCODE
+//
+// Why each part is there:
+//
+//   - Single quotes make the path one literal word, so a space is safe and
+//     nothing in it expands. A single quote in the path is doubled.
+//     PowerShell also ends such a string at a curly single quote, so those
+//     are doubled too.
+//   - `exit $LASTEXITCODE` passes the hook's own exit code on. Without it
+//     PowerShell exits 1 for every failure, and the harness loses the exit 2
+//     that means "blocked".
+//   - A program that cannot be started leaves $LASTEXITCODE unset, and
+//     `exit $null` is exit 0, which Copilot CLI reads as "allow". So an unset
+//     code is exit 1, a refusal, as the "bash" form gives off Windows.
+//   - $LASTEXITCODE is cleared first, because a PowerShell profile that ran a
+//     program would leave that program's code there. Copilot CLI 1.0.93 starts
+//     PowerShell without a profile on macOS; on Windows it is not measured.
+//
+// $ErrorActionPreference is not used: under Windows PowerShell 5.1, "Stop" can
+// turn a program's stderr text into an error.
+func PowerShellCommand(binPath string) string {
+	var sb strings.Builder
+	for _, r := range binPath {
+		sb.WriteRune(r)
+		if isPowerShellSingleQuote(r) {
+			sb.WriteRune(r)
+		}
+	}
+	return powerShellHead + sb.String() + powerShellTail
+}
+
+// PowerShellProgram is the inverse of PowerShellCommand: the program cmd
+// names, when cmd is exactly what PowerShellCommand writes for it. One quote
+// that is not doubled ends the string early in PowerShell, so such a text is
+// some other command and is refused.
+func PowerShellProgram(cmd string) (string, bool) {
+	body, ok := strings.CutPrefix(cmd, powerShellHead)
+	if !ok {
+		return "", false
+	}
+	body, ok = strings.CutSuffix(body, powerShellTail)
+	if !ok || body == "" {
+		return "", false
+	}
+	var sb strings.Builder
+	runes := []rune(body)
+	for i := 0; i < len(runes); i++ {
+		if isPowerShellSingleQuote(runes[i]) {
+			if i+1 == len(runes) || runes[i+1] != runes[i] {
+				return "", false
+			}
+			i++
+		}
+		sb.WriteRune(runes[i])
+	}
+	return sb.String(), true
+}
+
+// isPowerShellSingleQuote reports whether PowerShell reads r as a single
+// quote: the ASCII one, or U+2018, U+2019, U+201A or U+201B.
+func isPowerShellSingleQuote(r rune) bool { return r == '\'' || ('\u2018' <= r && r <= '\u201b') }
+
+// isWindowsPowerShellCommand reports whether cmd is what PowerShellCommand
+// writes for the agentshield binary at an absolute Windows path, and that
+// isFile accepts the program. The path may hold a space or any other
+// character a Windows file name can: inside the quotes none is special.
+func isWindowsPowerShellCommand(cmd string, isFile func(string) bool) bool {
+	prog, ok := PowerShellProgram(cmd)
+	if !ok || !isWindowsBinaryPath(prog) {
+		return false
+	}
+	for _, r := range prog[3:] {
+		if r < 0x20 || strings.ContainsRune(`<>:"|?*`, r) {
+			return false
+		}
+	}
+	return isFile(prog)
+}
+
+// MatchesPowerShellCommand is MatchesHookCommand for a command a harness runs
+// in PowerShell (Copilot CLI's "powershell" key, #5067). It accepts only what
+// setup writes there, and only on Windows, the one OS setup writes it on.
+func MatchesPowerShellCommand(cmd string) bool {
+	return runtime.GOOS == "windows" && isWindowsPowerShellCommand(cmd, anyProgram)
+}
 
 // MatchesHookCommand is the command test of the Codex, Gemini CLI and
 // Copilot CLI recognisers in setup. Each applies it to the command field of
@@ -262,6 +367,9 @@ type HookFile struct {
 	Event  string
 	Nested bool
 	Field  string
+	// PowerShellField is the key whose value the harness on Windows runs in
+	// PowerShell. A hook that has it runs that command there and not Field's.
+	PowerShellField string
 	// Comments marks a file the harness reads as JSON with comments. The
 	// entry must then also be in the text the harness parses, after its
 	// comment stripping (cursorStripComments): an entry that is commented
@@ -280,8 +388,10 @@ var (
 	// CodexHookFile is ~/.codex/hooks.json (setup codex).
 	CodexHookFile = HookFile{Event: "PreToolUse", Nested: true, Field: "command"}
 	// CopilotCLIHookFile is AgentShield's file in Copilot CLI's hooks
-	// directory (setup copilot-cli), which runs the "bash" command.
-	CopilotCLIHookFile = HookFile{Event: "PreToolUse", Field: "bash"}
+	// directory (setup copilot-cli). Copilot CLI runs the "bash" command,
+	// and on Windows the "powershell" command of a hook that has one
+	// (measured on 1.0.93, #5067).
+	CopilotCLIHookFile = HookFile{Event: "PreToolUse", Field: "bash", PowerShellField: "powershell"}
 )
 
 // Has reports whether a hook file holds AgentShield's hook, for setup: the
@@ -291,7 +401,10 @@ var (
 // contain "agentshield hook" anywhere. On Windows it also passes when one of
 // the commands f locates (Commands) is exactly the command setup writes
 // there (isWindowsHookCommand), which the substring misses twice over: JSON
-// doubles its backslashes, and it ends in agentshield.exe hook (#5066).
+// doubles its backslashes, and it ends in agentshield.exe hook (#5066). A
+// hook with a PowerShellField command is judged by that command alone, since
+// it is the one the harness runs there: it must be exactly PowerShellCommand's
+// (#5067).
 //
 // The Windows test reads those commands only. A copy of the command in a
 // statusMessage, a note or another event does not count (#5072 pass 2): the
@@ -314,8 +427,16 @@ func (f HookFile) hasOn(goos string, isFile func(string) bool, data []byte) bool
 	if goos != "windows" {
 		return false
 	}
-	for _, cmd := range f.commandsIn(parsed) {
-		if isWindowsHookCommand(cmd) && isFile(windowsProgram(cmd)) {
+	for _, hook := range f.hooksIn(parsed) {
+		if f.PowerShellField != "" {
+			if cmd, ok := hook[f.PowerShellField].(string); ok {
+				if isWindowsPowerShellCommand(cmd, isFile) {
+					return true
+				}
+				continue
+			}
+		}
+		if cmd, ok := hook[f.Field].(string); ok && isWindowsHookCommand(cmd) && isFile(windowsProgram(cmd)) {
 			return true
 		}
 	}
@@ -363,13 +484,24 @@ func (f HookFile) Commands(data []byte) []string { return f.commandsIn(f.asParse
 
 // commandsIn is Commands on text that asParsed has already been applied to.
 func (f HookFile) commandsIn(parsed []byte) []string {
+	var cmds []string
+	for _, hook := range f.hooksIn(parsed) {
+		if cmd, ok := hook[f.Field].(string); ok {
+			cmds = append(cmds, cmd)
+		}
+	}
+	return cmds
+}
+
+// hooksIn returns the hook objects f locates, in file order.
+func (f HookFile) hooksIn(parsed []byte) []map[string]interface{} {
 	var doc map[string]interface{}
 	if json.Unmarshal(bytes.TrimPrefix(parsed, utf8BOM), &doc) != nil {
 		return nil
 	}
 	hooks, _ := doc["hooks"].(map[string]interface{})
 	entries, _ := hooks[f.Event].([]interface{})
-	var cmds []string
+	var found []map[string]interface{}
 	for _, e := range entries {
 		handlers := []interface{}{e}
 		if f.Nested {
@@ -377,13 +509,12 @@ func (f HookFile) commandsIn(parsed []byte) []string {
 			handlers, _ = group["hooks"].([]interface{})
 		}
 		for _, h := range handlers {
-			hook, _ := h.(map[string]interface{})
-			if cmd, ok := hook[f.Field].(string); ok {
-				cmds = append(cmds, cmd)
+			if hook, ok := h.(map[string]interface{}); ok {
+				found = append(found, hook)
 			}
 		}
 	}
-	return cmds
+	return found
 }
 
 // isShellInvocation reports whether a shell-form command is, parsed as shell,
@@ -405,10 +536,11 @@ func isShellInvocation(cmd string) bool {
 	}
 	// A hook entry is "agentshield hook", so one past the chain bound (#4778)
 	// is not it, and is not parsed.
-	if shellparse.CheckChainBound(cmd) != nil {
+	var f *syntax.File
+	var err error
+	if shellparse.GuardChainBound(cmd, func() { f, err = shellparse.ParseText(cmd) }) != nil {
 		return false
 	}
-	f, err := shellparse.ParseText(cmd)
 	if err != nil || len(f.Stmts) != 1 {
 		return false
 	}

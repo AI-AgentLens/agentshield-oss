@@ -131,7 +131,7 @@ func mcpHTTPProxyCommand(cmd *cobra.Command, args []string) error {
 	// MCP packs: a pack added later takes effect on the proxy's next start.
 	// So is policy.yaml's disable_rules (#5001), ignored on a managed host as
 	// the hook ignores it.
-	shellPolicy, ppWarnings := toolCallShellPolicy(cfg, managedIgnoresLocalDisables)
+	shellPolicy, ppWarnings, _ := toolCallShellPolicy(cfg, managedIgnoresLocalDisables)
 	for _, w := range ppWarnings {
 		fmt.Fprintf(os.Stderr, "[AgentShield MCP-HTTP] warning: %s\n", w)
 	}

@@ -384,7 +384,7 @@ func PrefixRuleMatches(command string, prefixes []string, allowRule bool) bool {
 	// match here — narrowing them is a separate, separately-measured change
 	// (see the issue's scoping decision); a dangerous head token should still
 	// trip its rule even when boundary-matching would (correctly, for ALLOW)
-	// refuse it, e.g. `sec-audit-env-dump`'s `set` prefix firing on `setpriv`.
+	// refuse it, e.g. an AUDIT rule's `set` prefix firing on `setpriv`.
 	matchPrefix := strings.HasPrefix
 	if allowRule {
 		matchPrefix = hasPrefixWithBoundary

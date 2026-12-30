@@ -75,7 +75,8 @@ func TestPrivateAlias_CwdReadsShort_4387(t *testing.T) {
 
 // Mutant: the short reading replaces the as-written one instead of being
 // compared with it. A rule that matches /private literally must keep firing,
-// and at an equal decision the as-written record is kept (no tie rule).
+// and at an equal decision the as-written record is kept, with the short
+// reading's rule after its own.
 func TestPrivateAlias_KeepsLiteralPrivateRule_4387(t *testing.T) {
 	literal := Rule{
 		ID:       "t-literal-private",
@@ -105,12 +106,12 @@ func TestPrivateAlias_KeepsLiteralPrivateRule_4387(t *testing.T) {
 	}
 
 	// Equal decision: an AUDIT-level literal rule and an AUDIT-level short
-	// rule. The as-written record is kept.
+	// rule. The as-written record is kept and leads; the short one follows.
 	literal.Decision = DecisionAudit
 	engine = privateAliasEngine(t, nil, literal, short)
-	got = engine.EvaluatePrivateAlias(cmd, nil, nil, "", PrivateAliasStricter)
-	if got.Decision != DecisionAudit || !slices.Contains(got.TriggeredRules, literal.ID) || slices.Contains(got.TriggeredRules, short.ID) {
-		t.Errorf("tie: got %v %v; want AUDIT with the as-written record [%s] only", got.Decision, got.TriggeredRules, literal.ID)
+	got = withTiedNames(engine.EvaluatePrivateAlias(cmd, nil, nil, "", PrivateAliasStricter))
+	if got.Decision != DecisionAudit || !slices.Equal(got.TriggeredRules, []string{literal.ID, short.ID}) || !slices.Equal(got.RulesBeforeRecovered(), []string{literal.ID}) {
+		t.Errorf("tie: got %v %v, before the tie %v; want AUDIT [%s %s], the first as written", got.Decision, got.TriggeredRules, got.RulesBeforeRecovered(), literal.ID, short.ID)
 	}
 }
 
@@ -128,12 +129,11 @@ func TestPrivateAlias_RunsWhenOnlyPathsOrCwdCarryTheAlias_4387(t *testing.T) {
 	}
 }
 
-// Mutant: a tie rule (caseFoldResult's "strictly richer record wins"). At an
-// equal decision the as-written record is kept even when the short reading
-// names more rules, so a command whose decision the reading does not change
-// carries exactly main's record: the short reading can name AUDIT rules on
-// the short path that no decision needed, and a receipt should not gain them.
-func TestPrivateAlias_NoTieRule_4387(t *testing.T) {
+// At an equal decision the as-written record is kept, and on a plain AUDIT tie
+// the rules only the short reading names follow its own (#5544): both paths are
+// one file, so the short path's rule is one the command earned. Until then the
+// record named the as-written rule alone.
+func TestPrivateAlias_AuditTieNamesBothReadings_4387(t *testing.T) {
 	both := Rule{ID: "t-both", Match: Match{CommandRegex: `agent-tie\.log`}, Decision: DecisionAudit, Reason: "test"}
 	short := Rule{ID: "t-short-only", Match: Match{CommandRegex: `\s/var/agent-tie\.log`}, Decision: DecisionAudit, Reason: "test"}
 	engine := privateAliasEngine(t, nil, both, short)
@@ -141,9 +141,9 @@ func TestPrivateAlias_NoTieRule_4387(t *testing.T) {
 	if on := engine.EvaluatePrivateAlias(cmd, nil, nil, "", PrivateAliasOn); !slices.Contains(on.TriggeredRules, both.ID) || !slices.Contains(on.TriggeredRules, short.ID) {
 		t.Fatalf("control: the short reading must name both rules (a strict superset); got %v", on.TriggeredRules)
 	}
-	got := engine.EvaluatePrivateAlias(cmd, nil, nil, "", PrivateAliasStricter)
-	if got.Decision != DecisionAudit || !slices.Equal(got.TriggeredRules, []string{both.ID}) {
-		t.Errorf("got %v %v; want AUDIT with the as-written record [%s]", got.Decision, got.TriggeredRules, both.ID)
+	got := withTiedNames(engine.EvaluatePrivateAlias(cmd, nil, nil, "", PrivateAliasStricter))
+	if got.Decision != DecisionAudit || !slices.Equal(got.TriggeredRules, []string{both.ID, short.ID}) || !slices.Equal(got.RulesBeforeRecovered(), []string{both.ID}) {
+		t.Errorf("got %v %v, before the tie %v; want AUDIT [%s %s], the first as written", got.Decision, got.TriggeredRules, got.RulesBeforeRecovered(), both.ID, short.ID)
 	}
 }
 

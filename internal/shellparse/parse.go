@@ -55,6 +55,15 @@ type ParsedCommand struct {
 	// (agentshield-oss#9) — and (b) the entries Subcommands drops because
 	// they produced no segment: `$(<file)`, `$(export K=v)`, `$([[ -r f ]])`.
 	Substitutions []Substitution
+
+	// flow answers PipeFeeds and RunsStdin. Nil when the text did not parse,
+	// for a nested shell's text (which does not show what the outer command
+	// did), and when nothing is piped; both then answer true.
+	flow *commandFlow
+	// whole answers DownloadsOnlyRead and DownloadsSaveNothing (run_operands.go)
+	// for the top-level command only. It is the same reading as flow, also
+	// made when nothing is piped. Nil keeps every download-then-run finding.
+	whole *downloadFlow
 }
 
 // Substitution is one command or process substitution found in a parsed
@@ -70,17 +79,12 @@ type Substitution struct {
 	// it must not be reparsed as a standalone program: that loses both the
 	// escapes' meaning and the enclosing bindings (#4051 Codex pass 1).
 	Body string
-	// BareRedirects are the redirects on the body's command-less statements.
-	// `$(<file)` — bash's read-file shorthand — parses to a statement with no
-	// command and one redirect, which the segment walk drops (walkStmt
-	// returns early on a nil Cmd). Kept here rather than in Parsed.Redirects
-	// so no existing consumer of ParsedCommand sees a redirect it never saw
-	// before.
-	BareRedirects []Redirect
 }
 
 // CommandSegment is a single command within a pipeline.
 type CommandSegment struct {
+	pipes []pipePos // the pipelines this segment is a stage of; see pipe_flow.go
+
 	Raw        string // original text of this segment
 	Executable string // base command name (e.g., "rm", "curl")
 	// Program is the program Executable runs when Executable is spelled as an
@@ -326,10 +330,23 @@ func parseWithDepth(command string, depth, maxDepth int) *ParsedCommand {
 			pc.Subcommands = append(pc.Subcommands, sub)
 		}
 		pc.Substitutions = append(pc.Substitutions, Substitution{
-			Parsed:        sub,
-			Body:          emb.body,
-			BareRedirects: bareRedirects(emb.stmts),
+			Parsed: sub,
+			Body:   emb.body,
 		})
+	}
+
+	if depth == 0 && strings.Contains(command, "|") {
+		pc.flow = newCommandFlow(pc, file, command)
+		for _, s := range pc.Substitutions {
+			s.Parsed.flow = pc.flow
+		}
+	}
+	if depth == 0 && downloadNameRe.MatchString(command) {
+		f := pc.flow
+		if f == nil {
+			f = newCommandFlow(pc, file, command)
+		}
+		pc.whole = newDownloadFlow(pc, file, f)
 	}
 
 	return pc
@@ -374,24 +391,6 @@ func findEmbeddedCommands(node syntax.Node, src string) []embeddedCommand {
 	return out
 }
 
-// bareRedirects returns the redirects of every statement in stmts that has
-// no command — `<file`, `>file`. See Substitution.BareRedirects.
-func bareRedirects(stmts []*syntax.Stmt) []Redirect {
-	var out []Redirect
-	for _, stmt := range stmts {
-		if stmt == nil || stmt.Cmd != nil {
-			continue
-		}
-		for _, redir := range stmt.Redirs {
-			if redir.Word == nil {
-				continue
-			}
-			out = append(out, Redirect{Op: redirectOpString(redir), Fd: redirectFd(redir), Path: WordToString(redir.Word)})
-		}
-	}
-	return out
-}
-
 // appendStmtSequence walks a list of statements that are implicitly
 // sequenced — top-level "file.Stmts" (separated by ";" or a bare newline)
 // and subshell "( ... )" bodies both take this shape. mvdan.cc/sh represents
@@ -429,9 +428,9 @@ func appendStmtSequence(pc *ParsedCommand, stmts []*syntax.Stmt, raw string, dep
 // segments into its parent: that copied the first operand's segments once
 // per level, so a pipeline of n stages cost O(n²) and a 32 KiB `a|a|…`
 // outran the harness's hook timeout (#4772). Each operand is still walked
-// into its own ParsedCommand, in source order, and only its Segments,
-// Operators and Subcommands are kept, exactly as the recursion kept them (a
-// redirect on a compound operand's own statement stays dropped, as before).
+// into its own ParsedCommand, in source order, and all it holds is kept: a
+// redirect on a compound operand (`a && { b; } < f`) opens its file as it does
+// after `;` (#5255).
 func walkBinaryChain(pc *ParsedCommand, cmd *syntax.BinaryCmd, raw string, depth, maxDepth int, syms *ExecSymbols) {
 	operands := []*syntax.Stmt{cmd.Y}
 	ops := []string{binaryOpString(cmd.Op)}
@@ -448,23 +447,32 @@ func walkBinaryChain(pc *ParsedCommand, cmd *syntax.BinaryCmd, raw string, depth
 	operands = append(operands, left)
 	slices.Reverse(operands)
 	slices.Reverse(ops)
+	// The left spine's pipes are one leading run: a pipe binds tighter than
+	// && and ||, so past the first of those every pipeline is an operand.
+	piped := 0
+	for piped < len(ops) && ops[piped] == "|" {
+		piped++
+	}
 	for i, stmt := range operands {
 		if i > 0 {
 			pc.Operators = append(pc.Operators, ops[i-1])
 		}
 		operandPC := &ParsedCommand{}
 		walkStmt(operandPC, stmt, raw, depth, maxDepth, syms)
+		if piped > 0 && i <= piped {
+			for j := range operandPC.Segments {
+				seg := &operandPC.Segments[j]
+				seg.pipes = append(seg.pipes, pipePos{chain: cmd.OpPos.Offset(), stage: i})
+			}
+		}
 		pc.Segments = append(pc.Segments, operandPC.Segments...)
 		pc.Operators = append(pc.Operators, operandPC.Operators...)
+		pc.Redirects = append(pc.Redirects, operandPC.Redirects...)
 		pc.Subcommands = append(pc.Subcommands, operandPC.Subcommands...)
 	}
 }
 
 func walkStmt(pc *ParsedCommand, stmt *syntax.Stmt, raw string, depth, maxDepth int, syms *ExecSymbols) {
-	if stmt.Cmd == nil {
-		return
-	}
-
 	stmtRedirects := make([]Redirect, 0, len(stmt.Redirs))
 	for _, redir := range stmt.Redirs {
 		r := Redirect{Op: redirectOpString(redir), Fd: redirectFd(redir)}
@@ -476,7 +484,8 @@ func walkStmt(pc *ParsedCommand, stmt *syntax.Stmt, raw string, depth, maxDepth 
 
 	// A redirect on a compound construct's own Stmt ("{ ...; } > file") wraps
 	// the group's combined output and is not owned by any single inner
-	// segment, so it stays at the top level as before. A redirect on a plain
+	// segment, so it stays at the top level as before. So does one on a
+	// statement with no command ("< file", #5255). A redirect on a plain
 	// CallExpr statement DOES belong to exactly one segment — handled below,
 	// where it is attached directly instead of bubbling up (see the
 	// CallExpr case for why bubbling caused #3047's misattribution).
@@ -3265,7 +3274,7 @@ func IsDangerousPipeTarget(exe string) bool {
 
 func IsSubcommandTool(exe string) bool {
 	switch exe {
-	case "npm", "pip", "pip3", "yarn", "pnpm", "cargo", "go",
+	case "npm", "pip", "pip2", "pip3", "yarn", "pnpm", "cargo", "go",
 		"git", "docker", "kubectl", "brew", "apt", "apt-get",
 		"systemctl", "service", "gh",
 		"terraform", "tofu", "terragrunt", "pulumi", "cdk", "helm",

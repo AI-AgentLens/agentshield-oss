@@ -73,7 +73,8 @@ var ownTextNoteKinds = map[string]bool{
 	// timeout and the tool, which on a shell-shaped event is a tool the
 	// routing table sends to a shell lane, and the late-answer mark.
 	"analysis_budget_exceeded": true,
-	// analyzer.NotePolicyDegraded: the packs directory's read error.
+	// analyzer.NotePolicyDegraded: the packs directory's read error, or the
+	// paths of the packs that did not load.
 	"policy_degraded": true,
 	// analyzer.NoteLaneReadings: a multi-lane row's tool, each lane's
 	// decision and first rule id, and the lane kept.
@@ -236,6 +237,20 @@ type Withheld struct {
 	// scrubber it would record that text with labels unmasked, so the hook
 	// sets it only on an event that has one (AuditEvent.Scrubs).
 	KeepFailureText bool
+	// Fingerprint is the withheld command's length and SHA-256 (#5554), or
+	// "" when the event carries none. It ends the NoteAgentTextWithheld note's
+	// detail and is never redacted: a customer label for long digit or hex
+	// runs would otherwise cut the hash. It must hold AgentShield's own words,
+	// digits and hex only, never agent text.
+	Fingerprint string
+}
+
+// fingerprintSuffix is how Fingerprint ends the note's detail, "" for none.
+func (w *Withheld) fingerprintSuffix() string {
+	if w.Fingerprint == "" {
+		return ""
+	}
+	return "; " + w.Fingerprint
 }
 
 // Redacted returns a copy of e with secrets replaced by [REDACTED] in every
@@ -366,20 +381,25 @@ func (r RedactedEvent) WithNotes(notes []Note) RedactedEvent {
 // WithheldText and each quote of the failure's own text replaced, then each
 // detail redacted as Redacted() redacts a string (redactText: secrets, and
 // data labels when the event carries a scrubber). A note's kind and rule are
-// left as they are.
+// left as they are, and so is a withheld command's fingerprint (#5554).
 func (e AuditEvent) redactNotes(notes []Note) []Note {
-	if w := e.withheld; w != nil && notes != nil {
-		out := make([]Note, len(notes))
-		for i, n := range notes {
-			if !ownTextNoteKinds[n.Kind] && n.Detail != "" {
-				n.Detail = WithheldText
-			}
-			n.Detail = w.replaceQuotes(n.Detail, e.failureQuotes)
-			out[i] = n
-		}
-		notes = out
+	w := e.withheld
+	if w == nil || notes == nil {
+		return mapNoteDetails(notes, e.redactText)
 	}
-	return mapNoteDetails(notes, e.redactText)
+	out := make([]Note, len(notes))
+	for i, n := range notes {
+		if !ownTextNoteKinds[n.Kind] && n.Detail != "" {
+			n.Detail = WithheldText
+		}
+		var fingerprint string
+		if suffix := w.fingerprintSuffix(); suffix != "" && n.Kind == NoteAgentTextWithheld && strings.HasSuffix(n.Detail, suffix) {
+			n.Detail, fingerprint = strings.TrimSuffix(n.Detail, suffix), suffix
+		}
+		n.Detail = e.redactText(w.replaceQuotes(n.Detail, e.failureQuotes)) + fingerprint
+		out[i] = n
+	}
+	return out
 }
 
 // mapNoteDetails returns a copy of notes with f applied to each Detail. Nil
@@ -414,14 +434,15 @@ func (e AuditEvent) Scrubs() bool { return e.scrub != nil }
 // WithAgentTextWithheld returns a copy of e whose Redacted() withholds the
 // agent's text (the command, its args, the MCP arguments) and the failure's
 // own error and reasons, which become w's, and which carries a
-// NoteAgentTextWithheld note with w.Detail (#4805). It is for an event that
+// NoteAgentTextWithheld note with w.Detail (#4805) and, when there is one,
+// w.Fingerprint (#5554). It is for an event that
 // should be scrubbed of customer data labels and cannot be, because the
 // labels could not be read. Like the scrubber it travels with the event
 // value, so the audit.jsonl line and the SaaS payload, which both go through
 // Redacted(), withhold the same text.
 func (e AuditEvent) WithAgentTextWithheld(w Withheld) AuditEvent {
 	e.withheld = &w
-	e.Notes = appendNote(e.Notes, Note{Kind: NoteAgentTextWithheld, Detail: w.Detail})
+	e.Notes = appendNote(e.Notes, Note{Kind: NoteAgentTextWithheld, Detail: w.Detail + w.fingerprintSuffix()})
 	return e
 }
 
@@ -889,7 +910,7 @@ func (l *AuditLogger) logLinkedRedacted(event AuditEvent) (*ChainLink, error) {
 	// lockFile. The lock is taken on the dedicated l.lockFd, not l.file, and
 	// held continuously through rotation and the write below (#4042) — see
 	// the lockFd field comment for why a lock tied to l.file cannot do that.
-	release := lockFile(l.lockFd)
+	release, timedOut := lockFile(l.lockFd)
 	defer release()
 
 	// Degraded (#4052 round 2, Codex pass 1 finding 1): with no lock, two
@@ -916,9 +937,22 @@ func (l *AuditLogger) logLinkedRedacted(event AuditEvent) (*ChainLink, error) {
 	// The one outcome that is not visible, two sibling rotations in that
 	// window leaving the write in an unlinked inode, is caught after the
 	// write by reappendIfUnlinked (Codex pass 1 on #4057).
+	//
+	// A writer whose lock wait timed out is in the same position for this one
+	// event (#5387), and a worse one: a sibling is known to be inside the
+	// section. It used to take the healthy branch and rotate, so once the
+	// sibling's stall ended, this writer's rename could put the fresh live
+	// file over the .1 the sibling had just produced: a whole generation gone,
+	// and VerifyChain still "verified". It follows, appends and re-checks like
+	// the degraded writer, and the next locked write rotates. It carries no
+	// note: that note describes a lock file that cannot be opened, and
+	// lockFile has already warned about this case.
 	note, degraded := l.LockUnavailableNote()
+	unlocked := degraded || timedOut
 	if degraded {
 		event.Notes = appendNote(event.Notes, event.redactNotes([]Note{note})[0])
+	}
+	if unlocked {
 		if _, _, err := l.followRotation(); err != nil {
 			fmt.Fprintf(os.Stderr, "[AgentShield] warning: audit log reopen failed: %v\n", err)
 		}
@@ -953,7 +987,7 @@ func (l *AuditLogger) logLinkedRedacted(event AuditEvent) (*ChainLink, error) {
 	l.knownSize += int64(n)
 	link := writtenLink(entry, data)
 	l.prevHash = link.LineHash
-	if !degraded {
+	if !unlocked {
 		return link, nil
 	}
 	return l.reappendIfUnlinked(entry, link)

@@ -134,7 +134,9 @@ func TestCaseFoldResult_Selection_4206(t *testing.T) {
 			// of a reading it returns as BLOCK (#4748).
 			tc.asWr.Reasons, tc.folded.Reasons = []string{"as-written"}, []string{"folded"}
 			got := caseFoldResult(tc.asWr, tc.folded)
-			isFolded, isAsWr := len(got.Reasons) == 1 && got.Reasons[0] == "folded", len(got.Reasons) == 1 && got.Reasons[0] == "as-written"
+			// The first reason is the kept reading's: on an AUDIT tie the other
+			// reading's rules and reasons follow it (withTiedRules).
+			isFolded, isAsWr := len(got.Reasons) > 0 && got.Reasons[0] == "folded", len(got.Reasons) > 0 && got.Reasons[0] == "as-written"
 			if tc.wantFold && !isFolded || !tc.wantFold && !isAsWr {
 				t.Errorf("caseFoldResult returned %+v; want the %s result", got, map[bool]string{true: "folded", false: "as-written"}[tc.wantFold])
 			}

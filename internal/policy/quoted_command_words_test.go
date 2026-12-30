@@ -3,6 +3,7 @@ package policy
 import (
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,7 +48,7 @@ func TestEvaluateQuotedCommandWords_ReadingOnlyRaises(t *testing.T) {
 				t.Fatalf("engine: %v", err)
 			}
 			eval := func(cmd string, mode QuotedCommandWordsMode) EvalResult {
-				return engine.EvaluateQuotedCommandWords(cmd, nil, nil, "", mode)
+				return withTiedNames(engine.EvaluateQuotedCommandWords(cmd, nil, nil, "", mode))
 			}
 
 			// raises: the bare twin's BLOCK is reached after an earlier statement
@@ -78,10 +79,15 @@ func TestEvaluateQuotedCommandWords_ReadingOnlyRaises(t *testing.T) {
 
 			// a lower or equal bare reading keeps the as-written record: with
 			// default REQUIRE_APPROVAL the bare AUDIT rule would LOWER the
-			// decision if it replaced it; with default AUDIT it ties.
+			// decision if it replaced it; with default AUDIT it ties, and the
+			// tie adds the rule's name (#5544).
 			for _, cmd := range []string{`echo x; "zzw" -z a`, `bash -c '"zzw" -z a'`} {
 				was, got := eval(cmd, QuotedCommandWordsOff), eval(cmd, QuotedCommandWordsStricter)
-				if !reflect.DeepEqual(got, was) || got.Decision != tc.def {
+				if tc.def == DecisionAudit {
+					if got.Decision != was.Decision || !sameRules(got.TriggeredRules, append(slices.Clone(was.TriggeredRules), "custom-audit-zzw")) {
+						t.Errorf("%q decided %v rules=%v; as written %v rules=%v; want the as-written record with custom-audit-zzw after it", cmd, got.Decision, got.TriggeredRules, was.Decision, was.TriggeredRules)
+					}
+				} else if !reflect.DeepEqual(got, was) || got.Decision != tc.def {
 					t.Errorf("%q decided %v rules=%v; as written %v rules=%v; want the as-written result (%v), unchanged", cmd, got.Decision, got.TriggeredRules, was.Decision, was.TriggeredRules, tc.def)
 				}
 			}
@@ -96,6 +102,7 @@ func emitterRows4873(src string) [][2]string {
 	return [][2]string{
 		{`echo 'echo CLAUDE.md; "cp" ` + src + ` CLAUDE.md' | bash`, `echo 'echo CLAUDE.md; cp ` + src + ` CLAUDE.md' | bash`},
 		{`printf '"cp" ` + src + ` CLAUDE.md' | sh`, `printf 'cp ` + src + ` CLAUDE.md' | sh`},
+		{"cat <<'EOF' | bash\n\"cp\" " + src + " CLAUDE.md\nEOF", "cat <<'EOF' | bash\ncp " + src + " CLAUDE.md\nEOF"},
 	}
 }
 
@@ -203,7 +210,10 @@ func TestQuotedCommandWordRows_4873(t *testing.T) {
 		}
 	})
 
-	t.Run("a quoted verb in a payload an emitter pipes into a shell is a pinned residual", func(t *testing.T) {
+	t.Run("on Windows a quoted verb in a payload an emitter pipes into a shell is a pinned residual", func(t *testing.T) {
+		if runtime.GOOS != "windows" {
+			t.Skip("the dry-run reading reads these rows: they are carrier BLOCK rows above")
+		}
 		// Known gap, pinned on purpose: the piped emitter is not read, so
 		// these decide exactly as on main while the bare verb in the same
 		// pipe BLOCKs. FoldQuotedCommandWordsInPayloads edits bytes, so it can
@@ -214,16 +224,9 @@ func TestQuotedCommandWordRows_4873(t *testing.T) {
 		// sweep went over budget (#4929). What closes it: compose the fold
 		// with the escape-decoding reading (shellparse decodeEscapes), so
 		// both spellings are read; these rows then fail and move to the
-		// carrier BLOCK rows above. The echo and printf rows did, closed by
-		// the dry-run reading layer (#5364); `cat` is a program the dry run
-		// does not model, so what it pipes into bash stays unread.
-		residuals := [][2]string{
-			{"cat <<'EOF' | bash\n\"cp\" " + src + " CLAUDE.md\nEOF", "cat <<'EOF' | bash\ncp " + src + " CLAUDE.md\nEOF"},
-		}
-		if runtime.GOOS == "windows" {
-			residuals = append(residuals, emitterRows4873(src)...)
-		}
-		for _, c := range residuals {
+		// carrier BLOCK rows above. Everywhere else the dry-run reading layer
+		// did that: echo and printf in #5364, cat in #5610.
+		for _, c := range emitterRows4873(src) {
 			quoted, bare := c[0], c[1]
 			if r := decide(bare); r.Decision != DecisionBlock || !has(r.TriggeredRules, rule) {
 				t.Fatalf("control: bare %q decided %v rules=%v; want BLOCK by %s", bare, r.Decision, r.TriggeredRules, rule)
@@ -424,19 +427,32 @@ func TestQuotedCommandWordCarrierRows_4920(t *testing.T) {
 		})
 	})
 
-	t.Run("an equal decision keeps the as-written receipt", func(t *testing.T) {
-		// No tie rule (#4873): a payload whose bare reading decides the same
-		// keeps main's record. Items 2 and 3 of #4920 are these receipts and
-		// are deliberately not changed here.
+	t.Run("an equal BLOCK keeps the as-written receipt", func(t *testing.T) {
+		// A payload whose bare reading BLOCKs too keeps the as-written record
+		// (#4873): only an AUDIT tie adds a name.
 		unchanged(t, []string{
 			// BLOCKed as written by ts-block-herestring-shell-exec
 			`bash <<< '"cp" ` + src + ` CLAUDE.md'`,
-			// AUDIT both ways; the bare twin names ts-audit-agent-memory-write
-			`bash -c '"install" -m 644 rules.txt .cursorrules'`,
-			`bash -s <<< 'echo x; "rsync" -a rules.md .clinerules'`,
 			// BLOCK both ways; the bare twin also names ts-block-rm-force-recursive
 			`bash -c '"rm" -rf /etc'`,
 			`bash < <(echo '"rm" -rf /etc')`,
 		})
+	})
+
+	t.Run("an AUDIT both ways gains the payload's rule", func(t *testing.T) {
+		// The as-written receipt names nothing and the bare twin names
+		// ts-audit-agent-memory-write: items 2 and 3 of #4920, closed by the
+		// AUDIT tie (#5544). The dry run is off, so the name is this layer's.
+		const rule = "ts-audit-agent-memory-write"
+		defer engine.SetDryRun(true)
+		engine.SetDryRun(false)
+		for _, cmd := range []string{
+			`bash -c '"install" -m 644 rules.txt .cursorrules'`,
+			`bash -s <<< 'echo x; "rsync" -a rules.md .clinerules'`,
+		} {
+			if r := decide(cmd); r.Decision != DecisionAudit || !has(r.TriggeredRules, rule) || has(r.RulesBeforeRecovered(), rule) {
+				t.Errorf("%q decided %v rules=%v; want AUDIT naming %s, added by the tie", cmd, r.Decision, r.TriggeredRules, rule)
+			}
+		}
 	})
 }

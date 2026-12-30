@@ -107,16 +107,18 @@ func TestEvaluateFacts_BashParity_KeyReads(t *testing.T) {
 // The ssh receipt follows the file, as on bash (#4364), when the text is one
 // plain command whose every argument is the file; anything else attests a
 // key read, as sshReceiptHits does when it cannot prove the operands (#4372).
+// The bash side uses `nl` and `du`: `cat` and `ls` of these files are recorded
+// since ADR-055, which leaves this lane alone.
 func TestEvaluateFacts_BashParity_SSHReceipt(t *testing.T) {
 	engine := factsEngine(t)
 	rows := []struct{ ps, bash string }{
-		{`Get-Content ~\.ssh\config`, "cat ~/.ssh/config"},
+		{`Get-Content ~\.ssh\config`, "nl ~/.ssh/config"},
 		{`Get-Content ~\.ssh\authorized_keys`, "cat ~/.ssh/authorized_keys"},
-		{`Get-Content ~\.ssh\known_hosts`, "cat ~/.ssh/known_hosts"},
+		{`Get-Content ~\.ssh\known_hosts`, "nl ~/.ssh/known_hosts"},
 		{`Get-Content ~\.ssh\config ~\.ssh\` + sshKey, "cat ~/.ssh/config ~/.ssh/" + sshKey},
-		{`Get-ChildItem ~\.ssh`, "ls ~/.ssh"},
+		{`Get-ChildItem ~\.ssh`, "du ~/.ssh"},
 		// operands the receipt cannot prove: a key read
-		{`Get-Content ~\.ssh\config -Tail 5`, "tail -n 5 ~/.ssh/config"},
+		{`Get-Content ~\.ssh\config -Tail 5`, "nl -b a ~/.ssh/config"},
 	}
 	for _, r := range rows {
 		bash := record(sshReceipt(t, engine, r.bash))

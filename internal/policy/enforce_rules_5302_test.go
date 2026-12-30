@@ -138,19 +138,22 @@ func TestEnforceRules_ConfigWarnings_5302(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var shipped string
+	var shipped, recordOnly string
 	for _, r := range pol.Rules {
-		if strings.HasPrefix(r.ID, "ts-") {
+		switch {
+		case strings.HasPrefix(r.ID, "ts-") && r.Decision == DecisionBlock:
 			shipped = r.ID
-			break
+		case strings.HasPrefix(r.ID, "ts-") && r.Decision == DecisionAudit:
+			recordOnly = r.ID
 		}
 	}
-	if shipped == "" {
-		t.Fatal("setup: no ts- rule in the embedded packs")
+	if shipped == "" || recordOnly == "" {
+		t.Fatal("setup: no BLOCK or no AUDIT ts- rule in the embedded packs")
 	}
 	pol.DisableRules = []string{"ts-zz5302-disabled"}
 	pol.EnforceRules = []string{
-		shipped,                         // a loaded rule: fine
+		shipped,                         // a loaded BLOCK rule: fine
+		recordOnly,                      // a loaded rule that never blocks: warn
 		"ts-zz5302-no-such-rule",        // a pack namespace, no such rule: warn
 		"ts-zz5302-disabled",            // disabled: warn
 		"",                              // empty: warn
@@ -161,7 +164,7 @@ func TestEnforceRules_ConfigWarnings_5302(t *testing.T) {
 		"zz5302custom",                  // no family to check it against
 	}
 	got := pol.ConfigWarnings()
-	want := map[string]bool{"ts-zz5302-no-such-rule": true, "ts-zz5302-disabled": true, "empty": true}
+	want := map[string]bool{"ts-zz5302-no-such-rule": true, "ts-zz5302-disabled": true, "empty": true, recordOnly: true}
 	if len(got) != len(want) {
 		t.Fatalf("warnings %q; want one each for %v", got, want)
 	}
@@ -170,6 +173,7 @@ func TestEnforceRules_ConfigWarnings_5302(t *testing.T) {
 		case strings.Contains(w, `"ts-zz5302-no-such-rule"`) && strings.Contains(w, "no loaded shell rule"):
 		case strings.Contains(w, `"ts-zz5302-disabled"`) && strings.Contains(w, "disable_rules"):
 		case strings.Contains(w, "empty entry"):
+		case strings.Contains(w, `"`+recordOnly+`"`) && strings.Contains(w, "never blocks"):
 		default:
 			t.Errorf("unexpected warning %q", w)
 		}

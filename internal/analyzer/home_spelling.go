@@ -2,7 +2,6 @@ package analyzer
 
 import (
 	"path"
-	"runtime"
 	"strings"
 
 	"github.com/AI-AgentLens/agentshield/internal/pathnorm"
@@ -43,7 +42,12 @@ func newHomeSpelling(home string) *homeSpelling {
 func (h *homeSpelling) read(arg string, r quoteReading, goos string) string {
 	// The variable is folded before quote removal: main's quote removal
 	// returns a word that holds a `$` as written, quotes and all.
-	word := r.wordOn(foldHomeVariable(arg), goos)
+	return h.foldDir(r.wordOn(foldHomeVariable(arg), goos))
+}
+
+// foldDir returns word with the folder's absolute path at its start, followed
+// by `/` or the end of the word, written `~`.
+func (h *homeSpelling) foldDir(word string) string {
 	if h.dir == "" || !strings.HasPrefix(word, h.dir) {
 		return word
 	}
@@ -102,17 +106,19 @@ func hasTildeGlob(lists ...[]string) bool {
 	return false
 }
 
-// matchArgGlobHome is matchArgGlobAs in the evaluation that reads home: a
+// matchArgGlobHome is matchArgGlobOn in the evaluation that reads home: a
 // tilde pattern is compared with the argument as homeSpelling.read reads it.
-// With a nil home, or any other pattern, it is matchArgGlobAs.
-func matchArgGlobHome(arg, pattern string, r quoteReading, home *homeSpelling) bool {
+// With a nil home, or any other pattern, it is matchArgGlobOn. The word is read
+// as goos runs it and the glob compared as globOS does (StructuralRule.globOS).
+func matchArgGlobHome(arg, pattern string, r quoteReading, home *homeSpelling, goos, globOS string) bool {
+	var word string
 	if home == nil || !isTildeGlob(pattern) {
-		return matchArgGlobAs(arg, pattern, r)
+		word = r.wordOn(arg, goos)
+	} else {
+		word = home.read(arg, r, goos)
 	}
-	// matchArgGlobOn, with read in place of quote removal alone.
-	goos := runtime.GOOS
 	if r == readBash && goos == "windows" {
 		pattern = toSlash(pattern)
 	}
-	return matchWordGlob(home.read(arg, r, goos), pattern, goos)
+	return matchWordGlob(word, pattern, globOS)
 }

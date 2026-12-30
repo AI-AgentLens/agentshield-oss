@@ -219,12 +219,16 @@ func requireBudgetEvent(t *testing.T, e logger.AuditEvent, decision, rule, budge
 // the test also pins that past the budget the fail-safe's AUDIT is the
 // decision, as Gary chose: those calls ran unevaluated before.
 func TestHookBudget_PastTheBudgetDecidesAUDIT(t *testing.T) {
+	// Long enough for the child to parse the payload on a loaded host. At
+	// 300 ms the budget could run out before that, and the record then has no
+	// command to show (#5414).
+	const budget = "1s"
 	destr := routingDestructive()
 	for _, c := range budgetShellCases() {
 		t.Run(c.name, func(t *testing.T) {
 			home, configDir := newFailSafeHome(t, false, failSafePolicyGood)
 			start := time.Now()
-			code, stdout, stderr := runHookChild(t, home, c.payload(t, destr), append(c.env, budgetEnv("300ms", "evaluate=10s")...)...)
+			code, stdout, stderr := runHookChild(t, home, c.payload(t, destr), append(c.env, budgetEnv(budget, "evaluate=10s")...)...)
 			if elapsed := time.Since(start); elapsed > 8*time.Second {
 				t.Errorf("the call took %s: the budget did not answer before the evaluation finished", elapsed)
 			}
@@ -233,7 +237,7 @@ func TestHookBudget_PastTheBudgetDecidesAUDIT(t *testing.T) {
 			}
 			checkVerdictShape(t, c.auditStdout, stdout)
 			e := oneEvent(t, configDir)
-			requireBudgetEvent(t, e, "AUDIT", evalErrorRuleID, "300ms", c.harness, toolOf(c))
+			requireBudgetEvent(t, e, "AUDIT", evalErrorRuleID, budget, c.harness, toolOf(c))
 			if e.Command != destr || e.Source != c.source {
 				t.Errorf("event command %q source %q; want %q %q", e.Command, e.Source, destr, c.source)
 			}
@@ -932,8 +936,10 @@ func writeFakeCredentials(t *testing.T, configDir, token string) {
 // enrolled reserve exactly when sendRemoteAudit would upload the call's
 // event (remoteAuditCredentials: credentials with a token), so the reserve
 // and the tail it holds cannot disagree (#4772 Opus pass 1). Arms in-process
-// and stops the timer at once; the harness's budget (Claude Code, ~10 min)
-// is far beyond the test anyway.
+// and stops the timer at once. The budget counts from the process's start, and
+// on a slow runner this package can be older than Claude Code's ~10 min here:
+// the timer then fires at once and exits the test process. So the clock starts
+// when the test arms.
 func TestHookBudget_EnrolledHostReservesItsUploadTail(t *testing.T) {
 	_, configDir := newFailSafeHome(t, false, failSafePolicyGood)
 	const size = 1 << 20
@@ -942,8 +948,8 @@ func TestHookBudget_EnrolledHostReservesItsUploadTail(t *testing.T) {
 		if activeBudget != nil {
 			t.Fatal("a budget is already armed in this test process")
 		}
-		hookBudgetEnabled = true
-		defer func() { hookBudgetEnabled = false }()
+		defer func(start time.Time) { hookBudgetEnabled, hookProcessStart = false, start }(hookProcessStart)
+		hookBudgetEnabled, hookProcessStart = true, time.Now()
 		armHookBudget(budgetCall{harness: route.ClaudeCode, tool: "Bash", size: size, command: "x",
 			cwd: literalCwd(""), emit: func(*policy.EvalResult) {}})
 		b := activeBudget

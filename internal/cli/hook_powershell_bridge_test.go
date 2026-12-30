@@ -24,7 +24,35 @@ func bridgeCLICommands() []string {
 		"terraform " + "destroy -auto-approve",
 		"kubectl delete " + "namespace production",
 		"git credential " + "fill",
-		"gh auth " + "token",
+	}
+}
+
+// TestPowerShellLane_NativeBridge_RecordsTheTokenRead: printing the GitHub
+// token is recorded, not stopped (ADR-054). It was a row of bridgeCLICommands
+// while its rule decided BLOCK. The bridge still has to carry the record: the
+// PowerShell tool's event names the same rule and node as the Bash tool's.
+func TestPowerShellLane_NativeBridge_RecordsTheTokenRead(t *testing.T) {
+	const rule = "sec-block-gh-auth-token"
+	cmd := "gh auth " + "token"
+	home, configDir := newFailSafeHome(t, false, failSafePolicyGood)
+	runHookChild(t, home, claudeShaped(t, "PreToolUse", "Bash", routingCmd(cmd), nil))
+	bash := routingEvents(t, configDir)
+
+	home, configDir = newFailSafeHome(t, false, failSafePolicyGood)
+	code, _, stderr := runHookChild(t, home, claudeShaped(t, "PreToolUse", "PowerShell", routingCmd(cmd), nil))
+	ps := routingEvents(t, configDir)
+	if len(bash) != 1 || len(ps) != 1 {
+		t.Fatalf("events: Bash %d, PowerShell %d; want one each (stderr %s)", len(bash), len(ps), stderr)
+	}
+	b, p := bash[0], ps[0]
+	if b.Decision != "AUDIT" || !slices.Contains(b.TriggeredRules, rule) {
+		t.Fatalf("control: the Bash tool decides %s %v, want AUDIT naming %s", b.Decision, b.TriggeredRules, rule)
+	}
+	if code != 0 || p.Decision != "AUDIT" {
+		t.Fatalf("PowerShell: exit %d, %s %v; want AUDIT (exit 0)", code, p.Decision, p.TriggeredRules)
+	}
+	if !slices.Contains(p.TriggeredRules, rule) || !slices.Equal(p.Taxonomy, b.Taxonomy) {
+		t.Errorf("PowerShell record %v %v, want it to name %s with the Bash record's nodes %v", p.TriggeredRules, p.Taxonomy, rule, b.Taxonomy)
 	}
 }
 

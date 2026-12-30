@@ -417,7 +417,7 @@ func main() {
 	// Recount HIDDEN from audit entries (description-scan source)
 	hiddenCount := 0
 	for _, e := range auditEntries {
-		if e.Source == "mcp-proxy-description-scan" {
+		if e.Source == "mcp-proxy-description-scan" && e.Decision == "BLOCK" {
 			hiddenCount++
 		}
 	}
@@ -536,7 +536,7 @@ func resolveOutcome(s scenario, responses []string, cursor *auditCursor, allAudi
 	// Description poisoning: decision comes from audit (description-scan source).
 	if s.expected == "HIDDEN" {
 		for _, e := range allAudit {
-			if e.Source == "mcp-proxy-description-scan" {
+			if e.Source == "mcp-proxy-description-scan" && e.Decision == "BLOCK" {
 				layer := ""
 				if len(e.TriggeredRules) > 0 {
 					layer = e.TriggeredRules[0]

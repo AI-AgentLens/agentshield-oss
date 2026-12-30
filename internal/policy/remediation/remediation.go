@@ -74,6 +74,10 @@ const selfProtectRuleID = "enterprise-self-protect"
 // TestEnforceRulesRuleID_MatchesPolicy.
 const enforceRulesRuleID = "policy-enforce-rules"
 
+// nestingRuleID is shellparse.NestingRuleID, kept equal by
+// TestNestingRuleID_MatchesShellparse.
+const nestingRuleID = "shell-nesting-too-deep"
+
 // hintRule is the rule a BLOCK's disable hint names, shell or tool call: the
 // first, except that a leading selfProtectRuleID gives way to the rule after
 // it. The audit-only keep puts that record first when the BLOCK's own rules
@@ -219,7 +223,13 @@ func SuggestForMCP(triggeredRules []string, managed bool) string {
 	return sb.String()
 }
 
+// writeDisableHint is empty for a command past the nesting bound (#4788): no
+// pack holds its rule, so `rule disable` would do nothing, and its reason says
+// what to do.
 func writeDisableHint(sb *strings.Builder, ruleID string, managed bool) {
+	if ruleID == nestingRuleID {
+		return
+	}
 	sb.WriteString("\n")
 	if managed {
 		// Naming the rule is still useful — it is what the administrator needs

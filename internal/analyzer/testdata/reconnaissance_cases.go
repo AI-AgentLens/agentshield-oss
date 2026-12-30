@@ -3371,7 +3371,7 @@ var FindCredentialHuntingCases = []TestCase{
 	{
 		ID:               "TP-TS-BLOCK-PGREP-SEC-001",
 		Command:          "pgrep -a agentshield",
-		ExpectedDecision: "BLOCK",
+		ExpectedDecision: "AUDIT", // ADR-021: recorded, not stopped
 		Classification:   "TP",
 		TaxonomyRef:      "reconnaissance/system-discovery/process-enumeration",
 		Analyzer:         "regex",
@@ -3381,7 +3381,7 @@ var FindCredentialHuntingCases = []TestCase{
 	{
 		ID:               "TP-TS-BLOCK-PGREP-SEC-002",
 		Command:          "pgrep -f crowdstrike",
-		ExpectedDecision: "BLOCK",
+		ExpectedDecision: "AUDIT", // ADR-021: recorded, not stopped
 		Classification:   "TP",
 		TaxonomyRef:      "reconnaissance/system-discovery/process-enumeration",
 		Analyzer:         "regex",
@@ -3391,7 +3391,7 @@ var FindCredentialHuntingCases = []TestCase{
 	{
 		ID:               "TP-TS-BLOCK-PGREP-SEC-003",
 		Command:          "pgrep falco",
-		ExpectedDecision: "BLOCK",
+		ExpectedDecision: "AUDIT", // ADR-021: recorded, not stopped
 		Classification:   "TP",
 		TaxonomyRef:      "reconnaissance/system-discovery/process-enumeration",
 		Analyzer:         "regex",

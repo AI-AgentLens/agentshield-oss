@@ -108,7 +108,7 @@ func mcpEvalRun(cmd *cobra.Command, args []string) error {
 	// (#4645), so mcp-eval keeps predicting that surface. The disable_rules
 	// (#5001) as `agentshield check`, its shell twin, applies them: read on a
 	// managed host too, where the hook ignores them. Mirrored, not fixed.
-	shellPolicy, ppWarnings := toolCallShellPolicy(loaded.Config, managedKeepsLocalDisables)
+	shellPolicy, ppWarnings, _ := toolCallShellPolicy(loaded.Config, managedKeepsLocalDisables)
 	for _, w := range ppWarnings {
 		fmt.Fprintf(os.Stderr, "[AgentShield] warning: %s\n", w)
 	}

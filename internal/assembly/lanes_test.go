@@ -144,10 +144,21 @@ func TestCombineNested_AuditTie(t *testing.T) {
 		t.Errorf("notes %+v, want %+v", r.Notes, want)
 	}
 
-	// Both name rules: the text's own record, as before.
-	own.TriggeredRules = []string{"ps-audit-encoded-command"}
-	if r := combineNested([]policy.EvalResult{own, bridge}, nil); !slices.Equal(r.TriggeredRules, own.TriggeredRules) {
-		t.Errorf("both name rules: %v, want the text's own", r.TriggeredRules)
+	// Both name rules: the text's own record, and after its own the bridge's
+	// rule, reason and node (ADR-065).
+	own.TriggeredRules, own.Reasons, own.TaxonomyRefs = []string{"ps-audit-encoded-command"}, []string{"encoded"}, []string{"node/encoded"}
+	r = combineNested([]policy.EvalResult{own, bridge}, nil)
+	if !slices.Equal(r.TriggeredRules, []string{own.TriggeredRules[0], bridge.TriggeredRules[0]}) ||
+		!slices.Equal(r.Reasons, []string{"encoded", "cmdkey /list"}) || !slices.Equal(r.TaxonomyRefs, []string{"node/encoded", bridge.TaxonomyRefs[0]}) {
+		t.Errorf("both name rules: %v %v %v, want the text's own, then the bridge's", r.TriggeredRules, r.Reasons, r.TaxonomyRefs)
+	}
+	// The outer combiner still picks a lane by the text's own rules alone.
+	if v := FactsVerdict(route.PowerShell, &r, nil); !slices.Equal(v.Rules, own.TriggeredRules) || !slices.Equal(v.Added, bridge.TriggeredRules) {
+		t.Errorf("verdict rules %v added %v, want the text's own and the bridge's apart", v.Rules, v.Added)
+	}
+	// Control: one reading's record is itself.
+	if r := combineNested([]policy.EvalResult{own}, nil); !slices.Equal(r.TriggeredRules, own.TriggeredRules) || !slices.Equal(r.Notes, own.Notes) {
+		t.Errorf("one reading: %v %v, want its own record", r.TriggeredRules, r.Notes)
 	}
 
 	// The pick is a nested reading that names no rule: its notes stay on
@@ -160,6 +171,49 @@ func TestCombineNested_AuditTie(t *testing.T) {
 	}
 	if want := []analyzer.Note{allow.Notes[0], ruleless.Notes[0], bridge.Notes[0]}; !slices.Equal(r.Notes, want) {
 		t.Errorf("notes %+v, want the text's, the moved-off pick's and the kept reading's %+v", r.Notes, want)
+	}
+}
+
+// TestCombineNested_MisreadTextGivesNoName (ADR-065): a text the reader could
+// not follow is no PowerShell, and what it takes for a program may be a line of
+// a bash heredoc. On a tie of two named AUDITs that adds nothing. The control is
+// the same call with a note that says only that a name is computed.
+func TestCombineNested_MisreadTextGivesNoName(t *testing.T) {
+	bridge := policy.EvalResult{Decision: policy.DecisionAudit, TriggeredRules: []string{"zz-bridge"}}
+	mcpPolicy := route.Verdict{Lane: route.Structured, Decision: route.DecisionAudit, Rules: []string{"mcp-own"}}
+	for kind, want := range map[facts.NoteKind][]string{
+		facts.NoteParseError:  {"zz-own"},
+		facts.NoteDynamicName: {"zz-own", "zz-bridge"},
+	} {
+		own := policy.EvalResult{Decision: policy.DecisionAudit, TriggeredRules: []string{"zz-own"}, Notes: []analyzer.Note{{Kind: string(kind)}}}
+		r := combineNested([]policy.EvalResult{own, bridge}, nil)
+		if !slices.Equal(r.TriggeredRules, want) {
+			t.Errorf("%s: %v, want %v", kind, r.TriggeredRules, want)
+		}
+		c := route.Combine([]route.Verdict{mcpPolicy, FactsVerdict(route.PowerShell, &r, nil)})
+		if gives := len(c.Also.Rules) > 0; gives != (kind == facts.NoteDynamicName) {
+			t.Errorf("%s: another lane takes %v", kind, c.Also.Rules)
+		}
+	}
+}
+
+// TestCombineNested_FlooredAllowGivesNoName (ADR-065): an ALLOW the floor
+// raised is an AUDIT record that names the rule that allowed the call. No other
+// AUDIT record takes that name: neither the text around it nor another lane.
+func TestCombineNested_FlooredAllowGivesNoName(t *testing.T) {
+	allow := policy.EvalResult{Decision: policy.DecisionAllow, TriggeredRules: []string{"ts-allow-readonly"}, TaxonomyRefs: []string{"node/allow"}}
+	// Not a parse_error note: that one alone already stops the name.
+	floored := combineNested([]policy.EvalResult{allow}, []analyzer.Note{{Kind: string(facts.NoteDynamicName), Detail: "cut"}})
+	if floored.Decision != policy.DecisionAudit || !slices.Equal(floored.TriggeredRules, allow.TriggeredRules) {
+		t.Fatalf("control: %s %v; want the ALLOW's record at AUDIT, as the floor has always made it", floored.Decision, floored.TriggeredRules)
+	}
+	own := policy.EvalResult{Decision: policy.DecisionAudit, TriggeredRules: []string{"zz-own"}}
+	if r := combineNested([]policy.EvalResult{own, floored}, nil); !slices.Equal(r.TriggeredRules, own.TriggeredRules) || len(r.TaxonomyRefs) != 0 {
+		t.Errorf("nested: %v %v; want zz-own alone", r.TriggeredRules, r.TaxonomyRefs)
+	}
+	row := []route.Verdict{{Lane: route.Structured, Decision: route.DecisionAudit, Rules: []string{"mcp-own"}}, FactsVerdict(route.PowerShell, &floored, nil)}
+	if c := route.Combine(row); len(c.Also.Rules) != 0 {
+		t.Errorf("another lane takes %v", c.Also.Rules)
 	}
 }
 
@@ -203,6 +257,15 @@ func TestVerdictAdapters(t *testing.T) {
 	}
 	if sv.Decision != route.DecisionAudit || sv.Rules[0] != "r" {
 		t.Errorf("ShellVerdict %+v", sv)
+	}
+
+	// A record whose names are not earned says so to the combiner (ADR-065).
+	un := policy.EvalResult{Decision: policy.DecisionAllow, TriggeredRules: []string{"r"}}.FlooredAtAudit()
+	if sv.Unearned {
+		t.Errorf("control: ShellVerdict unearned %v", sv.Unearned)
+	}
+	if !ShellVerdict(route.POSIX, &un, nil).Unearned || !FactsVerdict(route.PowerShell, &un, nil).Unearned {
+		t.Error("an unearned record's names are offered to another lane")
 	}
 
 	for _, kind := range []string{string(facts.NoteParseError), string(facts.NoteDynamicName), string(facts.NoteDynamicNested),

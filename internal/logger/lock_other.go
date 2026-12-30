@@ -9,4 +9,4 @@ import "os"
 // serialization, so concurrent agentshield processes appending to one
 // audit.jsonl can interleave and produce a chain break. The platforms Shield
 // ships for all have a real lock: lock_unix.go and lock_windows.go.
-func lockFile(_ *os.File) func() { return func() {} }
+func lockFile(_ *os.File) (release func(), timedOut bool) { return func() {}, false }

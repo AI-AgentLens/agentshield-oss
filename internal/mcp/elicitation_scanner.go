@@ -55,6 +55,24 @@ const (
 	elicitationFatigueHistoryMax = 120
 )
 
+// elicitationReceiptRule names the rule a content finding's receipt cites, for
+// PolicyEvaluator.receiptRule. URL-mode signals have their own table,
+// elicitationURLSentinelEngine. A control token has no fallback: no community
+// rule describes one, and a receipt must not name a rule that does not fit.
+func elicitationReceiptRule(sig ElicitationSignal) string {
+	switch sig {
+	case SignalElicitationCredential:
+		return "mcp-guardian-elicitation-credential"
+	case SignalElicitationSocialEngineering:
+		return "mcp-guardian-elicitation-social-engineering"
+	case SignalElicitationFatigue:
+		return "mcp-guardian-elicitation-fatigue"
+	case SignalElicitationControlToken:
+		return "mcp-chat-template-token-injection-sentinel"
+	}
+	return ""
+}
+
 // ElicitationFatigueTracker records per-session elicitation/create request timestamps
 // and signals when an MCP server exceeds the rate limit. A nil tracker silently
 // disables fatigue detection (zero overhead).

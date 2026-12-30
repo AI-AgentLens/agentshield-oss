@@ -209,8 +209,9 @@ func spHookRows() []spHookRow {
 		// Controls: a BLOCK that is not self-protection still downgrades.
 		{"control: shell, other BLOCK", spBashPayload(spOtherDestroy()), false, spBoth, false},
 		{"control: shell, append to a shell rc file", spBashPayload("echo x >" + "> " + spShellRC()), false, spUnmanaged, false},
-		{"control: shell, guardian disable_security on a git hook skip", spBashPayload("git commit " + spNoVerify() + " -m wip"), false, spBoth, false},
-		{"control: shell, git hook skip whose message names AgentShield", spBashPayload("git commit " + spNoVerify() + ` -m "dis` + `able agent` + `shield"`), false, spBoth, false},
+		// Until ADR-064 this was a commit that skips the hooks, which is recorded
+		// now and so has no BLOCK to downgrade.
+		{"control: shell, other BLOCK beside a message that names AgentShield", spBashPayload(`git commit -m "dis` + `able agent` + `shield" && ` + spOtherDestroy()), false, spBoth, false},
 		{"control: shell, protected-path BLOCK elsewhere, relative after cd ~", spBashPayload(spCdHome("r" + "m .aws/credentials")), false, spBoth, true},
 		{"control: tool path, other BLOCK", spToolPayload("zq_plain_tool_4394", map[string]interface{}{"x": "y"}), false, spUnmanaged, false},
 		{"control: tool path, read AgentShield's config, no self-protection rule", spToolPayload("zq_read_file_4394", spPath(spPolicyFile())), false, spUnmanaged, false},
@@ -320,6 +321,10 @@ func TestHook_AuditOnlyKeepsSelfProtectionBlock_EndToEnd(t *testing.T) {
 // runs on, as main 8908c702 decided it. The audit-only keep only ever raises
 // an audit-only decision (#4424, #4397), so enforce mode must decide
 // byte-for-byte as before: same exit, decision, rules, reasons and taxonomy.
+// ADR-041 rewrote four rows on purpose: a `git commit` that skips the hooks still
+// BLOCKs on its own rule, and no longer names guardian's recording half beside it.
+// ADR-064 replaced those four on purpose: that commit is recorded now, so another
+// BLOCK whose text names AgentShield stands in for it.
 const spEnforceGolden = "testdata/audit_only_sp_enforce_golden.json"
 
 var updateSPEnforceGolden = flag.Bool("update-sp-enforce-golden", false, "rewrite "+spEnforceGolden+" (only on main, on purpose)")

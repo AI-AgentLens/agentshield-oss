@@ -27,6 +27,7 @@ import (
 func TestJournalctlExfilKeepsWholeCommandReading(t *testing.T) {
 	const rule = "ts-block-journalctl-exfil"
 	pol := loadTestPolicy(t)
+	raiseToBlock(t, pol, rule)
 	pattern := ""
 	for i := range pol.Rules {
 		if pol.Rules[i].ID == rule {

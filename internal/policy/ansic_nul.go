@@ -52,8 +52,8 @@ const (
 // cut changes path words, and protected_paths compares them) and its own
 // tree. Its result replaces the as-written one only when strictly more
 // restrictive (stricterResult), so the returned decision is never below the
-// as-written one. No tie rule: at an equal decision the as-written record is
-// kept.
+// as-written one. At an equal decision the as-written record is
+// kept, with this reading's other rules after its own (withTiedRules).
 //
 // # What it does not reach
 //

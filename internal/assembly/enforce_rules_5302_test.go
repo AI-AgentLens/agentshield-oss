@@ -273,7 +273,8 @@ func TestMCPEvaluator_EnforceRules_5302(t *testing.T) {
 		{"protected-path listed", []string{policy.ProtectedPathRuleID}, "read_file", read, []string{policy.ProtectedPathRuleID}},
 		{"protected-path unlisted", []string{"zz5302-mcp-block"}, "read_file", read, nil},
 		// The bare-name tie: the wire name's BLOCK (unlisted) keeps its
-		// record, and the bare name's BLOCK by the listed rule still counts.
+		// record, and the bare name's BLOCK by the listed rule still counts,
+		// and leads the kept record (#5349).
 		{"listed rule BLOCKs only the dropped bare reading", []string{"zz5302-mcp-block"}, "mcp__zz__zz5302_probe", held, []string{"zz5302-mcp-block"}},
 		{"bare-name tie, nothing listed decides", []string{"zz5302-cap"}, "mcp__zz__zz5302_probe", held, nil},
 	} {
@@ -301,24 +302,30 @@ func TestMCPEvaluator_EnforceRules_5302(t *testing.T) {
 			}
 			// The first rule is one that decided: the listed rule; the
 			// value-limit label, which enforce mode puts before the value
-			// limit's own rule; on the bare-name tie, the wire reading's rule
-			// (that reading's record is kept). Enforce mode's record leads
-			// the value-limit BLOCK with the matcher's AUDIT rule, which did
-			// not decide it; the kept record moves that rule behind. Without
-			// the marker it holds the same rules and reasons as enforce
-			// mode's, and the same taxonomy.
+			// limit's own rule. Enforce mode's record leads the value-limit
+			// BLOCK with the matcher's AUDIT rule, which did not decide it;
+			// the kept record moves that rule behind. On the bare-name tie
+			// the wire reading's record is kept, and the listed rule that
+			// decided only the dropped bare reading leads it, with its reason
+			// and its node first (#5349). Without the marker and that lead,
+			// it holds the same rules and reasons as enforce mode's, and the
+			// same taxonomy.
 			first := tc.kept[0]
-			switch {
-			case strings.HasPrefix(tc.tool, "mcp__"):
-				first = "zz5302-mcp-wire"
-			case tc.kept[0] == "zz5302-cap":
+			if tc.kept[0] == "zz5302-cap" {
 				first = "value-limit"
 			}
 			if r.TriggeredRules[0] != first {
 				t.Errorf("kept record %v; want %s first", r.TriggeredRules, first)
 			}
+			rules, reasons, refs := r.TriggeredRules, r.Reasons, r.AllTaxonomyRefs()
+			if strings.HasPrefix(tc.tool, "mcp__") && !slices.Contains(enf.TriggeredRules, tc.kept[0]) {
+				if len(refs) == 0 || refs[0] != "zz5302/test/held-target" {
+					t.Errorf("kept taxonomy %v; want the listed rule's node first", refs)
+				}
+				rules, reasons, refs = rules[1:], reasons[1:], refs[1:]
+			}
 			sorted := func(xs []string) []string { xs = slices.Clone(xs); slices.Sort(xs); return xs }
-			if !slices.Equal(sorted(er5302Unmarked(r.TriggeredRules)), sorted(enf.TriggeredRules)) || !slices.Equal(sorted(er5302Unmarked(r.Reasons)), sorted(enf.Reasons)) || !slices.Equal(r.AllTaxonomyRefs(), enf.AllTaxonomyRefs()) {
+			if !slices.Equal(sorted(er5302Unmarked(rules)), sorted(enf.TriggeredRules)) || !slices.Equal(sorted(er5302Unmarked(reasons)), sorted(enf.Reasons)) || !slices.Equal(refs, enf.AllTaxonomyRefs()) {
 				t.Errorf("kept record %v %q %v; enforce mode's is %v %q %v", r.TriggeredRules, r.Reasons, r.AllTaxonomyRefs(), enf.TriggeredRules, enf.Reasons, enf.AllTaxonomyRefs())
 			}
 		})

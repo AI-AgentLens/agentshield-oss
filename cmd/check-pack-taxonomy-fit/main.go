@@ -845,6 +845,14 @@ func harvestMatch(v any, out *[]string) {
 			*out = append(*out, tokenize(k)...)
 			harvestMatch(t[k], out)
 		}
+	case map[any]any:
+		// yaml's type for a map with a key that is no string, such as the
+		// positions of `args_at: {1: mcp}`.
+		named := make(map[string]any, len(t))
+		for k, vv := range t {
+			named[fmt.Sprint(k)] = vv
+		}
+		harvestMatch(named, out)
 	case []any:
 		for _, vv := range t {
 			harvestMatch(vv, out)

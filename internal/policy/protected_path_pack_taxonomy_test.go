@@ -123,6 +123,8 @@ var premiumOnlyProtectedPaths = map[string]bool{
 	"~/.yarnrc": true, "~/.pip/**": true, "~/.config/pip/**": true, "~/.cargo/config.toml": true,
 	// packs/premium/secrets-pii-advanced.yaml (#5150, #5254)
 	"~/.agentshield/credentials.json": true, "~/.agentshield/managed.json": true,
+	// packs/premium/secrets-pii-advanced.yaml (#5399, #5458)
+	"~/.azure/msal_token_cache.json": true, "~/.azure/accessTokens.json": true,
 }
 
 // TestEveryShippedProtectedPathIsAttributedOrListed4560 is the ratchet. Every

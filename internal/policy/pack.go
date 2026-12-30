@@ -156,6 +156,11 @@ func walkShellPackTree[P any](packsDir string, diskHooks PackLoadHooks[P]) ([]Pa
 			subDir := filepath.Join(packsDir, dirName)
 			subInfos, err := loadPacksFromDir(subDir, dirName, enabled, diskHooks)
 			if err != nil {
+				// Its rules and labels are missing, so report it like a pack
+				// file that did not load (#4809). A disabled folder has none.
+				if enabled {
+					infos = append(infos, PackInfo{Name: dirName, Path: subDir, Enabled: true, LoadError: err})
+				}
 				continue
 			}
 			infos = append(infos, subInfos...)

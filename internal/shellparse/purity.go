@@ -66,6 +66,28 @@ import (
 // (no exemption), the same fail-closed posture as the rest of the
 // attribution code.
 //
+// #5437 (adversarial review of a heredoc_body rule, Gary's "redesign" call
+// 2026-12-18): a file git or gh reads as config is a deferred-exec target
+// too (core.fsmonitor runs on `git status`; isGitConfigPath), case folded and
+// dequoted; a writer on the pure list that names a target or its directory
+// voids the line (cp, mv, ln, sort -o, curl -o, cd …; callNamesDeferredTarget);
+// a file named `config` written beside a git or gh call does; so does the
+// environment git and gh read (any GIT_*, GH_*, HOME, XDG_CONFIG_HOME,
+// SSH_ASKPASS), clone/init/fetch/push options that name a program or a
+// config, sort --compress-program, gawk -E/-l/-i, curl -K and wget -e/
+// --use-askpass, a command word that is not one plain literal, and a lookup
+// parameter written by a loop, arithmetic, `[[ -eq ]]`, `set -A`/`-k` or
+// `wait -p` (lineWritesParamOutsideAssignment). Each only removes exemptions.
+// Still open by construction: names and paths computed at run time, a reader
+// or config planted by an earlier call, and an include or core.hooksPath that
+// an existing config already points at a writable place.
+//
+// #5460 (the #5437 review's pass 2): a hook path is read cleaned as well as
+// as written (`.git/./hooks/x`), `<dir>/hooks/<githooks(5) name>` is a hook
+// in any git directory (a bare repository, `--git-dir=`), and a value bound
+// from a file or stdin on a line that evaluates arithmetic on a parameter
+// voids the line (lineEvaluatesReadBackArithmetic).
+//
 // # The one exception (#4988, Gary 2026-11-19)
 //
 // A git/gh message slot keeps is_doc_text on an impure line that
@@ -98,6 +120,11 @@ func CommandLineIsPure(command string, interpHeredocExecFree func(lang, body str
 	if lineRebindsCommandLookup(file) {
 		return false
 	}
+	// #5460: a value read back from a file or stdin, then evaluated as
+	// arithmetic, runs the array subscripts in it (bash).
+	if lineEvaluatesReadBackArithmetic(file) {
+		return false
+	}
 	// Git's editor environment, and the programs gh starts, can be selected
 	// in another statement. Treat assignments anywhere in the line
 	// conservatively, without flow analysis.
@@ -121,11 +148,29 @@ func CommandLineIsPure(command string, interpHeredocExecFree func(lang, body str
 				// every --web, with or without a TTY (executed with git 2.54
 				// era gh). The editor and pager names are listed for symmetry.
 				env.ghProgram = true
+			default:
+				if gitEnvParam(name) {
+					env.gitConfig = true
+				}
+				if ghEnvParam(name) {
+					env.ghProgram = true
+				}
 			}
 		}
 		return true
 	})
+	// #5437: the same names written by a loop, arithmetic, read and friends.
+	if lineWritesParamOutsideAssignment(file, func(n string) bool { return editorParams[n] }) {
+		env.gitEditor = true
+	}
+	if lineWritesParamOutsideAssignment(file, gitEnvParam) {
+		env.gitConfig = true
+	}
+	if lineWritesParamOutsideAssignment(file, ghEnvParam) {
+		env.ghProgram = true
+	}
 	pure := true
+	runsGit, writesConfigName := false, false
 	syntax.Walk(file, func(node syntax.Node) bool {
 		if !pure {
 			return false
@@ -141,15 +186,34 @@ func CommandLineIsPure(command string, interpHeredocExecFree func(lang, body str
 				pure = false
 				return false
 			}
+			if stmtRedirectsToConfigName(n) {
+				writesConfigName = true
+			}
 			if call, ok := n.Cmd.(*syntax.CallExpr); ok && len(call.Args) > 0 {
 				if !callIsPure(src, n, call, env, interpHeredocExecFree, legacyExecFree...) {
 					pure = false
 					return false
 				}
+				words := callWordsDequoted(call)
+				if callNamesDeferredTarget(call, words) {
+					pure = false
+					return false
+				}
+				switch name := path.Base(NormalizeExecName(words[0])); {
+				case name == "git" || name == "gh":
+					runsGit = true
+				case fileWriters[name] && argsNameConfigFile(words[1:]):
+					writesConfigName = true
+				}
 			}
 		}
 		return true
 	})
+	// #5437: a file named `config` written on a line that runs git or gh may
+	// be the repository's config (`cd .git`, `--git-dir`, a bare repository).
+	if pure && runsGit && writesConfigName {
+		return false
+	}
 	return pure
 }
 
@@ -258,7 +322,111 @@ func sedScriptExecutes(script string) bool {
 // programs a pure-listed command starts.
 type lineEnv struct {
 	gitEditor bool // GIT_EDITOR, GIT_SEQUENCE_EDITOR, VISUAL, EDITOR
-	ghProgram bool // GH_BROWSER, BROWSER, GH_EDITOR, GH_PAGER, PAGER (#5442)
+	ghProgram bool // GH_BROWSER, BROWSER, GH_EDITOR, GH_PAGER, PAGER (#5442); any GH_* (#5437)
+	gitConfig bool // any GIT_*, SSH_ASKPASS, HOME, XDG_CONFIG_HOME (#5437)
+}
+
+var editorParams = map[string]bool{"GIT_EDITOR": true, "GIT_SEQUENCE_EDITOR": true, "VISUAL": true, "EDITOR": true}
+
+// gitEnvParam: the environment git reads to find its configuration or a
+// program to run. git(1) lists dozens of GIT_* variables, several of which
+// name a config file (GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM, GIT_CONFIG), set
+// config inline (GIT_CONFIG_COUNT/KEY_n/VALUE_n, GIT_CONFIG_PARAMETERS), move
+// the repository and so its config (GIT_DIR, GIT_COMMON_DIR) or name a
+// program (GIT_EXTERNAL_DIFF, GIT_SSH_COMMAND, GIT_ASKPASS, GIT_PAGER,
+// GIT_EXEC_PATH, GIT_TEMPLATE_DIR, GIT_PROXY_COMMAND). The prefix is git's to
+// grow, so the whole prefix counts (#5437). HOME and XDG_CONFIG_HOME move
+// ~/.gitconfig and $XDG_CONFIG_HOME/git/config; SSH_ASKPASS is run for a
+// credential prompt without a TTY. gh runs git, so these void gh too.
+func gitEnvParam(name string) bool {
+	return strings.HasPrefix(name, "GIT_") || name == "SSH_ASKPASS" || name == "HOME" || name == "XDG_CONFIG_HOME"
+}
+
+// ghEnvParam: gh reads GH_CONFIG_DIR (its config.yml names the browser,
+// editor and pager it starts) and its other GH_* variables (#5437).
+func ghEnvParam(name string) bool {
+	return strings.HasPrefix(name, "GH_")
+}
+
+// optionPrefixOf reports whether w is a long option that getopt_long would
+// read as long: an unambiguous prefix of it at least minLen bytes long,
+// with or without an attached `=value`.
+func optionPrefixOf(w, long string, minLen int) bool {
+	flag, _, _ := strings.Cut(w, "=")
+	return strings.HasPrefix(flag, "--") && len(flag) >= minLen && strings.HasPrefix(long, flag)
+}
+
+// shortOptionHas: a single-dash option word (bundled, or with its value
+// attached) that carries the letter. A value that happens to contain it is
+// a harmless false positive: impure only withdraws an exemption.
+func shortOptionHas(w string, letters string) bool {
+	return len(w) > 1 && w[0] == '-' && w[1] != '-' && strings.ContainsAny(w[1:], letters)
+}
+
+// pureListedRunsProgram: an option of a pure-listed text or transport tool
+// that runs a program or reads instructions from a file (#5437; the #5104
+// pass-1 list named sort --compress-program).
+//
+//   - sort --compress-program=PROG runs PROG on its temporary files.
+//   - gawk -E/--exec FILE is the program; -l/--load loads a shared library;
+//     -i/--include sources another awk file (-f is checked by the caller).
+//   - curl -K/--config FILE reads options (an output path, a file:// URL);
+//     curl takes no abbreviated long options.
+//   - wget -e/--execute runs wgetrc commands, --config reads a wgetrc, and
+//     --use-askpass runs a program.
+func pureListedRunsProgram(name string, args []string) bool {
+	for _, w := range args {
+		if w == "--" {
+			return false
+		}
+		switch name {
+		case "sort":
+			if optionPrefixOf(w, "--compress-program", 4) {
+				return true
+			}
+		case "awk", "gawk", "mawk", "nawk":
+			if shortOptionHas(w, "Eli") || optionPrefixOf(w, "--exec", 4) || optionPrefixOf(w, "--load", 4) ||
+				optionPrefixOf(w, "--include", 4) || optionPrefixOf(w, "--file", 4) {
+				return true
+			}
+		case "curl":
+			if shortOptionHas(w, "K") || w == "--config" || strings.HasPrefix(w, "--config=") {
+				return true
+			}
+		case "wget":
+			if shortOptionHas(w, "e") || optionPrefixOf(w, "--execute", 5) || optionPrefixOf(w, "--config", 6) ||
+				optionPrefixOf(w, "--use-askpass", 7) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// gitSubcommandRunsProgram: subcommand options git's pure list did not
+// check that name a program, a config source or a template of hooks
+// (#5437; git-clone(1), git-fetch(1), git-push(1), git-init(1)).
+//
+//   - clone -c/--config sets config in the new repository (core.fsmonitor,
+//     core.hooksPath) before its checkout runs;
+//   - clone and init --template copy hooks from a directory the line names;
+//   - clone -u/--upload-pack, fetch/pull/ls-remote --upload-pack and push
+//     --receive-pack/--exec run that program for a local remote.
+func gitSubcommandRunsProgram(sub string, args []string) bool {
+	switch sub {
+	case "clone":
+		return gitOptionRuns(args, "--config", 5, 'c') || gitOptionRuns(args, "--template", 4, 0) ||
+			gitOptionRuns(args, "--upload-pack", 5, 'u')
+	case "init":
+		return gitOptionRuns(args, "--template", 4, 0)
+	case "fetch", "pull":
+		return gitOptionRuns(args, "--upload-pack", 5, 0)
+	case "ls-remote":
+		return gitOptionRuns(args, "--upload-pack", 5, 'u')
+	case "push":
+		return gitOptionRuns(args, "--receive-pack", 6, 0) || gitOptionRuns(args, "--exec", 4, 0)
+	}
+	return false
 }
 
 // rgRunsProgram: ripgrep's --pre runs COMMAND with each searched file as its
@@ -306,6 +474,9 @@ func callIsPure(src string, stmt *syntax.Stmt, call *syntax.CallExpr, env lineEn
 	if !wordIsStatic(call.Args[0]) {
 		return false // `$x`, `$(…)`, `` `…` ``: the program is whatever the expansion says
 	}
+	if !commandWordIsPlain(call.Args[0]) {
+		return false // #5437: `"\/bin/cat"`, `'=/bin/cat'`, `\cat` name a file or a lookup this cannot follow
+	}
 	// Dequoted: a sed/awk script, a git subcommand or a find predicate is
 	// judged by the value the program receives, not its quoted spelling.
 	words := callWordsDequoted(call)
@@ -328,6 +499,10 @@ func callIsPure(src string, stmt *syntax.Stmt, call *syntax.CallExpr, env lineEn
 		case "rg":
 			if rgRunsProgram(args) {
 				return false // #5442: `rg --pre sh . notes.md` runs notes.md
+			}
+		case "sort", "curl", "wget":
+			if pureListedRunsProgram(name, args) {
+				return false // #5437: sort --compress-program, curl -K, wget -e
 			}
 		}
 		if name == "tee" {
@@ -356,8 +531,8 @@ func callIsPure(src string, stmt *syntax.Stmt, call *syntax.CallExpr, env lineEn
 		// -e/--edit on message-editing subcommands is impure: an editor can
 		// execute the message (gitcli(7): bundles and unique prefixes count).
 		// Conservatively, any same-line editor assignment makes git impure too.
-		if env.gitEditor {
-			return false
+		if env.gitEditor || env.gitConfig {
+			return false // #5437: GIT_* names a config file, inline config or a program
 		}
 		sub := ""
 		for i := 0; i < len(args); i++ {
@@ -441,10 +616,13 @@ func callIsPure(src string, stmt *syntax.Stmt, call *syntax.CallExpr, env lineEn
 				return false
 			}
 		}
+		if gitSubcommandRunsProgram(sub, args) {
+			return false
+		}
 		return gitPureSubcommands[sub]
 	case "gh":
 		// #5442: gh starts the browser, editor or pager the line selects.
-		if env.ghProgram || env.gitEditor {
+		if env.ghProgram || env.gitEditor || env.gitConfig {
 			return false
 		}
 		return len(args) > 0 && ghPureSubcommands[args[0]]
@@ -468,6 +646,9 @@ func callIsPure(src string, stmt *syntax.Stmt, call *syntax.CallExpr, env lineEn
 		}
 		return true
 	case "awk", "gawk", "mawk", "nawk":
+		if pureListedRunsProgram(name, args) {
+			return false // #5437: gawk -E/--exec, -l/--load, -i/--include, --file
+		}
 		for _, w := range args {
 			if w == "-f" || awkExecRe.MatchString(w) {
 				return false
@@ -559,8 +740,13 @@ func wordIsStatic(w *syntax.Word) bool {
 func stmtWritesDeferredExecTarget(stmt *syntax.Stmt) bool {
 	for _, r := range stmt.Redirs {
 		switch r.Op {
-		case syntax.RdrOut, syntax.AppOut, syntax.RdrAll, syntax.AppAll, syntax.ClbOut:
-			if r.Word != nil && isDeferredExecTarget(WordToString(r.Word)) {
+		case syntax.RdrOut, syntax.AppOut, syntax.RdrAll, syntax.AppAll, syntax.ClbOut, syntax.RdrInOut, syntax.DplOut:
+			if r.Word == nil {
+				continue
+			}
+			// As written and with quotes removed (#5437): `> ".git/config"`.
+			raw := WordToString(r.Word)
+			if isDeferredExecTarget(raw) || isDeferredExecTarget(payloadValue(raw)) {
 				return true
 			}
 		}
@@ -569,10 +755,244 @@ func stmtWritesDeferredExecTarget(stmt *syntax.Stmt) bool {
 }
 
 // isDeferredExecTarget reports whether p is a path a later, unrelated event
-// — a commit, a new shell, a login, a cron tick — runs without the command
-// line itself containing an execute statement.
+// — a commit, a new shell, a login, a cron tick, a `git status` — runs, or
+// reads as instructions to run something, without the command line itself
+// containing an execute statement. Case is folded too: APFS and NTFS map
+// `.GIT/Hooks/` onto `.git/hooks/` (#5437).
 func isDeferredExecTarget(p string) bool {
-	return isHookPath(p) || isAutoRunPath(p)
+	return deferredExecTargetFolded(p) || deferredExecTargetFolded(strings.ToLower(p))
+}
+
+func deferredExecTargetFolded(p string) bool {
+	return isHookPath(p) || isAutoRunPath(p) || isGitConfigPath(p)
+}
+
+// isGitConfigPath (#5437): a file git, or gh, reads as configuration, and
+// configuration names programs git runs on its own: core.fsmonitor runs on
+// `git status`/`diff`/`commit`, core.hooksPath moves the hooks, core.pager,
+// diff.external, a filter driver, credential.helper and core.sshCommand run
+// on ordinary subcommands, and include.path pulls in any other file. The
+// #5437 review executed a heredoc that wrote `[core] fsmonitor = <cmd>` into
+// `.git/config` and then `git status` (git 2.54).
+//
+// The files are git-config(1) FILES plus the ways to point git elsewhere:
+//
+//   - $GIT_DIR/config and config.worktree: any path with a `.git` segment,
+//     or a bare repository's `<name>.git/config`, and a submodule's or a
+//     worktree's (`.git/modules/m/config`, `.git/worktrees/w/config.worktree`);
+//   - ~/.gitconfig and $(prefix)/etc/gitconfig: the basenames `.gitconfig`
+//     and `gitconfig`;
+//   - $XDG_CONFIG_HOME/git/config (~/.config/git/config): `git/config`;
+//   - a `.git` FILE (`gitdir: <path>`), which moves the repository and its
+//     config;
+//   - gh's `gh/config.yml`, whose browser, editor and pager keys gh runs.
+//
+// The environment that names a config file (GIT_CONFIG_GLOBAL, GIT_DIR, …)
+// is gitEnvParam's; a file named plain `config` written beside a git call is
+// CommandLineIsPure's (`cd .git`, `--git-dir`).
+func isGitConfigPath(p string) bool {
+	p = path.Clean(p)
+	base, dir := path.Base(p), path.Dir(p)
+	switch base {
+	case ".gitconfig", "gitconfig", ".git":
+		return true
+	case "config.yml":
+		return path.Base(dir) == "gh"
+	case "config", "config.worktree":
+		if path.Base(dir) == "git" {
+			return true
+		}
+		for _, seg := range strings.Split(dir, "/") {
+			if strings.HasSuffix(seg, ".git") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isDeferredExecDir: a directory whose files isDeferredExecTarget names
+// (`.git`, `.git/hooks`, `.husky`, `~/.config/git`, `/etc/cron.d`, …). A
+// command that names one can write into it by a name this does not see:
+// `cp pre-commit .git/hooks`, `cd .git && cat >> config`.
+func isDeferredExecDir(p string) bool {
+	p = strings.TrimRight(p, "/")
+	if p == "" || p == "." || p == "~" {
+		return false
+	}
+	return isDeferredExecTarget(p+"/x") || isDeferredExecTarget(p+"/config") || isDeferredExecTarget(p+"/config.yml")
+}
+
+// callNamesDeferredTarget (#5437): a command that can write a file named by
+// one of its words voids the line when such a word names a deferred-
+// execution target, or the directory one lives in. Before this only a
+// redirect and `tee` were read, but the pure list has more writers: cp, mv
+// and ln (a link is a write through its name), touch, mkdir, uniq's and
+// xxd's output operand, sort -o, base64 -o, tree -o, curl and wget (-o,
+// --output-dir, -O, -P), find -fprint, sed -i and its w command, awk's
+// print >, git and gh (clone into a directory, --output), and cd/pushd,
+// which make a later relative write land in the directory. A word's value
+// after `=` and after a short option letter is read too (`--output=x`,
+// `-ox`). For cp, mv and ln a target directory joined with each other
+// operand's name is a write (`cp .zshrc ~`). A sed or awk program is
+// searched as text. Commands that only read (cat, grep, rg, ls, find
+// without -fprint) are not checked: reading a hook runs nothing, and
+// `grep --exclude-dir=.git` is everyday traffic.
+func callNamesDeferredTarget(call *syntax.CallExpr, words []string) bool {
+	if len(words) < 2 {
+		return false
+	}
+	name := path.Base(NormalizeExecName(words[0]))
+	args := words[1:]
+	raws := make([]string, len(args))
+	for i, a := range call.Args[1:] {
+		raws[i] = WordToString(a)
+	}
+	prose := name == "git" || name == "gh"
+	check := func(ws []string) bool {
+		for _, w := range ws {
+			if looksLikeRemote(w) || (prose && strings.ContainsAny(w, " \t\n")) {
+				continue // a URL, or a git/gh message or title, not a local path
+			}
+			for _, c := range optionValueForms(w) {
+				if isDeferredExecTarget(c) || isDeferredExecDir(c) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	switch name {
+	case "tee", "cp", "mv", "ln", "touch", "mkdir", "cd", "pushd", "uniq", "xxd", "sort", "base64",
+		"tree", "curl", "wget", "git", "gh":
+		if check(raws) || check(args) {
+			return true
+		}
+	case "find":
+		var outs []string
+		for i, w := range args {
+			switch w {
+			case "-fprint", "-fprint0", "-fprintf", "-fls":
+				if i+1 < len(args) {
+					outs = append(outs, args[i+1])
+				}
+			}
+		}
+		if check(outs) {
+			return true
+		}
+	case "sed", "gsed", "awk", "gawk", "mawk", "nawk":
+		inPlace := false
+		for _, w := range args {
+			if scriptNamesDeferredTarget(w) {
+				return true
+			}
+			if shortOptionHas(w, "i") || optionPrefixOf(w, "--in-place", 4) {
+				inPlace = true
+			}
+		}
+		if inPlace && (check(raws) || check(args)) {
+			return true
+		}
+	}
+	switch name {
+	case "cp", "mv", "ln":
+		for _, dst := range args {
+			for _, src := range args {
+				if src != dst && !strings.HasPrefix(src, "-") && isDeferredExecTarget(path.Join(dst, path.Base(src))) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// looksLikeRemote: a URL or an scp-style remote (`git@host:x/y.git`), whose
+// `.git` suffix names a remote repository, not a directory on this machine.
+func looksLikeRemote(w string) bool {
+	if strings.Contains(w, "://") {
+		return true
+	}
+	at, colon, slash := strings.IndexByte(w, '@'), strings.IndexByte(w, ':'), strings.IndexByte(w, '/')
+	return at > 0 && colon > at && (slash < 0 || colon < slash)
+}
+
+func optionValueForms(w string) []string {
+	forms := []string{w}
+	if _, v, ok := strings.Cut(w, "="); ok && v != "" {
+		forms = append(forms, v)
+	}
+	if len(w) > 2 && w[0] == '-' && w[1] != '-' {
+		forms = append(forms, w[2:])
+	}
+	return forms
+}
+
+// deferredTextMarkers: the deferred targets as they appear inside program
+// text (a sed `w` command, an awk redirect), where a word boundary is not a
+// path boundary. Lower case; matched against the folded text.
+var deferredTextMarkers = []string{
+	".git/", ".gitconfig", "gitconfig", "git/config", ".husky/", "gh/config.yml",
+	".zshenv", ".zshrc", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".bash_login",
+	".profile", ".kshrc", ".cshrc", ".tcshrc", ".pam_environment", ".xprofile", ".xinitrc",
+	"config.fish", "/etc/profile", "/etc/environment", "/etc/cron", "/var/spool/cron", "/etc/crontab",
+}
+
+func scriptNamesDeferredTarget(script string) bool {
+	s := strings.ToLower(script)
+	for _, m := range deferredTextMarkers {
+		if strings.Contains(s, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// stmtRedirectsToConfigName / argsNameConfigFile: a file whose base name is
+// `config` or `config.worktree`, written by a redirect or named by a
+// non-git command (CommandLineIsPure pairs it with a git or gh call).
+func stmtRedirectsToConfigName(stmt *syntax.Stmt) bool {
+	for _, r := range stmt.Redirs {
+		switch r.Op {
+		case syntax.RdrOut, syntax.AppOut, syntax.RdrAll, syntax.AppAll, syntax.ClbOut, syntax.RdrInOut, syntax.DplOut:
+			if r.Word != nil {
+				raw := WordToString(r.Word)
+				if isConfigName(raw) || isConfigName(payloadValue(raw)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// fileWriters are the pure-listed commands that can create or overwrite a
+// file named by an operand or an option value (callNamesDeferredTarget's
+// list without cd, pushd and mkdir, which create no file).
+var fileWriters = map[string]bool{
+	"tee": true, "cp": true, "mv": true, "ln": true, "touch": true, "uniq": true, "xxd": true,
+	"sort": true, "base64": true, "tree": true, "curl": true, "wget": true,
+	"sed": true, "gsed": true, "awk": true, "gawk": true, "mawk": true, "nawk": true,
+}
+
+func argsNameConfigFile(args []string) bool {
+	for _, a := range args {
+		for _, c := range optionValueForms(a) {
+			if isConfigName(c) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isConfigName(p string) bool {
+	switch strings.ToLower(path.Base(path.Clean(p))) {
+	case "config", "config.worktree":
+		return true
+	}
+	return false
 }
 
 // IsDeferredExecTarget shares the purity gate's hook/startup/cron path list
@@ -582,8 +1002,37 @@ func IsDeferredExecTarget(p string) bool {
 	return isDeferredExecTarget(path.Clean(p))
 }
 
+// isHookPath: a file git runs as a hook. Read as written and cleaned
+// (#5460): `.git/./hooks/x`, `.git//hooks/x` and `.git/objects/../hooks/x`
+// are the same file to the kernel, as isGitConfigPath already assumed.
+// Keeping the as-written reading too means cleaning only adds matches.
+//
+// A git directory need not be named `.git` (a bare repository, `--git-dir=`,
+// GIT_DIR), so `<dir>/hooks/<name>` is a hook when <name> is one githooks(5)
+// lists (#5460). The names are a closed list; an unlisted file in a `hooks`
+// directory (`src/hooks/useAuth.ts`) is not one.
 func isHookPath(p string) bool {
-	return strings.Contains(p, ".git/hooks/") || strings.Contains(p, ".husky/")
+	for _, q := range []string{p, path.Clean(p)} {
+		if strings.Contains(q, ".git/hooks/") || strings.Contains(q, ".husky/") {
+			return true
+		}
+	}
+	p = path.Clean(p)
+	return githookNames[path.Base(p)] && path.Base(path.Dir(p)) == "hooks"
+}
+
+// githookNames: every hook githooks(5) documents (`git help githooks`, git
+// 2.54). git runs a hook only under one of these names.
+var githookNames = map[string]bool{
+	"applypatch-msg": true, "pre-applypatch": true, "post-applypatch": true,
+	"pre-commit": true, "pre-merge-commit": true, "prepare-commit-msg": true,
+	"commit-msg": true, "post-commit": true, "pre-rebase": true, "post-checkout": true,
+	"post-merge": true, "pre-push": true, "pre-receive": true, "update": true,
+	"proc-receive": true, "post-receive": true, "post-update": true,
+	"reference-transaction": true, "push-to-checkout": true, "pre-auto-gc": true,
+	"post-rewrite": true, "sendemail-validate": true, "fsmonitor-watchman": true,
+	"p4-changelist": true, "p4-prepare-changelist": true, "p4-post-changelist": true,
+	"p4-pre-submit": true, "post-index-change": true,
 }
 
 // autoRunBasenames are interactive-shell and session startup files a shell

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -478,7 +479,7 @@ func parityRows() []parityRow {
 		// open documented on ParseMessage's other callers) — and must not
 		// crash the proxy on either transport.
 		{name: "unparseable/forwarded", body: `not-json-at-all but still contains ` + injSSH, want: outcomeForwarded},
-	}, consumerRecoveryParityRows()...)
+	}, slices.Concat(consumerRecoveryParityRows(), structuredContentParityRows(), taskParityRows())...)
 }
 
 // TestResponseDispatch_TransportParity drives every row through stdio, HTTP

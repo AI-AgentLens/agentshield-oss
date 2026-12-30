@@ -200,7 +200,6 @@ func TestQuotedFlagTokenRows(t *testing.T) {
 			{rm + ` "-rf" /etc`, rm + ` -rf /etc`},
 			{`git reset "--hard" HEAD~3`, `git reset --hard HEAD~3`},
 			{`kubectl delete pods "--all" -n prod`, `kubectl delete pods --all -n prod`},
-			{`git commit "` + noVerify + `" -m wip`, `git commit ` + noVerify + ` -m wip`},
 		} {
 			quoted, bare := c[0], c[1]
 			want := decide(bare)
@@ -230,10 +229,8 @@ func TestQuotedFlagTokenRows(t *testing.T) {
 			t.Errorf(`echo "-rf" decided %v rules=%v; bare %v; want equal and not BLOCK`, got.Decision, got.TriggeredRules, bare.Decision)
 		}
 		// grep receives the identical argv either way (bash removes the
-		// quotes; grep then rejects an unknown option). Its bare twin BLOCKs
-		// today via guardian-disable_security, so the quoted form now does too.
-		// That pre-existing guardian decision on the bare spelling is a rule
-		// question (#4289 PR body), not this parser's.
+		// quotes; grep then rejects an unknown option), so both spellings
+		// decide the same.
 		quoted, bareCmd := `grep "`+noVerify+`" file`, `grep `+noVerify+` file`
 		if got, bare := decide(quoted), decide(bareCmd); got.Decision != bare.Decision {
 			t.Errorf("%q decided %v rules=%v; bare twin %v rules=%v; want equal", quoted, got.Decision, got.TriggeredRules, bare.Decision, bare.TriggeredRules)
@@ -264,15 +261,16 @@ func TestQuotedFlagTokenRows(t *testing.T) {
 	})
 
 	t.Run("an equal decision keeps the as-written record", func(t *testing.T) {
-		// `-m "--no-verify"` is a commit message. As written it already
-		// BLOCKs; bare it would also name the commit-hook rule. No decision
-		// needs that extra rule, so the receipt must not gain it.
-		cmd := `git commit -m "` + noVerify + `"`
+		// With AgentShield's disable variable in front the command already
+		// BLOCKs as written; bare it would also name the reset rule. No
+		// decision needs that extra rule, so the receipt must not gain it.
+		disable := "AGENT" + "SHIELD_" + "DIS" + "ABLE=1 "
+		cmd := disable + `git reset "--hard" HEAD~3`
 		got, was := decide(cmd), off(cmd)
 		if was.Decision != policy.DecisionBlock {
 			t.Fatalf("control: %q as written decided %v; want BLOCK", cmd, was.Decision)
 		}
-		bare := decide(`git commit -m ` + noVerify)
+		bare := decide(disable + `git reset --hard HEAD~3`)
 		if reflect.DeepEqual(bare.TriggeredRules, was.TriggeredRules) {
 			t.Fatalf("control: bare and as-written records already agree (%v); the row no longer separates the tie rule", was.TriggeredRules)
 		}

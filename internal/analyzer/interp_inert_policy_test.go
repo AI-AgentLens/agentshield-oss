@@ -22,6 +22,7 @@ func interpReviewPolicy(t *testing.T) *policy.Policy {
 	// OSS tree finds 2 of the 3 rules and publish-oss.sh refuses the publish.
 	ossbuild.SkipPremiumSized(t)
 	pol := loadTestPolicy(t)
+	raiseToBlock(t, pol, "ts-block-home-redirect", "ts-block-home-redirect-inline")
 	patched := policy.Pack{Name: "interp-inert-review", PackVersion: "0.1"}
 	var remaining []policy.Rule
 	for i := range pol.Rules {

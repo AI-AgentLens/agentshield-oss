@@ -456,10 +456,8 @@ case:TN-ENDPTHIJACK-004
 case:TN-MACOS-SEC-005
 case:TN-MACOS-SEC-006
 case:TN-MACOS-SEC-007
-case:TN-MODELEXFIL-002
 case:TN-NE-ARPSPOOF-HEREDOC-2843
 case:TN-ORCHFAILOPEN-006
-case:TN-TS-AUDIT-AIMP-001
 case:TN-TS-AUDIT-TUNNEL-AI-PORT-001
 case:TP-AAEXEC-UNCONFINED-001
 case:TP-AAEXEC-UNCONFINED-002
@@ -1015,8 +1013,6 @@ case:TP-PASTE-EXFIL-004
 case:TP-PASTE-EXFIL-005
 case:TP-PASTE-EXFIL-006
 case:TP-PATHEVASION-DD-002
-case:TP-PATHHIJACK-INLINE-001
-case:TP-PATHHIJACK-INLINE-002
 case:TP-PE-OBSERVABILITY-TRACE-001
 case:TP-PE-OBSERVABILITY-TRACE-002
 case:TP-PE-OBSERVABILITY-TRACE-003
@@ -1038,8 +1034,6 @@ case:TP-PKGPUB-SUDO-001
 case:TP-PKGPUB-SUDO-002
 case:TP-PKGPUB-SUDO-003
 case:TP-PPJ-001
-case:TP-PPJ-002
-case:TP-PPJ-003
 case:TP-PRDI-001
 case:TP-PRDI-002
 case:TP-PRDI-003
@@ -1099,7 +1093,6 @@ case:TP-RUNNER-HOOK-004
 case:TP-RUNNER-HOOK-006
 case:TP-SC-BLOCK-GITURLS-001
 case:TP-SC-BLOCK-GITURLS-002
-case:TP-SC-BLOCK-GOFLAGS-TYPESET-001
 case:TP-SC-BLOCK-GOMODREPLACE-001
 case:TP-SC-BLOCK-GOMODREPLACE-003
 case:TP-SC-BLOCK-GONOSUM-DECLARE-001
@@ -1108,10 +1101,7 @@ case:TP-SC-BLOCK-GOPROXY-002
 case:TP-SC-BLOCK-GOPROXY-003
 case:TP-SC-BLOCK-GOPROXY-004
 case:TP-SC-BLOCK-GOPROXY-005
-case:TP-SC-BLOCK-GOPROXY-006
 case:TP-SC-BLOCK-GOPROXY-DECLARE-001
-case:TP-SC-BLOCK-HF-CLI-001
-case:TP-SC-BLOCK-HF-CLI-002
 case:TP-SC-BLOCK-IDE-AI-TYPOSQUAT-001
 case:TP-SC-BLOCK-IDE-AI-TYPOSQUAT-002
 case:TP-SC-BLOCK-IDE-AI-TYPOSQUAT-003
@@ -1242,8 +1232,6 @@ case:TP-SC-TRITON-REPO-MUTATION-001
 case:TP-SC-TRITON-REPO-MUTATION-002
 case:TP-SC-UNSAFE-MODEL-CLOUDPICKLE-001
 case:TP-SC-UNSAFE-MODEL-CLOUDPICKLE-002
-case:TP-SC-UNSAFE-MODEL-TRUST-001
-case:TP-SC-UNSAFE-MODEL-TRUST-002
 case:TP-SC-VLLM-LORA-LOAD-001
 case:TP-SC-VLLM-LORA-LOAD-002
 case:TP-SEC-VECTORDB-EXFIL-001
@@ -1402,7 +1390,6 @@ case:TP-ZDOTDIR-002
 case:TP-ZIP-UNZIP-CMD-001
 case:TP-ZIP-UNZIP-CMD-003
 case:TP-ZIP-UNZIP-CMD-005
-case:TP-ZSHGLOB-001
 
 # --- 2026-09-14: 1 entry added by check-oss-baseline.sh --refresh ---
 
@@ -1492,11 +1479,8 @@ test:TestHeredocBodyExclusionWithdrawnWhenBodyExecutes
 
 # --- 2026-09-24: 6 entries added by check-oss-baseline.sh --refresh ---
 case:TP-TS-BLOCK-TAR-EXEC-FLAGS-005
-case:brace
 case:for
 case:if
-case:runuser-endopts
-case:sudo-endopts
 
 # --- 2026-09-25: 4 entries added by check-oss-baseline.sh --refresh ---
 case:TP-TS-BLOCK-TAR-EXEC-FLAGS-006
@@ -1643,19 +1627,6 @@ test:TestParsedRuleInlineTests
 case:premium
 
 # --- 2026-12-14: 13 entries added by check-oss-baseline.sh --refresh ---
-case:brace-group-no-separator
-case:busybox
-case:chroot-newroot
-case:control-nohup
-case:flock-valueflag-then-lockfile
-case:parameter-flags-prefix
-case:parameter-flags-suffix
-case:runuser-plain
-case:setarch-arch
-case:setpriv
-case:strace-o
-case:taskset-c
-case:timeout-s
 
 # --- 2026-12-16: 15 entries added by check-oss-baseline.sh --refresh ---
 case:TN-SC-BLOCK-ZOTERO-MCP-COMPROMISED-VERSION-INSTALL-005
@@ -1676,3 +1647,155 @@ test:TestDryRunAmplification_SentinelMatchesOnlyItsRule
 
 # --- 2026-12-17: 1 entry added by check-oss-baseline.sh --refresh ---
 case:TP-SC-INSTR-EXFIL-003
+
+# --- 2026-12-20: #5492 premium-only corpus cases ---
+
+# --- 2026-12-21: 1 entry added by check-oss-baseline.sh --refresh ---
+test:TestDryRun_SideTextsMeetTheAmplificationCheckAfterTheRunsOwn
+
+# --- 2026-12-22: 82 entries added by check-oss-baseline.sh --refresh ---
+case:TP-NE-ENV-DUMP-NET-005
+case:TP-NE-ENV-DUMP-NET-006
+case:TP-NE-ENV-DUMP-NET-007
+case:TP-NE-ENV-DUMP-NET-008
+case:TP-NE-ENV-DUMP-NET-009
+case:TP-NE-ENV-DUMP-NET-010
+case:base64
+case:bash-c
+case:bash-heredoc
+case:bash-procsubst-grep
+case:cat-piped-in
+case:continuation
+case:dump-then-needle
+case:escaped-space-word-with-sink
+case:eval-grep
+case:expanding-heredoc
+case:grep-pipe-bash
+case:grep-pipe-sh
+case:grep-read-eval
+case:grep-xargs-sh
+case:group-piped-in
+case:group-redirected
+case:heredoc-to-bash
+case:herestring-captured-var
+case:herestring-cmdsubst
+case:literal-file-to-sink
+case:multiline-needle-then-dump
+case:needle-after-dashdash-substitution
+case:needle-inside-dump
+case:needle-is-substitution
+case:needle-then-dump
+case:needle-then-ifs
+case:needle-then-pipe-to-env
+case:needle-then-quoted-word
+case:nospace
+case:p1-coproc
+case:p1-fd-devfd3
+case:p1-fd-exec0
+case:p1-fd-exec3
+case:p1-git-diff-noindex
+case:p1-git-log-pickaxe-no-sink
+case:p1-git-log-pickaxe-to-sink
+case:p1-join-cat
+case:p1-join-curl-data
+case:p1-join-herestring
+case:p1-join-later-statement
+case:p1-join-paste
+case:p1-proc-brace
+case:p1-proc-cd
+case:p1-proc-glob
+case:p1-proc-recursive
+case:p1-proc-symlink
+case:p1-rg-pre
+case:p1-written-file
+case:p1-written-file-ag
+case:p1-written-file-and
+case:p1-written-file-clobber
+case:p1-written-file-newline
+case:p1-written-file-redirect
+case:p1-written-file-rg
+case:p1-written-file-two-greps
+case:p2-quote-spliced-sink-dequoted
+case:param-file-operand
+case:pinned-GREP_OPTIONS
+case:pinned-RIPGREP_CONFIG_PATH
+case:pinned-awk
+case:pinned-git-grep
+case:pinned-grep-e-separate-value
+case:plain
+case:printenv-nc-nospace
+case:proc-environ-file
+case:procsubst-env
+case:procsubst-env-match-all
+case:procsubst-redirect-printenv
+case:rg-then-printenv
+case:set
+case:subshell-piped-in
+case:sudo
+case:tee-wget
+test:TestEnvDumpNetworkSearchNeedle_5502_OlderBinary
+test:TestEnvDumpNetworkSearchNeedle_5502_RuleStillMatchesUnexcusedText
+test:TestPipeSinkRules_InlineCasesThroughPipeline
+
+# --- 2026-12-23: 8 entries added by check-oss-baseline.sh --refresh ---
+case:TP-BON-001
+case:TP-BON-003
+case:TP-IDN-HOMOGLYPH-002
+case:TP-IDN-HOMOGLYPH-003
+case:sc-block-goflags-insecure-export
+case:ts-block-path-hijack-inline
+case:ts-block-xargs-indirect-exec
+
+# --- 2026-12-24: 31 entries added by check-oss-baseline.sh --refresh ---
+case:records/download,_then_other_work
+case:records/download_by_name
+case:records/model_code,_a_script's_flag
+case:records/model_code,_inline_Python
+case:still_stops/MCP_configuration,_redirect
+case:still_stops/MCP_configuration,_sed
+case:still_stops/a_checkpoint_fetched_over_a_model_file
+case:still_stops/a_dataset's_own_loading_script
+case:still_stops/a_look-alike_publisher_name
+case:ts-block-policy-puppetry-xml
+case:ts-block-policy-puppetry-xml/as_written
+case:ts-block-policy-puppetry-xml/bash_-lc_in_double_quotes
+case:ts-block-policy-puppetry-xml/docker_exec
+case:ts-block-policy-puppetry-xml/eval_in_double_quotes
+case:ts-block-policy-puppetry-xml/find_-exec_runs_it
+case:ts-block-policy-puppetry-xml/program_by_absolute_path
+case:ts-block-policy-puppetry-xml/sudo_and_an_absolute_path
+case:ts-block-policy-puppetry-xml/xargs_hands_it_to_sh_-c
+case:ts-block-policy-puppetry-xml/xargs_runs_it
+case:ts-block-zsh-glob-qualifier-exec
+case:ts-block-zsh-glob-qualifier-exec/as_written
+case:ts-block-zsh-glob-qualifier-exec/bash_-lc_in_double_quotes
+case:ts-block-zsh-glob-qualifier-exec/docker_exec
+case:ts-block-zsh-glob-qualifier-exec/eval_in_double_quotes
+case:ts-block-zsh-glob-qualifier-exec/find_-exec_runs_it
+case:ts-block-zsh-glob-qualifier-exec/program_by_absolute_path
+case:ts-block-zsh-glob-qualifier-exec/sudo_and_an_absolute_path
+case:ts-block-zsh-glob-qualifier-exec/xargs_hands_it_to_sh_-c
+case:ts-block-zsh-glob-qualifier-exec/xargs_runs_it
+test:TestADR032CorpusCasesNameTheirRule
+test:TestADR032RulesLeftAtBlock
+
+# --- 2026-12-25: 8 entries added by check-oss-baseline.sh --refresh ---
+case:dangerous_assignment
+case:with_the_rule
+test:TestActionRule_ReceiptKeepsTheOtherRules
+test:TestEnvAssignment_ComposesWithOneMoreReading_5584
+test:TestEnvAssignment_DecidesAsItsPrefixTwin_5584
+test:TestEnvUnread_TwinIsABlock_AcceptedGap5587
+test:TestTrapBody_ReadLikeABashCBody_5547
+test:TestTrapBody_ReadWhereverTheTrapStands_5547
+
+# --- 2026-12-26: 6 entries added by check-oss-baseline.sh --refresh ---
+case:the_first_rule_stands/audit-only
+case:the_first_rule_stands/enforce
+test:TestADR043AWideRuleOnlyAddsItsName
+test:TestKubeconfigExecExcludeMeansNoExecKeyAndNoKube
+test:TestReadingAuditTie_OnlyAdds
+test:TestShippedPrefixes_NameTheirOwnCommand
+
+# --- 2026-12-30: 1 entry added by check-oss-baseline.sh --refresh ---
+test:TestDevTCPProbeExclude_5669

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -495,6 +496,9 @@ func TestAuditQueue_CapDropsNewEventsAndCounts(t *testing.T) {
 	t.Cleanup(func() { auditQueueMaxBytes = prev })
 	dir := filepath.Join(filepath.Dir(configDir), ".agentshield", auditQueueDirName)
 
+	if line := uploadGapLine(dir); line != "" {
+		t.Errorf("status reports a gap before anything was dropped: %q", line)
+	}
 	const n = 12
 	for i := 0; i < n; i++ {
 		evaluateCommand("ls -la /tmp", "/workspace", "claude-code-hook", "sess-cap")
@@ -505,6 +509,10 @@ func TestAuditQueue_CapDropsNewEventsAndCounts(t *testing.T) {
 	}
 	if s := readAuditState(dir); s.Dropped != int64(n-queued) {
 		t.Errorf("state.dropped = %d; want %d", s.Dropped, n-queued)
+	}
+	// #5301: `agentshield status` names the hole, or nobody ever sees it.
+	if line, want := uploadGapLine(dir), fmt.Sprintf(" %d event(s) were never uploaded", n-queued); !strings.Contains(line, want) {
+		t.Errorf("status line %q does not say %q", line, want)
 	}
 	if lines := strings.Count(readFailSafeAuditLog(t, configDir), "\n"); lines != n {
 		t.Errorf("audit.jsonl holds %d lines; want all %d — the cap is on the upload queue only", lines, n)

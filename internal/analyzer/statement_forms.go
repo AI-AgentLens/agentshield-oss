@@ -52,6 +52,9 @@ type StatementFoldContext struct {
 	// StatementRestrictCandidates (#3991). Set only via withRestrictForms, and
 	// only for a RESTRICTING rule's exclusion check — see there.
 	restrictForms bool
+	// resolvePrograms reads the path-spelled command words of those forms
+	// (AnalysisContext.resolvePrograms); nil means shellparse.BasenameCommandWord.
+	resolvePrograms func(string) string
 	// groupForms adds each statement's and executed body's group
 	// alternatives (groupAlternativeForms) to PositionExcluded's redacted
 	// forms, as the per-statement retry adds them to what a restricting rule
@@ -570,13 +573,18 @@ func StatementMatchCandidates(stmt string, fc *StatementFoldContext) []string {
 // after reducing it (`/usr/bin/bash -c '…'`, when a peel keys on the name).
 func StatementRestrictCandidates(stmt string, fc *StatementFoldContext) []string {
 	cands := func(s string) []string { return StatementMatchCandidates(s, fc) }
-	return restrictCandidatesFrom(stmt, cands(stmt), cands)
+	resolve := shellparse.BasenameCommandWord
+	if fc != nil && fc.resolvePrograms != nil {
+		resolve = fc.resolvePrograms
+	}
+	return restrictCandidatesFrom(stmt, cands(stmt), cands, resolve)
 }
 
 // restrictCandidatesFrom extends base — the StatementMatchCandidates of stmt —
 // with the program-name renderings; cands generates the candidates of a
-// reduced text. Split out so RegexAnalyzer can pass its memoized generator and
-// pay for no parse twice.
+// reduced text, and resolve is BasenameCommandWord or the evaluation's own.
+// Split out so RegexAnalyzer can pass its memoized generator and pay for no
+// parse twice.
 //
 // A rendering can expose MORE to peel (Codex pass 2 on #3993, G4): in
 // `bash -c "/bin/bash -c '/usr/bin/tar …'"` the inner carrier is only
@@ -585,7 +593,7 @@ func StatementRestrictCandidates(stmt string, fc *StatementFoldContext) []string
 // to maxProgramRepeelDepth levels — the same bound maxInlineCodeNesting puts
 // on carrier nesting — and at most maxProgramRepeels peels per statement, so
 // an adversarial input cannot make this unbounded.
-func restrictCandidatesFrom(stmt string, base []string, cands func(string) []string) []string {
+func restrictCandidatesFrom(stmt string, base []string, cands func(string) []string, resolve func(string) string) []string {
 	out := make([]string, 0, len(base))
 	seen := make(map[string]bool, len(base))
 	add := func(s string) {
@@ -601,7 +609,7 @@ func restrictCandidatesFrom(stmt string, base []string, cands func(string) []str
 	var fresh []string
 	reduce := func(texts []string) {
 		for _, t := range texts {
-			if r := shellparse.BasenameCommandWord(t); r != "" && !seen[r] {
+			if r := resolve(t); r != "" && !seen[r] {
 				add(r)
 				fresh = append(fresh, r)
 			}

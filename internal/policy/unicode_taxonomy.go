@@ -70,3 +70,18 @@ func containsTaxonomyRef(refs []string, ref string) bool {
 	}
 	return false
 }
+
+// unicodeRecordsOnly names the scan categories that record on a shell command
+// and never stop it (ADR-025): in that place the agent wrote the text, and the
+// character hides nothing from the shell. The scan's own severity is unchanged,
+// because the MCP surfaces read the same scan for text the agent did not write.
+// The categories left out (control-char, tag-char, variation-selector,
+// invalid-utf8) keep the scan's severity here too. homoglyph-compat is listed
+// with its family; the scan has only ever given it audit.
+var unicodeRecordsOnly = map[string]bool{
+	"zero-width":         true,
+	"bidi-override":      true,
+	"homoglyph-cyrillic": true,
+	"homoglyph-greek":    true,
+	"homoglyph-compat":   true,
+}

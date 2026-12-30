@@ -56,7 +56,8 @@ import (
 // It only adds a BLOCK, to a result that was not one.
 //
 // Not read here, each decided as before this change (pinned in the test file):
-//   - a shell's heredoc or here-string body, `trap`, `source <(...)`,
+//   - a trap's body: the dry run reads it (#5547);
+//   - a shell's heredoc or here-string body, `source <(...)`,
 //     `su -c`, and the carriers that take source as a positional word
 //     (`xargs sh -c`, `find -exec sh -c`, `watch`): other carriers, not on
 //     the closed list;

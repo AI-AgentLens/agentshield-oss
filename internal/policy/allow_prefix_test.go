@@ -442,9 +442,8 @@ func TestNonAllowPrefixKeepsBareSubstringMatch(t *testing.T) {
 		Decision: DecisionAudit,
 	}
 	// setpriv is not "set" on a token boundary, but this rule is AUDIT, not
-	// ALLOW — it must keep firing (this is the sec-audit-env-dump mis-fire
-	// noted in the issue's Provenance section, and deliberately out of scope
-	// here).
+	// ALLOW — it must keep firing. sec-audit-env-dump had this misfire until
+	// ADR-042 moved that rule to a parsed match; the prefix matcher is as it was.
 	if !matchCommandPrefix("setpriv --reuid 1000 bash", rule) {
 		t.Error("AUDIT prefix rule must keep bare-substring semantics — boundary narrowing is ALLOW-only")
 	}

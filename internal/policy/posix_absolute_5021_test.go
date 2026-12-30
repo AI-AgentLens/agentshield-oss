@@ -141,9 +141,9 @@ func TestMSYSHomeSSHReceiptFollowsTheFile_5021(t *testing.T) {
 	}
 	dir := msysSpelling(home) + "/" + "." + "ssh/"
 	for _, c := range []struct{ cmd, want string }{
-		{"cat " + dir + "config", sshNode + "ssh-config-access"},
+		{"nl " + dir + "config", sshNode + "ssh-config-access"},
 		{"cat " + dir + "authorized_keys", sshNode + "ssh-authorized-keys-access"},
-		{"cat " + dir + "known_hosts", ""},
+		{"nl " + dir + "known_hosts", ""},
 		{"cat " + dir + "id_" + "rsa", sshNode + "ssh-private-key-read"},
 	} {
 		checkSSHReceipt(t, engine, c.cmd, c.want)
@@ -163,7 +163,7 @@ func TestPOSIXHomeDecidesAsOnPOSIX_5021(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := home + "/" + "." + "ssh/"
-	checkSSHReceipt(t, engine, "cat "+dir+"config", sshNode+"ssh-config-access")
+	checkSSHReceipt(t, engine, "nl "+dir+"config", sshNode+"ssh-config-access")
 	consumer := "ssh -i " + dir + "id_" + "ed25519 git@example.com"
 	if got := evalAt(engine, consumer, "/srv/app"); got.Decision != DecisionAudit || !slices.Contains(got.TriggeredRules, ProtectedPathConsumerRuleID) {
 		t.Errorf("%q: %v %v; want AUDIT by %s", consumer, got.Decision, got.TriggeredRules, ProtectedPathConsumerRuleID)
@@ -253,7 +253,7 @@ func TestRootedOperandFromAVolumeRoot_5021(t *testing.T) {
 	}
 	// The ssh receipt keys the word as normalize resolved it, so a config read
 	// from the root still attests config, not a key read.
-	cmd := "cat " + rooted + "/" + "." + "ssh/config"
+	cmd := "nl " + rooted + "/" + "." + "ssh/config"
 	if got := evalAt(engine, cmd, root); len(got.TaxonomyRefs) != 1 || got.TaxonomyRefs[0] != sshNode+"ssh-config-access" {
 		t.Errorf("%q cwd=%s: taxonomy %q, want [%sssh-config-access]", cmd, root, got.TaxonomyRefs, sshNode)
 	}

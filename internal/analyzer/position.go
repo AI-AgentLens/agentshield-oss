@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/AI-AgentLens/agentshield/internal/shellparse"
@@ -25,6 +26,14 @@ const (
 	// opened, executed, or attached to. See shellparse.SearchToolNeedles
 	// (#3382).
 	LabelPosSearchNeedle = "search_needle"
+	// LabelPosSearchNeedleLiteralInput — search_needle, also withdrawn when
+	// the search's input may be command output (#5502). It is NOT a YAML
+	// label: IsValidPositionLabel rejects it, because a premium pack naming a
+	// label an older binary does not know fails that binary's policy load. A
+	// rule selects it with the sibling key
+	// `exclude_search_needle_over_literal_input: true`, which older binaries
+	// ignore, so they decide the rule as main did (policy.Match.PositionLabels).
+	LabelPosSearchNeedleLiteralInput = "search_needle_literal_input"
 	// LabelPosHeredocBody — the match exists only inside the BODY of a
 	// `cat`/`tee <<DELIM … DELIM` heredoc: text being written or printed as
 	// data, never a command-line token (executable name, redirect target,
@@ -109,7 +118,7 @@ func PositionExcluded(command string, positions []string, foldCtx *StatementFold
 		switch p {
 		case LabelPosLoopWordList:
 			items, redacted = shellparse.InertLoopWordLists(command)
-		case LabelPosSearchNeedle:
+		case LabelPosSearchNeedle, LabelPosSearchNeedleLiteralInput:
 			items, redacted = shellparse.SearchToolNeedles(command)
 		case LabelPosHeredocBody:
 			items, redacted = shellparse.HeredocBodies(command)
@@ -134,10 +143,17 @@ func PositionExcluded(command string, positions []string, foldCtx *StatementFold
 				continue
 			}
 		}
-		if p == LabelPosSearchNeedle && searchOutputExecuted(command, items, matches) {
+		if (p == LabelPosSearchNeedle || p == LabelPosSearchNeedleLiteralInput) && searchOutputExecuted(command, items, matches) {
 			continue // #4468: the lines the needle selects are run or acted on
 		}
-		if !anyMatches(matches, redactedForms(redacted, foldCtx)) {
+		if p == LabelPosSearchNeedleLiteralInput && searchInputIsCommandOutput(command, matches) {
+			continue // #5502: the search reads command output the rule cannot see
+		}
+		forms := redactedForms(redacted, foldCtx)
+		if p == LabelPosSearchNeedleLiteralInput && anyNamesSink(forms) {
+			continue // #5502 pass 1: a network sink runs outside the needle
+		}
+		if !anyMatches(matches, forms) {
 			return true
 		}
 	}
@@ -245,6 +261,56 @@ func searchOutputExecuted(command string, items []string, matches func(string) b
 		return true
 	}
 	for _, n := range shellparse.ForwardedSearchNeedles(command) {
+		if anyMatches(matches, itemForms([]string{n})) {
+			return true
+		}
+	}
+	return false
+}
+
+// SearchNeedleLiteralInputSinks are the network sinks of the one rule that
+// selects LabelPosSearchNeedleLiteralInput, ne-block-env-dump-network: the
+// second alternation of its pattern. TestSearchNeedleLiteralInputSinksMatchRule
+// (policy) pins this list to that pattern.
+var SearchNeedleLiteralInputSinks = []string{"curl", "wget", "nc", "ncat", "socat", "telnet"}
+
+var searchNeedleSinkRe = regexp.MustCompile(`\b(?:` + strings.Join(SearchNeedleLiteralInputSinks, "|") + `)\b`)
+
+// anyNamesSink reports whether any rendering of the command with its search
+// needles redacted names a network sink as a word (#5502, Opus pass 1).
+//
+// The literal-input withdrawal reads where the search's INPUT comes from.
+// Pass 1 showed the environment can join the flow anywhere else: an fd
+// opened in an earlier statement, a search preprocessor (`rg --pre`), a
+// stage after the search that adds a process substitution, a file an earlier
+// statement wrote. Those are not enumerable. What every one of them needs is
+// a sink, and the rule's own claim is "the environment reaches one of THESE
+// sinks". So the exemption holds only when no sink is named outside the
+// needle: then the rule's claim cannot hold for the command whatever reaches
+// the search, and the match exists only because the needle spells it. The
+// renderings are the matcher's own (redactedForms), so a sink the matcher
+// would see through a quote or a fold is seen here too.
+//
+// Cost: a command that also names a sink outside the needle keeps main's
+// BLOCK (a search whose results are posted with curl), as on main.
+func anyNamesSink(forms []string) bool {
+	for _, f := range forms {
+		if f != "" && searchNeedleSinkRe.MatchString(f) {
+			return true
+		}
+	}
+	return false
+}
+
+// searchInputIsCommandOutput reports whether a needle the rule matches
+// belongs to a search whose input may be command output
+// (shellparse.SearchNeedlesReadingCommandOutput, #5502). Only for rules that
+// opt in with exclude_search_needle_over_literal_input: a rule whose pattern spans a data
+// flow (the environment piped to a network tool) can be matched through a
+// needle that spells the whole flow while the real source sits where the
+// pattern cannot read it, in a process substitution feeding the search.
+func searchInputIsCommandOutput(command string, matches func(string) bool) bool {
+	for _, n := range shellparse.SearchNeedlesReadingCommandOutput(command) {
 		if anyMatches(matches, itemForms([]string{n})) {
 			return true
 		}

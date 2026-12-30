@@ -86,10 +86,12 @@ var RulesLoaded func() int
 
 var processStart = time.Now()
 
-// RunHeartbeat starts the background heartbeat loop. It blocks until the agent
-// is revoked from the server (SaaS delete), at which point it removes local
-// credentials and exits so the daemon stops.
-func RunHeartbeat(cfg *HeartbeatConf, configDir string) {
+// RunHeartbeat runs the heartbeat loop. onRevoked is what to do when the server
+// says this agent was revoked (deleted in the dashboard); the loop then ends.
+// The caller passes it because only the caller knows whose token cfg holds
+// (#5604). nil means the token is not the user's sign-in: the revocation is
+// logged and the next interval tries again.
+func RunHeartbeat(cfg *HeartbeatConf, configDir string, onRevoked func()) {
 	if cfg == nil || cfg.URL == "" || cfg.Token == "" {
 		fmt.Fprintf(os.Stderr, "[AgentShield] heartbeat: missing url or token, skipping\n")
 		return
@@ -106,14 +108,18 @@ func RunHeartbeat(cfg *HeartbeatConf, configDir string) {
 
 	fmt.Fprintf(os.Stderr, "[AgentShield] heartbeat: started (interval: %ds, url: %s)\n", interval, cfg.URL)
 
-	// Send immediately on start, then on tick
-	if revoked := sendHeartbeat(client, cfg, configDir); revoked {
-		handleRevocation()
-		return
-	}
-	for range ticker.C {
-		if revoked := sendHeartbeat(client, cfg, configDir); revoked {
-			handleRevocation()
+	heartbeatLoop(ticker.C, func() bool { return sendHeartbeat(client, cfg, configDir) }, onRevoked)
+}
+
+// heartbeatLoop sends at once and then on every tick. send reports whether the
+// server revoked this agent.
+func heartbeatLoop(ticks <-chan time.Time, send func() bool, onRevoked func()) {
+	for {
+		if send() && onRevoked != nil {
+			onRevoked()
+			return
+		}
+		if _, ok := <-ticks; !ok {
 			return
 		}
 	}
@@ -173,7 +179,7 @@ func sendHeartbeat(client *http.Client, cfg *HeartbeatConf, configDir string) bo
 		// failure to avoid self-DoS on intermittent networks.
 		if resp.StatusCode == http.StatusForbidden {
 			if isRevocationResponse(body) {
-				fmt.Fprintf(os.Stderr, "[AgentShield] heartbeat: agent revoked by server — shutting down\n")
+				fmt.Fprintf(os.Stderr, "[AgentShield] heartbeat: agent revoked by server\n")
 				return true
 			}
 			fmt.Fprintf(os.Stderr, "[AgentShield] heartbeat: 403 without revocation marker — treating as transient, will retry next interval\n")
@@ -189,21 +195,23 @@ func sendHeartbeat(client *http.Client, cfg *HeartbeatConf, configDir string) bo
 	return false
 }
 
-// handleRevocation cleans up local state when the server revokes this agent.
-// Removes credentials and exits the process so launchd won't restart it
-// (no credentials = connect command fails on next launch).
-func handleRevocation() {
+// ForgetSignInAndExit is the revocation of a login install: its heartbeat uses
+// the user's own sign-in. It removes that sign-in and ends the process. launchd
+// restarts it, and connect then stops with "not logged in".
+//
+// Never use it for a heartbeat that ran on managed.json's token (#5604): the
+// sign-in it deletes is a different one, which uploads the audit events, and the
+// exit also stops the watchdog and the policy sync of the same process.
+func ForgetSignInAndExit() {
 	fmt.Fprintf(os.Stderr, "[AgentShield] agent was revoked from dashboard — removing credentials and stopping\n")
-
-	// Remove credentials so the daemon won't restart successfully
 	home, _ := os.UserHomeDir()
 	_ = os.Remove(filepath.Join(home, ".agentshield", "credentials.json"))
 	_ = os.Remove(filepath.Join(home, ".agentshield", "last_heartbeat"))
-
-	// Exit the process. Launchd will try to restart, but connect will fail
-	// with "not logged in" and exit immediately, so it won't keep retrying.
-	os.Exit(0)
+	exitProcess(0)
 }
+
+// exitProcess is os.Exit, replaced in tests.
+var exitProcess = os.Exit
 
 // DetectHooks checks which IDE hooks are configured.
 func DetectHooks() []string {

@@ -107,7 +107,10 @@ func TestWrapperValueFlagParity(t *testing.T) {
 	// shell — `for` after a command word is an ordinary argument, so the `do`
 	// that follows is a syntax error. The already-present TP-COMPOUND-EVASION-*
 	// rows leak for exactly this reason.
-	maxLeaks := 46
+	// Raised 46 -> 47 by ADR-021: ts-block-func-body-exfil records now, and it
+	// was what still held TP-COMPOUND-EVASION-010 behind a prefix. The probe is
+	// `<prefix> deploy() { …; }`, a syntax error: bash runs nothing.
+	maxLeaks := 47
 
 	// 2026-08-31 (#3592): build-aware, the twin of the block in
 	// TestWrapperPositionalParity — read the long version there. Short form:

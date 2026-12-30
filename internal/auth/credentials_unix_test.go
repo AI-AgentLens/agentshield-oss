@@ -124,3 +124,43 @@ func TestLoad_SymlinkToRegularFileLoads(t *testing.T) {
 		t.Errorf("Load() = %+v; want server, token and user id from the target", r.creds)
 	}
 }
+
+// TestSave_KeepsASymlinkAndSurvivesFailure: Save writes through a symlink, as
+// Load reads through one, and a save that cannot be made leaves the old file.
+func TestSave_KeepsASymlinkAndSurvivesFailure(t *testing.T) {
+	home := scratchHome(t)
+	other := filepath.Join(home, "elsewhere")
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(other, "real.json")
+	if err := os.WriteFile(target, []byte(`{"token":"old"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, CredentialsPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(&Credentials{Token: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Lstat(CredentialsPath())
+	if err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("credentials.json is no longer the symlink: %v, %v", st, err)
+	}
+	if st, err := os.Stat(target); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("target mode = %v, %v; want 0600", st, err)
+	}
+	if os.Getuid() == 0 {
+		t.Skip("root writes to a read-only directory")
+	}
+	if err := os.Chmod(other, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(other, 0o700) })
+	if err := Save(&Credentials{Token: "newer"}); err == nil {
+		t.Error("Save into a read-only directory reported success")
+	}
+	if c, err := Load(); err != nil || c == nil || c.Token != "new" {
+		t.Errorf("Load() after a failed save = %+v, %v; want the previous credentials", c, err)
+	}
+}

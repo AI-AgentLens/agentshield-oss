@@ -107,10 +107,10 @@ func TestRecognisers_WindowsCommandTable(t *testing.T) {
 		// Accepted on Windows only: what setup writes there (#5066). On
 		// macOS and Linux nothing changes. Claude Code's shell form takes
 		// the forward-slash spelling only (#5072 review); the backslash
-		// one, which setup writes for Codex, Gemini CLI and Copilot CLI, is
+		// one, which setup writes for Codex and Gemini CLI, is
 		// MatchesHookCommand's and HookFile's.
 		{"setup's Claude Code shell form on Windows", setupWindowsShellPath + " hook", none, all},
-		{"setup's Codex, Gemini and Copilot command on Windows", setupWindowsPath + " hook", none, noShell},
+		{"setup's Codex and Gemini command on Windows", setupWindowsPath + " hook", none, noShell},
 		{"mixed separators", `C:\Users\u/AppData\Local/agentshield.exe hook`, none, noShell},
 		{"backslash only after the drive", `C:\Users/u/agentshield.exe hook`, none, noShell},
 		{"backslash only before the name", `C:/Users/u\agentshield.exe hook`, none, noShell},
@@ -304,7 +304,7 @@ func TestHookFile_WindowsFileShapes(t *testing.T) {
 		{"metadata: codex statusMessage", CodexHookFile, `{"hooks":{"PreToolUse":[{"matcher":"^Bash$","hooks":[{"type":"command","command":` + other + `,"statusMessage":` + cmd + `}]}]}}`, false, false},
 		{"metadata: gemini name", GeminiCLIHookFile, `{"hooks":{"BeforeTool":[{"matcher":"run_shell_command","hooks":[{"type":"command","command":` + other + `,"name":` + cmd + `}]}]}}`, false, false},
 		{"metadata: copilot env value", CopilotCLIHookFile, `{"version":1,"hooks":{"PreToolUse":[{"type":"command","bash":` + other + `,"env":{"OLD":` + cmd + `}}]}}`, false, false},
-		{"metadata: copilot powershell key, not bash", CopilotCLIHookFile, `{"version":1,"hooks":{"PreToolUse":[{"type":"command","bash":` + other + `,"powershell":` + cmd + `}]}}`, false, false},
+		{"copilot powershell key, not the text setup writes there (#5067)", CopilotCLIHookFile, `{"version":1,"hooks":{"PreToolUse":[{"type":"command","bash":` + other + `,"powershell":` + cmd + `}]}}`, false, false},
 		{"metadata: windsurf note", WindsurfHookFile, `{"hooks":{"pre_run_command":[{"command":` + other + `,"note":` + cmd + `}]}}`, false, false},
 		{"metadata: cursor top-level note", CursorHookFile, `{"note":` + cmd + `,"version":1,"hooks":{"beforeShellExecution":[{"command":` + other + `}]}}`, false, false},
 		{"metadata: the matcher", CodexHookFile, `{"hooks":{"PreToolUse":[{"matcher":` + cmd + `,"hooks":[{"command":` + other + `}]}]}}`, false, false},
@@ -370,7 +370,7 @@ func TestHookFile_Layouts(t *testing.T) {
 		{"cursor", CursorHookFile, HookFile{Event: "beforeShellExecution", Field: "command", Comments: true}},
 		{"gemini-cli", GeminiCLIHookFile, HookFile{Event: "BeforeTool", Nested: true, Field: "command"}},
 		{"codex", CodexHookFile, HookFile{Event: "PreToolUse", Nested: true, Field: "command"}},
-		{"copilot-cli", CopilotCLIHookFile, HookFile{Event: "PreToolUse", Field: "bash"}},
+		{"copilot-cli", CopilotCLIHookFile, HookFile{Event: "PreToolUse", Field: "bash", PowerShellField: "powershell"}},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s layout = %+v, want %+v", c.name, c.got, c.want)

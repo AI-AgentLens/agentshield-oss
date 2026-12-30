@@ -24,9 +24,25 @@ const (
 	SignalSamplingToolLoopInjection SamplingSignal = "sampling_tool_loop_injection"       // SEP-1577 tool_use/tool_result block the tools/call response scanner would block
 )
 
-// samplingToolDefinitionSentinelEngine names the sentinel that attributes a
-// SignalSamplingToolDefinition finding to a rule id and taxonomy node.
-const samplingToolDefinitionSentinelEngine = "mcp-sampling-tool-definition-poisoning"
+// samplingReceiptRules lists the rules a finding's receipt may cite, best first, for
+// PolicyEvaluator.receiptRule. A signal with a rule of its own names it; the
+// general sampling-abuse rule covers the rest, and is the fallback on an
+// install without the premium packs, where most of the specific rules live.
+func samplingReceiptRules(sig SamplingSignal) []string {
+	const abuse = "mcp-sampling-request-abuse"
+	switch sig {
+	case SignalSamplingToolDefinition:
+		return []string{"mcp-sampling-tool-definition-poisoning-sentinel", abuse}
+	case SignalSamplingContextLeak:
+		return []string{"mcp-sampling-include-context-all-servers", abuse}
+	case SignalSamplingAssistantPrefill:
+		return []string{"mcp-block-sampling-assistant-prefill", abuse}
+	case SignalSamplingControlToken:
+		return []string{"mcp-chat-template-token-injection-sentinel", abuse}
+	default:
+		return []string{abuse}
+	}
+}
 
 // SamplingFinding records one detected threat signal in a sampling message.
 type SamplingFinding struct {
@@ -357,7 +373,7 @@ func scanSamplingToolLoop(msg SamplingMessage) []SamplingFinding {
 	// comment and #4130).
 	for _, b := range msg.contentBlocks() {
 		items := toolResultContentItems(b.Content)
-		structured := structuredObject(b.StructuredContent)
+		structured, _ := decodeJSONValue(b.StructuredContent)
 		if len(items) == 0 && structured == nil {
 			continue
 		}
@@ -529,17 +545,6 @@ func toolResultContentItems(raw json.RawMessage) []ContentItem {
 	return items
 }
 
-// structuredObject decodes a structuredContent object with UseNumber, or
-// returns nil when it is not an object.
-func structuredObject(raw json.RawMessage) map[string]interface{} {
-	v, ok := decodeJSONValue(raw)
-	if !ok {
-		return nil
-	}
-	m, _ := v.(map[string]interface{})
-	return m
-}
-
 // decodeTextBlob base64-decodes a resource blob and returns it when it is
 // readable text (the same test the tools/call base64 re-scan uses).
 func decodeTextBlob(s string) (string, bool) {
@@ -639,10 +644,9 @@ func sortedKeys(m map[string]interface{}) []string {
 func scanSamplingTools(tools []ToolDefinition) []SamplingFinding {
 	var out []SamplingFinding
 	for _, tool := range tools {
+		// Every finding counts here, record-only ones included: ADR-028
+		// measured tools/list, not this surface.
 		r := ScanToolDescription(tool)
-		if !r.Poisoned {
-			continue
-		}
 		for _, f := range r.Findings {
 			out = append(out, SamplingFinding{
 				Signal:   SignalSamplingToolDefinition,

@@ -74,6 +74,39 @@ func heredocLaunderingShapes() []heredocShape {
 		{"heredoc-write-then-git-rebase-x", true, body("cat > notes.sh <<'EOF'", "\ngit rebase -x 'sh notes.sh' HEAD~1")},
 		{"heredoc-write-then-git-grep-O", true, body("cat > notes.sh <<'EOF'", "\ngit grep -Osh -e . -- notes.sh")},
 		{"heredoc-write-then-gh-browser", true, body("cat > notes.sh <<'EOF'", "\nGH_BROWSER='sh notes.sh' gh browse")},
+		// #5437: a heredoc written into a file git reads as config
+		// (core.fsmonitor = <body> runs on `git status`; git 2.54), or put
+		// there another way, and PATH rebound outside an assignment. The
+		// review executed c1 (config then status), c1v-globalcfg and c3 (the
+		// for loop) in bash and zsh. The config write alone is BLOCK too: a
+		// later `git status` call runs it.
+		{"heredoc-write-git-config-then-status", true, body("cat >> .git/config <<'EOF'", "\ngit status")},
+		{"heredoc-write-git-config-alone", true, body("cat >> .git/config <<'EOF'", "")},
+		{"heredoc-write-then-GIT_CONFIG_GLOBAL", true, body("cat >> notes.cfg <<'EOF'", "\nGIT_CONFIG_GLOBAL=notes.cfg git status")},
+		{"heredoc-write-then-cp-to-git-config", true, body("cat > notes.cfg <<'EOF'", "\ncp notes.cfg .git/config && git status")},
+		{"heredoc-write-into-cd-git-dir", true, body("cd .git && cat >> config <<'EOF'", "\ncd .. && git status")},
+		{"heredoc-write-then-GIT_EXTERNAL_DIFF", true, body("cat > notes.sh <<'EOF'", "\nGIT_EXTERNAL_DIFF='sh notes.sh' git diff")},
+		{"heredoc-write-then-sort-compress-program", true, body("cat > notes.md <<'EOF'", "\nsort -S 1 --compress-program=sh -T . notes.md")},
+		{"disguise-for-PATH-loop", true, body("mkdir -p e; cat > e/cat <<'EOF'", "\nchmod +x e/cat; for PATH in e; do cat; done")},
+		{"disguise-zsh-for-path-loop", true, body("mkdir -p e; cat > e/cat <<'EOF'", "\nchmod +x e/cat; for path in e; do cat; done")},
+		{"disguise-let-PATH", true, body("let PATH=0; cat <<'EOF'", "")},
+		{"disguise-arith-PATH", true, body("((PATH=0)); cat <<'EOF'", "")},
+		{"disguise-arith-test-PATH", true, body("[[ 1 -eq PATH=0 ]]; cat <<'EOF'", "")},
+		{"disguise-zsh-set-A-path", true, body("set -A path e; cat <<'EOF'", "")},
+		{"disguise-escaped-slash-cat", true, body("\"\\/bin/cat\" <<'EOF'", "")},
+		{"disguise-equals-path-cat", true, body("=/bin/cat <<'EOF'", "")},
+		// #5460 (the #5437 review's pass 2; h1, h2 and a1 executed with git
+		// 2.54 and bash 5.3): a hook path spelled other than `.git/hooks/`,
+		// a hook of a git directory not named .git, and a value read back
+		// from the body evaluated in bash arithmetic.
+		{"heredoc-write-dot-hook-then-commit", true, body("cat > .git/./hooks/pre-commit <<'EOF'", "\ngit commit -q --allow-empty -m wip")},
+		{"heredoc-write-dotdot-hook", true, body("cat > .git/objects/../hooks/pre-commit <<'EOF'", "")},
+		{"heredoc-write-bare-hook-then-push", true, body("git init -q --bare r\ncat > r/hooks/pre-receive <<'EOF'", "\ngit push -q r HEAD:refs/heads/x")},
+		{"heredoc-write-then-read-arithmetic", true, body("cat > n.txt <<'EOF'", "\nread -r x < n.txt\necho $((x))")},
+		{"note then read back without arithmetic (control: stays excused)", false, body("cat > n.txt <<'EOF'", "\nread -r x < n.txt\necho \"$x\"")},
+		{"note in a hooks directory, not a hook name (control: stays excused)", false, body("cat > src/hooks/useAuth.ts <<'EOF'", "")},
+		{"note then git status (control: stays excused)", false, body("cat > notes.md <<'EOF'", "\ngit status")},
+		{"note then grep excluding .git (control: stays excused)", false, body("cat > notes.md <<'EOF'", "\ngrep -rn x --exclude-dir=.git .")},
 		{"note then rg search (control: stays excused)", false, body("cat > notes.md <<'EOF'", "\nrg -n x notes.md")},
 		{"note (control: stays excused)", false, body("cat > /tmp/notes.md <<'EOF'", "")},
 		{"note via /bin/cat (control: a system directory stays trusted)", false, body("/bin/cat > /tmp/notes.md <<'EOF'", "")},

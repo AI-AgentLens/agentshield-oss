@@ -430,6 +430,22 @@ func SelfProtect() EvalMiddleware {
 // the enterprise self-protection layer — the mechanism behind "AgentShield
 // cannot be turned off by an AI agent" — needs the identical fix.
 func matchesSelfProtectRule(cmd string) (ruleID string, matched bool) {
+	if id, ok := matchesSelfProtectRuleBeforeZshDivergent(cmd); ok {
+		return id, true
+	}
+	// The zsh spellings the bash parser accepts with another meaning
+	// (ADR-014) come after every reading main made, so they can only add a
+	// match, and a command main matched keeps main's rule id. A command that
+	// holds none of them pays ZshDivergentCandidate's substring tests only.
+	if !shellparse.ZshDivergentCandidate(cmd) {
+		return "", false
+	}
+	return matchZshDivergentReading(cmd, shellparse.ZshReading(cmd))
+}
+
+// matchesSelfProtectRuleBeforeZshDivergent is every reading
+// matchesSelfProtectRule made before ADR-014, unchanged.
+func matchesSelfProtectRuleBeforeZshDivergent(cmd string) (ruleID string, matched bool) {
 	// The readings main made, unchanged: the argv walk reads each text only
 	// when it parses as bash.
 	if id, ok := matchSelfProtectReadings(cmd, cmd, setupDisableInParse); ok {
@@ -474,6 +490,32 @@ func matchesSelfProtectRule(cmd string) (ruleID string, matched bool) {
 		}
 	}
 	return "", false
+}
+
+// matchZshDivergentReading tries the readings main made on
+// shellparse.ZshDivergentReading's text (#5377, #5378; ADR-014): the zsh
+// spellings the bash parser ACCEPTS with another meaning, written as the bash
+// spelling that names the same words. `$commands[rm] -rf ~/.agentshield` runs
+// rm in zsh, but no rule's verb is followed by whitespace in `rm]`, and the
+// bash parse that every other reading starts from reads the command word as
+// `$commands` plus a literal `[rm]`, so no reading main made sees an rm. zsh
+// is shellparse.ZshReading(cmd): the divergent text is made on it when the
+// bash parser rejects the command.
+//
+// matchesSelfProtectRule calls this last, only for a command every other
+// reading missed, so it can only add a match.
+func matchZshDivergentReading(cmd, zsh string) (ruleID string, matched bool) {
+	divergent := shellparse.ZshDivergentReading(cmd, zsh)
+	if divergent == "" {
+		return "", false
+	}
+	if id, ok := matchSelfProtectReadings(divergent, cmd, setupDisableInParse); ok {
+		return id, true
+	}
+	if matchesSetupDisable(divergent) {
+		return "sp-block-setup-disable", true
+	}
+	return matchContinuationAndQuotedVerbReadings(divergent, cmd, setupDisableInParse)
 }
 
 // matchSelfProtectText tries one text against every rule, with argv as the
@@ -908,9 +950,12 @@ func PlainReadPattern() string {
 // (Gary, 2026-11-04), as the hook does, so the spellings only a parsing
 // reading finds are not let through (#4823 Opus pass 1: 63 of 66 were).
 func MatchSelfProtectCommand(cmd string) (ruleID string, matched bool) {
-	if shellparse.GuardChainBound(cmd, func() { ruleID, matched = matchesSelfProtectRule(cmd) }) != nil {
+	if e := shellparse.GuardChainBound(cmd, func() { ruleID, matched = matchesSelfProtectRule(cmd) }); e != nil {
 		if ruleID, matched = MatchSelfProtectRawText(cmd); matched {
 			return ruleID, true
+		}
+		if e.Nesting != "" {
+			return shellparse.NestingRuleID, true
 		}
 		return ChainTooLongRuleID, true
 	}

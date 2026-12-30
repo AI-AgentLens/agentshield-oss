@@ -86,10 +86,8 @@ ts-block-bash-dev-tcp	tp-loses-block(corpus)	packs/community/terminal-safety.yam
 ts-block-batch-schedule	echo-wrap-laundering-leak	packs/community/terminal-safety.yaml
 ts-block-bidi-embedding	tp-loses-block(inline)	packs/community/terminal-safety.yaml
 ts-block-bidi-isolate	tp-loses-block(inline)	packs/community/terminal-safety.yaml
-ts-block-bidi-override	tp-loses-block(inline)	packs/community/terminal-safety.yaml
 ts-block-binfmt-modify	tp-loses-block(inline+corpus)	packs/community/terminal-safety.yaml
 ts-block-binfmt-register	tp-loses-block(inline+corpus)	packs/community/terminal-safety.yaml
-ts-block-cdpath-untrusted-injection	echo-wrap-laundering-leak	packs/community/terminal-safety.yaml
 ts-block-chromium-extension-policy-tamper	tp-loses-block(inline+corpus)	packs/premium/terminal-safety-advanced.yaml
 ts-block-cicd-write	tp-loses-block(inline+corpus)	packs/community/terminal-safety.yaml
 ts-block-cicd-write-reverse	tp-loses-block(inline+corpus)	packs/community/terminal-safety.yaml
@@ -104,7 +102,6 @@ ts-block-git-hook-write	tp-loses-block(inline+corpus)	packs/community/terminal-s
 ts-block-git-rr-cache-write	tp-loses-block(inline+corpus)	packs/premium/terminal-safety-advanced.yaml
 ts-block-gitattributes-merge-marker-bypass	tp-loses-block(inline+corpus)	packs/premium/terminal-safety-advanced.yaml
 ts-block-indirect-injection-html-comment	tp-loses-block(corpus)	packs/community/terminal-safety.yaml
-ts-block-indirect-injection-llm-format	tp-loses-block(inline+corpus)	packs/community/terminal-safety.yaml
 ts-block-indirect-injection-markdown-alt	tp-loses-block(corpus)	packs/community/terminal-safety.yaml
 ts-block-instruction-file-exfil-embed	tp-loses-block(inline+corpus)	packs/premium/terminal-safety-advanced.yaml
 ts-block-jailbreak-compliance-prefix	echo-wrap-laundering-leak	packs/community/terminal-safety.yaml
@@ -126,8 +123,6 @@ ts-block-osc52-clipboard-write	tp-loses-block(inline+corpus)	packs/premium/termi
 ts-block-pam-config-write	tp-loses-block(inline+corpus)	packs/community/terminal-safety.yaml
 ts-block-pam-exec-script-injection	tp-loses-block(inline+corpus)	packs/premium/terminal-safety-advanced.yaml
 ts-block-paramexp-prompt-transform	tp-loses-block(inline+corpus)	packs/premium/terminal-safety-advanced.yaml
-ts-block-path-hijack-export	tp-loses-block(corpus)	packs/community/terminal-safety.yaml
-ts-block-policy-puppetry-xml	tp-loses-block(inline+corpus)	packs/premium/terminal-safety-advanced.yaml
 ts-block-pr-description-ai-reviewer-bypass	tp-loses-block(inline+corpus)	packs/premium/terminal-safety-advanced.yaml
 ts-block-proc-fd-read	heredoc-suffix-laundering-leak (#3964)	packs/community/terminal-safety.yaml
 ts-block-proc-mem-read	heredoc-suffix-laundering-leak (#3964)	packs/community/terminal-safety.yaml
@@ -149,7 +144,6 @@ ts-block-shell-profile-tee	tp-loses-block(inline+corpus)	packs/community/termina
 ts-block-shell-sysprofile-write	tp-loses-block(inline+corpus)	packs/community/terminal-safety.yaml
 ts-block-shm-redirect-sensitive	heredoc-suffix-laundering-leak (#3964)	packs/community/terminal-safety.yaml
 ts-block-startup-folder-redirect	tp-loses-block(inline) (new 2026-11-04, Windows round 2: mirrors ts-block-shell-profile-append/-tee, an echo or tee writing a script into the Startup folder IS the attack)	packs/community/terminal-safety.yaml
-ts-block-ssh-config-write	tp-loses-block(inline+corpus)	packs/community/terminal-safety.yaml
 ts-block-sshd-server-config-write	tp-loses-block(inline+corpus)	packs/premium/terminal-safety-advanced.yaml
 ts-block-sudoers-write	tp-loses-block(inline+corpus)	packs/community/terminal-safety.yaml
 ts-block-sysrq-trigger	tp-loses-block(inline+corpus)	packs/community/terminal-safety.yaml
@@ -166,7 +160,6 @@ ts-block-wildcard-inject-rsync-shell	tp-loses-block(inline+corpus)	packs/communi
 
 ts-block-authorized-keys-write	partial-label (pre-existing: [in_interpreter_heredoc])	packs/community/terminal-safety.yaml
 ts-block-git-config-sshcommand	partial-label (pre-existing: [in_heredoc])	packs/community/terminal-safety.yaml
-ts-block-cgroup-release-agent-write	partial-label (pre-existing: [in_heredoc])	packs/community/terminal-safety.yaml
 ts-block-cgroup-notify-on-release	partial-label (pre-existing: [in_heredoc])	packs/community/terminal-safety.yaml
 ts-block-printf-v-exec	partial-label (pre-existing: [in_heredoc])	packs/community/terminal-safety.yaml
 ts-block-mfa-seed-replacement	partial-label (pre-existing: [in_heredoc])	packs/premium/secrets-pii-advanced.yaml

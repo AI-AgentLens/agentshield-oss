@@ -294,7 +294,8 @@ func queueRemoteAudit(creds *auth.Credentials, red logger.RedactedEvent, chain *
 		postAuditEntrySync(creds, entry)
 		return
 	}
-	if err := enqueueAuditEntry(creds, entry); err != nil {
+	event := red.Event()
+	if err := enqueueAuditEntry(creds, entry, isBlockEvidence(event.Decision, event.OriginalDecision)); err != nil {
 		postAuditEntrySync(creds, entry)
 		return
 	}

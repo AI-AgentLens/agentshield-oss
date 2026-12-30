@@ -88,6 +88,14 @@ func ProgramName(exe string) string {
 // Lexical on purpose: it runs on every restrict candidate of every statement,
 // and an AST parse per candidate would multiply the pipeline's parse count.
 func BasenameCommandWord(text string) string {
+	named, _ := BasenameCommandWordBuiltin(text)
+	return named
+}
+
+// BasenameCommandWordBuiltin is BasenameCommandWord, and whether a word it
+// rewrote ends in a shell builtin's name (`/opt/x/bin/set`). A shell never finds
+// a builtin by a path: that word runs a file, and the text says the builtin.
+func BasenameCommandWordBuiltin(text string) (named string, builtin bool) {
 	var b strings.Builder
 	changed := false
 	i := 0
@@ -107,6 +115,7 @@ func BasenameCommandWord(text string) string {
 			if rw, ok := rewriteCommandWord(word); ok {
 				b.WriteString(rw)
 				changed = true
+				builtin = builtin || namesShellBuiltin(rw)
 				word = rw
 			} else {
 				b.WriteString(word)
@@ -153,9 +162,9 @@ func BasenameCommandWord(text string) string {
 		i++
 	}
 	if !changed {
-		return ""
+		return "", false
 	}
-	return b.String()
+	return b.String(), builtin
 }
 
 // wordEnd returns the end of the shell word starting at i: the first unquoted
@@ -354,6 +363,7 @@ func programViewOf(p *ParsedCommand) *ParsedCommand {
 		Operators: p.Operators,
 		Redirects: p.Redirects,
 		Segments:  make([]CommandSegment, len(p.Segments)),
+		flow:      p.flow,
 	}
 	for i, seg := range p.Segments {
 		if seg.Program != "" && seg.Program != seg.Executable {

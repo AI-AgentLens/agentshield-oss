@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/AI-AgentLens/agentshield/internal/rulecount"
 )
 
@@ -67,6 +69,20 @@ func TestSummary_ComesFromRulecount(t *testing.T) {
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary missing %q\n%s", want, out[:strings.Index(out, "## Runtime")])
+		}
+	}
+}
+
+// An action rule (ADR-033) is named in the report, not listed as "unknown",
+// whether its value is one block or a list.
+func TestDetectMatchType_Action(t *testing.T) {
+	for _, doc := range []string{"action: {executable: chmod}", "action: [{executable: chmod}]"} {
+		var m match
+		if err := yaml.Unmarshal([]byte(doc), &m); err != nil {
+			t.Fatal(err)
+		}
+		if got := detectMatchType(m); got != "action" {
+			t.Errorf("%s: %q, want action", doc, got)
 		}
 	}
 }

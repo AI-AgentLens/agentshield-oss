@@ -45,6 +45,7 @@ type match struct {
 	Dataflow      interface{} `yaml:"dataflow,omitempty"`
 	Semantic      interface{} `yaml:"semantic,omitempty"`
 	Stateful      interface{} `yaml:"stateful,omitempty"`
+	Action        interface{} `yaml:"action,omitempty"`
 }
 
 type terminalPack struct {
@@ -368,6 +369,9 @@ func detectMatchType(m match) string {
 	}
 	if m.Structural != nil {
 		return "structural"
+	}
+	if m.Action != nil {
+		return "action"
 	}
 	if m.CommandRegex != "" {
 		return "regex"

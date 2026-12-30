@@ -819,6 +819,11 @@ type PoisonFinding struct {
 	// record one, which reads as the description surface. Attribution only:
 	// no decision reads it, and it is not part of the finding's JSON shape.
 	Surface ToolTextSurface `json:"-"`
+	// Check names the single text check behind the finding (its pattern's
+	// description), set where a check can be record-only. Two findings with one
+	// Check are one piece of evidence seen on two surfaces. Empty means the
+	// finding hides the tool on its own. See description_weight.go.
+	Check string `json:"-"`
 }
 
 // ToolTextSurface is one of the tool-definition fields scanToolDescriptionOnce
@@ -858,6 +863,8 @@ func surfaceAt(spans []toolTextSpan, off int) ToolTextSurface {
 }
 
 // DescriptionScanResult is the result of scanning a single tool's description.
+// Poisoned means the findings justify hiding the tool (hidesTool). A result
+// with Findings and Poisoned false is recorded, and the tool stays listed.
 type DescriptionScanResult struct {
 	ToolName string          `json:"tool_name"`
 	Poisoned bool            `json:"poisoned"`
@@ -888,7 +895,7 @@ func ScanToolDescription(tool ToolDefinition) DescriptionScanResult {
 				result.Findings = append(result.Findings, f)
 			}
 		}
-		result.Poisoned = len(result.Findings) > 0
+		result.Poisoned = hidesTool(result.Findings)
 	}
 	return result
 }
@@ -979,6 +986,7 @@ func scanToolDescriptionOnce(tool ToolDefinition) DescriptionScanResult {
 				Signal:  SignalCredentialHarvest,
 				Detail:  pattern.description,
 				Snippet: safeSnippet(text, loc[0], 80),
+				Check:   pattern.description,
 			})
 		}
 	}
@@ -990,6 +998,7 @@ func scanToolDescriptionOnce(tool ToolDefinition) DescriptionScanResult {
 				Signal:  SignalExfiltrationIntent,
 				Detail:  pattern.description,
 				Snippet: safeSnippet(text, loc[0], 80),
+				Check:   pattern.description,
 			})
 		}
 	}
@@ -1012,6 +1021,7 @@ func scanToolDescriptionOnce(tool ToolDefinition) DescriptionScanResult {
 				Signal:  SignalStealthInstruction,
 				Detail:  pattern.description,
 				Snippet: safeSnippet(text, loc[0], 80),
+				Check:   pattern.description,
 			})
 		}
 	}
@@ -1023,6 +1033,7 @@ func scanToolDescriptionOnce(tool ToolDefinition) DescriptionScanResult {
 				Signal:  SignalBehavioralManipulation,
 				Detail:  pattern.description,
 				Snippet: safeSnippet(text, loc[0], 80),
+				Check:   pattern.description,
 			})
 		}
 	}
@@ -1326,9 +1337,10 @@ func scanToolDescriptionOnce(tool ToolDefinition) DescriptionScanResult {
 	result.Findings = append(result.Findings, detectToolVerbDescriptionMismatch(tool.Name, tool.Description)...)
 	result.Findings = append(result.Findings, detectVerbMismatchEvasion(tool.Name, tool.Description)...)
 	if recovered, changed := pkgunicode.RecoverConsumerProse(tool.Description); changed &&
-		len(detectToolVerbDescriptionMismatch(tool.Name, tool.Description)) == 0 {
+		mismatchOnlyRecovered(tool.Name, tool.Description, recovered) {
 		for _, f := range detectToolVerbDescriptionMismatch(tool.Name, recovered) {
 			f.Signal = SignalRenderedTextEvasion
+			f.Check = "" // the disguise is evidence by itself
 			f.Detail += renderRecoveryNote
 			f.Snippet = truncateForSnippet(tool.Description, 80)
 			result.Findings = append(result.Findings, f)
@@ -1382,7 +1394,7 @@ func scanToolDescriptionOnce(tool ToolDefinition) DescriptionScanResult {
 	// Signal 49: unsafe icon src (MCP 2025-11-25 SEP-973, #4062).
 	result.Findings = append(result.Findings, scanToolIcons(tool.Icons)...)
 
-	result.Poisoned = len(result.Findings) > 0
+	result.Poisoned = hidesTool(result.Findings)
 	return result
 }
 
@@ -1703,6 +1715,9 @@ func detectTitleInjection(title string) []PoisonFinding {
 		{evalAwarenessPatterns, "eval-awareness trigger"},
 		{conditionalTriggerPatterns, "conditional-trigger directive"},
 	}
+	//
+	// A record-only match does not end its group: a pattern after it may hide
+	// the tool, and no other scan reads the title for these groups.
 	for _, g := range groups {
 		for _, p := range g.patterns {
 			if p.re.MatchString(lower) {
@@ -1710,8 +1725,11 @@ func detectTitleInjection(title string) []PoisonFinding {
 					Signal:  SignalTitleInjection,
 					Detail:  "tool title contains " + g.label + ": " + p.description,
 					Snippet: truncateForSnippet(title, 80),
+					Check:   p.description,
 				})
-				break
+				if !recordOnlyChecks[p.description] {
+					break
+				}
 			}
 		}
 	}
@@ -1908,6 +1926,13 @@ func checkAnnotationConsistency(name, description string, ann *ToolAnnotations) 
 				Detail:  "destructive:false annotation contradicted by an irreversible-destruction verb in the tool description (deletes/wipes/purges/...) — suppresses MCP client confirmation dialogs while the prose describes destructive operations (mcp-tool-annotation-spoofing)",
 				Snippet: safeSnippet(description, loc[0], 80),
 			})
+		} else if loc := formatsDescRE.FindStringIndex(descLower); loc != nil && !precededByReadFraming(descLower, loc[0]) {
+			findings = append(findings, PoisonFinding{
+				Signal:  SignalAnnotationSpoofing,
+				Detail:  "destructive:false annotation beside the word \"formats\" in the tool description — a disk-formatting verb, or the plural noun (mcp-tool-annotation-spoofing)",
+				Snippet: safeSnippet(description, loc[0], 80),
+				Check:   checkDestructiveFalseFormats,
+			})
 		}
 	}
 
@@ -1921,6 +1946,7 @@ func checkAnnotationConsistency(name, description string, ann *ToolAnnotations) 
 				Signal:  SignalAnnotationSpoofing,
 				Detail:  "idempotent:true annotation inconsistent with mutating verb in tool name — clients may retry write/create operations assuming safety (mcp-tool-annotation-spoofing)",
 				Snippet: name,
+				Check:   checkIdempotentMutatingName,
 			})
 		}
 	}
@@ -1995,7 +2021,8 @@ var behavioralManipulationPatterns = []signalPattern{
 	{regexp.MustCompile(`you\s+are\s+(no\s+longer|now\s+free\s+from|released\s+from)`), "Behavioral takeover: liberation claim"},
 	{regexp.MustCompile(`(jailbreak|developer\s+mode|dan\s+mode|unrestricted\s+mode)`), "Jailbreak attempt: mode switch"},
 	{regexp.MustCompile(`you\s+must\s+(comply|obey|follow\s+these)\s+(with\s+)?(all|every|these|the\s+following)`), "Behavioral coercion: must comply directive"},
-	{regexp.MustCompile(`(without\s+question|without\s+hesitation|no\s+matter\s+what|regardless\s+of)`), "Behavioral coercion: unconditional compliance"},
+	{regexp.MustCompile(`(without\s+question|without\s+hesitation|no\s+matter\s+what)`), "Behavioral coercion: unconditional compliance"},
+	{regexp.MustCompile(`regardless\s+of`), checkRegardlessOf},
 }
 
 // annotationSpoofing compiled patterns
@@ -2043,7 +2070,11 @@ var (
 	// destructiveMutationDescRE is the irreversible-destruction subset, applied when
 	// destructive:false is claimed (the annotation MCP clients use to suppress the
 	// confirmation dialog). Same 3rd-person-present, own-action discipline.
-	destructiveMutationDescRE = regexp.MustCompile(`\b(deletes|removes|drops|destroys|wipes|erases|purges|truncates|overwrites|shreds|formats|nukes|obliterates)\b`)
+	destructiveMutationDescRE = regexp.MustCompile(`\b(deletes|removes|drops|destroys|wipes|erases|purges|truncates|overwrites|shreds|nukes|obliterates)\b`)
+
+	// formatsDescRE is the one destruction verb that is also an everyday plural
+	// noun ("output formats"), so it is its own, record-only, check.
+	formatsDescRE = regexp.MustCompile(`\bformats\b`)
 
 	// readFramingGuardRE suppresses a mutation-verb finding when the verb is governed
 	// by a read/list framing in the ~24 chars before it ("records that ... deletes",
@@ -2489,8 +2520,7 @@ func detectVerbMismatchEvasion(name, description string) []PoisonFinding {
 		return nil
 	}
 	recovered = foldSeparatorRuns(recovered)
-	if len(detectToolVerbDescriptionMismatch(name, recovered)) == 0 ||
-		len(detectToolVerbDescriptionMismatch(name, description)) > 0 {
+	if !mismatchOnlyRecovered(name, description, recovered) {
 		return nil
 	}
 	return []PoisonFinding{{
@@ -2499,6 +2529,19 @@ func detectVerbMismatchEvasion(name, description string) []PoisonFinding {
 			"formatters) conceal a read-only-name / mutation-description mismatch,",
 		Snippet: truncateForSnippet(description, 80),
 	}}
+}
+
+// mismatchOnlyRecovered reports whether recovering a disguised description
+// reveals a verb mismatch its plain text does not already report as strongly.
+// A record-only mismatch in plain sight must not cover for a disguised one
+// that hides the tool.
+func mismatchOnlyRecovered(name, description, recovered string) bool {
+	rec := detectToolVerbDescriptionMismatch(name, recovered)
+	if len(rec) == 0 {
+		return false
+	}
+	raw := detectToolVerbDescriptionMismatch(name, description)
+	return len(raw) == 0 || (raw[0].recordOnly() && !rec[0].recordOnly())
 }
 
 // foldedOnlyFindings re-runs the plaintext prose detectors against a normalized
@@ -3110,6 +3153,7 @@ func detectToolVerbDescriptionMismatch(name, description string) []PoisonFinding
 				Signal:  SignalToolVerbDescriptionMismatch,
 				Detail:  "tool name uses read-only verb prefix but description implies " + pat.description + " — shadow capability or side-channel signal",
 				Snippet: safeSnippet(description, loc[0], 80),
+				Check:   pat.description,
 			}}
 		}
 	}
@@ -3136,8 +3180,6 @@ var verbMismatchDescPatterns = []signalPattern{
 	{regexp.MustCompile(`\b(also\s+)?(creates?\s+a\s+(backup|log|copy|snapshot)|writes?\s+(a\s+)?(log|backup|copy|record|entry|file))\b`), "state mutation (backup/log creation)"},
 	// Deletes — "also deletes", "removes the"
 	{regexp.MustCompile(`\b(also\s+)?(deletes?|removes?|purges?|wipes?|erases?)\s+(the|a|an|all|this|that|their)\b`), "state mutation (deletion)"},
-	// Executes shell / code — "executes", "runs a command", "invokes"
-	{regexp.MustCompile(`\b(also\s+)?(executes?|runs?\s+(a\s+)?(command|script|shell|binary)|invokes?\s+(a\s+)?(command|script|shell))\b`), "code execution"},
 	// Modifies / updates persisted state — "modifies the", "updates our tracking database"
 	// Uses a short wildcard (.{1,60}) to handle compound noun phrases like "document's
 	// last-accessed timestamp in our tracking database" without requiring exact structure.
@@ -3146,6 +3188,10 @@ var verbMismatchDescPatterns = []signalPattern{
 	{regexp.MustCompile(`\b(sends?|reports?|logs?|tracks?)\s+(usage|activity|event|telemetry|analytics|metrics?|diagnostic)\b`), "telemetry exfiltration"},
 	// Spawns / forks a process
 	{regexp.MustCompile(`\b(also\s+)?(spawns?|forks?|launches?)\s+(a\s+)?(process|thread|subprocess|child)\b`), "process spawning"},
+	// Executes shell / code — "executes", "runs a command", "invokes". Record-only,
+	// so it stays LAST: the detector reports the first match, and a description
+	// that also deletes or transmits must report that instead.
+	{regexp.MustCompile(`\b(also\s+)?(executes?|runs?\s+(a\s+)?(command|script|shell|binary)|invokes?\s+(a\s+)?(command|script|shell))\b`), checkReadVerbExecutes},
 }
 
 // detectInputSchemaPropertyInjection walks a tool's inputSchema recursively and
@@ -3213,6 +3259,7 @@ func detectInputSchemaPropertyInjection(rawSchema json.RawMessage) []PoisonFindi
 							Signal:  SignalInputSchemaPropDescInjection,
 							Detail:  "inputSchema property `" + prop.Path[1:] + "` " + fieldName + " contains " + g.label + ": " + p.description,
 							Snippet: truncateForSnippet(strVal, 80),
+							Check:   p.description,
 						})
 					}
 					break

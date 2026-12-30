@@ -371,7 +371,7 @@ func TestEnforceRules5302_RuleCommands(t *testing.T) {
 	run := func(args ...string) invocation {
 		return invokeAgentshield(t, home, append([]string{"agentshield", "rule"}, args...), stdinDevNull, "")
 	}
-	if inv := run("enforce", erShellRule); inv.code != 0 || !strings.Contains(inv.stdout, "enforced rule") {
+	if inv := run("enforce", erShellRule); inv.code != 0 || !strings.Contains(inv.stdout, "enforced rule") || strings.Contains(inv.stderr, "enforce_rules lists") {
 		t.Fatalf("rule enforce: exit %d\n%s%s", inv.code, inv.stdout, inv.stderr)
 	}
 	if inv := run("enforce", erShellRule); inv.code != 0 || !strings.Contains(inv.stdout, "already enforced") {
@@ -399,6 +399,14 @@ func TestEnforceRules5302_RuleCommands(t *testing.T) {
 	}
 	if got := erHookRun(t, home, erBash(erShellCmd)); !got.lowered() {
 		t.Errorf("hook after rule unenforce: %+v; want AUDIT with original BLOCK", got)
+	}
+
+	// A rule that never blocks, and an id nothing has: the command says the
+	// entry keeps nothing. A BLOCK rule above got no note.
+	for id, want := range map[string]string{"ts-audit-script-record": "never blocks", "ts-zz5302-no-such-rule": "no loaded shell rule"} {
+		if inv := run("enforce", id); inv.code != 0 || !strings.Contains(inv.stderr, id) || !strings.Contains(inv.stderr, want) {
+			t.Errorf("rule enforce %s: exit %d, stderr %q; want a note with %q", id, inv.code, inv.stderr, want)
+		}
 	}
 
 	managed := erHome(t, erOpts{managed: true, enforce: []string{erBlock}})

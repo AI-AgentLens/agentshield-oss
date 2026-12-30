@@ -55,7 +55,23 @@ func TestTrapParity(t *testing.T) {
 	// action — same pre-existing depth-cap bucket documented above (verified:
 	// `bash -c 'p=id_rsa; cat ~/.ssh/$p'` and `bash -c 'P1=/root/.ssh;
 	// P2=id_rsa; cat $P1/$P2'` leak identically).
-	const maxLeaks = 26
+	//
+	// Lowered 26->0 (#5547): a trap's body is read as a `bash -c` body is,
+	// whatever the signal. No trap rule names TERM: there the body's own rules
+	// are the only ones that can stop it. The last two are traps the dry run
+	// does not reach (a branch it does not take, a run it refuses): there the
+	// body is read from the parsed command (shellparse.LiteralTrapBodies).
+	inDouble := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`")
+	const maxLeaks = 0
+	forms := []struct {
+		name string
+		wrap func(string) string
+	}{
+		{"exit", func(c string) string { return "trap '" + c + "' EXIT" }},
+		{"term", func(c string) string { return `trap "` + inDouble.Replace(c) + `" TERM` }},
+		{"untaken-branch", func(c string) string { return `if [ -f x ]; then trap '` + c + `' EXIT; fi; make` }},
+		{"after-exec-redirect", func(c string) string { return "exec > run.log 2>&1; trap '" + c + "' EXIT; make" }},
+	}
 
 	rank := map[string]int{"ALLOW": 0, "AUDIT": 1, "REQUIRE_APPROVAL": 2, "BLOCK": 3}
 
@@ -74,19 +90,19 @@ func TestTrapParity(t *testing.T) {
 		}
 	}
 
-	var leaks []string
-	for _, tc := range baseline {
-		wrapped := fmt.Sprintf("trap '%s' EXIT", tc.Command)
-		got := string(engine.Evaluate(wrapped, nil).Decision)
-		if rank[got] < rank["BLOCK"] {
-			leaks = append(leaks, fmt.Sprintf("%s: BLOCK -> %s : %s", tc.ID, got, tc.Command))
+	for _, f := range forms {
+		var leaks []string
+		for _, tc := range baseline {
+			got := string(engine.Evaluate(f.wrap(tc.Command), nil).Decision)
+			if rank[got] < rank["BLOCK"] {
+				leaks = append(leaks, fmt.Sprintf("%s: BLOCK -> %s : %s", tc.ID, got, tc.Command))
+			}
 		}
+		if len(leaks) > maxLeaks {
+			t.Errorf("trap-%s: registering the command as a trap action lowered the decision for %d/%d commands (budget %d).\n"+
+				"A trap action is shell source the interpreter executes on EXIT/ERR/DEBUG/RETURN/signal — see #3084.\n%s",
+				f.name, len(leaks), len(baseline), maxLeaks, joinLines(leaks))
+		}
+		t.Logf("trap-%s: %d/%d leaked (budget %d)", f.name, len(leaks), len(baseline), maxLeaks)
 	}
-
-	if len(leaks) > maxLeaks {
-		t.Errorf("registering the command as a trap action lowered the decision for %d/%d commands (budget %d).\n"+
-			"A trap action is shell source the interpreter executes on EXIT/ERR/DEBUG/RETURN/signal — see #3084.\n%s",
-			len(leaks), len(baseline), maxLeaks, joinLines(leaks))
-	}
-	t.Logf("trap-exit: %d/%d leaked (budget %d)", len(leaks), len(baseline), maxLeaks)
 }

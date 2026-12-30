@@ -406,6 +406,20 @@ func aliasCommunityEvaluator(t *testing.T) *PolicyEvaluator {
 	return NewPolicyEvaluator(merged)
 }
 
+// shipped5324Evaluator is the evaluator of every embedded pack, premium
+// included: what the proxies, the hook and shield-server load. It skips in a
+// tree without the premium packs, and it stays out of the premium_* test files:
+// the OSS publish strips those, and tests that ship there call it.
+func shipped5324Evaluator(t *testing.T) *PolicyEvaluator {
+	t.Helper()
+	ossbuild.SkipPremiumSized(t)
+	pol, _, err := LoadEmbeddedMCPPacks(DefaultMCPPolicy())
+	if err != nil || pol == nil {
+		t.Fatalf("LoadEmbeddedMCPPacks: %v", err)
+	}
+	return NewPolicyEvaluator(pol)
+}
+
 // TestPathAliasReading_ShippedPackRules: existing BLOCK rules written on
 // `path`, the same call with the path under each alias name, BLOCK with the
 // same rules and taxonomy as the `path` call. Negative controls: an ordinary

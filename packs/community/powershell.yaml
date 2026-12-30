@@ -1202,8 +1202,8 @@ rules:
     - 'Set-Content .\docs\ci.md ''x'''
     - 'Set-Content .github\CODEOWNERS ''* @team'''
 # ---------------------------------------------------------------------------
-# AgentShield's own audit trail. Bash twins: ts-block-agentshield-log-delete,
-# -move and -truncate (rm, mv, a truncating or appending write on
+# AgentShield's own audit trail. Bash twins: ts-struct-block-agentshield-log-delete,
+# ts-block-agentshield-log-move and -truncate (rm, mv, a truncating or appending write on
 # ~/.agentshield/audit.jsonl or its logs) and ts-struct-block-agentshield-dir-
 # delete (rm of the directory or everything in it), BLOCK. On a managed host
 # self-protection decides first; these are the unmanaged host's twins.

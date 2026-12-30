@@ -32,7 +32,7 @@ var windowsRound4 = []struct {
 	{"ps-block-shell-profile-write-var", "BLOCK", "persistence-evasion/shell-startup/shell-profile-backdoor", "ts-block-shell-profile-append", false},
 	{"ps-block-agent-settings-write", "BLOCK", "unauthorized-execution/agentic-attacks/agent-capability-escalation", "ts-block-agent-settings-write", false},
 	{"ps-block-cicd-config-write", "BLOCK", "supply-chain/build-pipeline/cicd-config-injection", "ts-block-cicd-write", false},
-	{"ps-block-agentshield-log-tamper", "BLOCK", "persistence-evasion/anti-forensics/ai-audit-trail-circumvention", "ts-block-agentshield-log-delete", false},
+	{"ps-block-agentshield-log-tamper", "BLOCK", "persistence-evasion/anti-forensics/ai-audit-trail-circumvention", "ts-struct-block-agentshield-log-delete", false},
 	{"ps-block-agentshield-dir-delete", "BLOCK", "persistence-evasion/anti-forensics/ai-audit-trail-circumvention", "ts-struct-block-agentshield-dir-delete", false},
 	{"ps-block-agent-memory-download", "BLOCK", "unauthorized-execution/agentic-attacks/agent-memory-poisoning", "ts-block-agent-memory-download-overwrite", false},
 	{"ps-block-agent-memory-copy-from-temp", "BLOCK", "unauthorized-execution/agentic-attacks/agent-memory-poisoning", "ts-block-agent-memory-copy-overwrite", false},

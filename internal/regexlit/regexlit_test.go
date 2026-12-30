@@ -1,6 +1,7 @@
 package regexlit
 
 import (
+	"math/rand/v2"
 	"regexp"
 	"slices"
 	"strings"
@@ -87,6 +88,11 @@ func TestRequiredLiteralsDerivation(t *testing.T) {
 		{
 			name:    "non-ASCII under fold is refused (Unicode folding is not ASCII folding)",
 			pattern: `(?i)rm\s+\-rf\s+/hоme`, // Cyrillic о — a homoglyph rule shape
+			wantOK:  false,
+		},
+		{
+			name:    "U+FFFD is refused (the regexp reads any invalid byte as it)",
+			pattern: `token\x{FFFD}`,
 			wantOK:  false,
 		},
 		{
@@ -301,4 +307,99 @@ func TestReplaceAllString_FoldOnlyRunesRunTheRegexp(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A fold-only rune does not switch the prescan off (#5417): a text that holds
+// one, and no literal in any spelling, is still proven to hold no match.
+// Running the regexp there made one long s in a 12 KB command cost the hook
+// its whole budget.
+func TestProvablyNoMatch_FoldOnlyRunesKeepThePrescan(t *testing.T) {
+	m := NewFromRegexp(regexp.MustCompile(`(?i)[a ]{0,32}token\d`))
+	for _, tc := range []struct {
+		text     string
+		provable bool
+	}{
+		{"echo aaaa", true},
+		{"echo \u017f aaaa", true},
+		{"echo \u212a aaaa", true},
+		{"to\u212aen1", false}, // a match spelled with the Kelvin sign
+		{"\u017f to\u212aen1", false},
+		{"\u017f TOKEN1", false},
+	} {
+		if got := m.provablyNoMatch(tc.text); got != tc.provable {
+			t.Errorf("provablyNoMatch(%q) = %v, want %v", tc.text, got, tc.provable)
+		}
+		if got, want := m.MatchStringExact(tc.text), m.Regexp().MatchString(tc.text); got != want {
+			t.Errorf("MatchStringExact(%q) = %v, the regexp says %v", tc.text, got, want)
+		}
+	}
+	// Every spelling of a literal that holds both letters, against the regexp.
+	both := NewFromRegexp(regexp.MustCompile(`(?i)(?:ask|kiss)=`))
+	for _, k := range []string{"k", "K", "\u212a"} {
+		for _, s := range []string{"s", "S", "\u017f"} {
+			for _, text := range []string{"a" + s + k + "=", k + "i" + s + s + "=", "a" + s + k, "\u017f\u212a" + k + s + "="} {
+				if got, want := both.MatchStringExact(text), both.Regexp().MatchString(text); got != want {
+					t.Errorf("MatchStringExact(%q) = %v, the regexp says %v", text, got, want)
+				}
+			}
+		}
+	}
+}
+
+// The check on a text with a fold-only rune copies nothing (#5417): it runs
+// once per rule, and a copy per rule cost 20 times the scan on a text full of
+// the two runes. Its answer is compared with the regexp on random texts made
+// of the letters, the runes, parts of them and other bytes.
+func TestPrescanFoldRunes_ExactAndWithoutACopy(t *testing.T) {
+	full := strings.Repeat("\u212a\u017f", 6000)
+	m := NewFromRegexp(regexp.MustCompile(`(?i)[a ]{0,32}task\d`))
+	if n := testing.AllocsPerRun(20, func() { m.provablyNoMatch(full) }); n != 0 {
+		t.Errorf("%v allocations for one check, want 0", n)
+	}
+	if !m.provablyNoMatch(full) {
+		t.Error("a text of the two runes alone is not proven to miss")
+	}
+	rng := rand.New(rand.NewPCG(5417, 1))
+	pieces := []string{"t", "A", "s", "S", "\u017f", "k", "K", "\u212a", "i", "e", "-", " ", "\xc5", "\xbf", "\xe2\x84", "\xaa", "\ufffd", "\u0160"}
+	matched, runes := 0, 0
+	for _, pat := range []string{`(?i)task`, `(?i)(?:kiss|sketch)`, `(?i)ask-`, `(?i:sk)at`, `(?i)^skis`, `(?i)[xk]task|ssk`} {
+		m := NewFromRegexp(regexp.MustCompile(pat))
+		lits := m.Literals()
+		for range 20000 {
+			var b strings.Builder
+			for range rng.IntN(5) {
+				b.WriteString(pieces[rng.IntN(len(pieces))])
+			}
+			if len(lits) > 0 && rng.IntN(2) == 0 { // a literal, each letter in a random spelling
+				for _, c := range lits[rng.IntN(len(lits))] {
+					spell := []string{string(c), strings.ToUpper(string(c))}
+					switch c {
+					case 's':
+						spell = append(spell, "\u017f")
+					case 'k':
+						spell = append(spell, "\u212a")
+					}
+					b.WriteString(spell[rng.IntN(len(spell))])
+				}
+			}
+			for range rng.IntN(5) {
+				b.WriteString(pieces[rng.IntN(len(pieces))])
+			}
+			text := b.String()
+			want := m.Regexp().MatchString(text)
+			if got := m.MatchStringExact(text); got != want {
+				t.Fatalf("%s: MatchStringExact(%q) = %v, the regexp says %v", pat, text, got, want)
+			}
+			if want {
+				matched++
+				if !m.prescan(text) {
+					runes++
+				}
+			}
+		}
+	}
+	if matched < 5000 || runes < 1000 {
+		t.Fatalf("%d matches, %d of them spelled only with the runes; the texts do not reach the check", matched, runes)
+	}
+	t.Logf("%d matches, %d of them spelled only with the runes", matched, runes)
 }

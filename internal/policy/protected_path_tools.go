@@ -17,7 +17,7 @@ import (
 // naming the path, but the agent's own Read, Write and Edit tools never
 // consulted it: those calls go through the MCP evaluator, which reads MCP
 // policy only. The paths AgentShield ships reach those tools through MCP rules
-// of their own (cmd/mcp-gen, the premium catch-alls), so only a path the
+// of their own (the mcp-gen-* rules, the premium catch-alls), so only a path the
 // customer added was missing.
 //
 // So the tool-call surfaces apply the CUSTOMER's protected paths, and only
@@ -77,6 +77,9 @@ var shippedProtectedPaths = map[string]bool{
 	// its own taxonomy, not by this customer-path pass.
 	"~/.agentshield/credentials.json": true,
 	"~/.agentshield/managed.json":     true,
+	// packs/premium/secrets-pii-advanced.yaml (#5399): the Azure CLI token files.
+	"~/.azure/msal_token_cache.json": true,
+	"~/.azure/accessTokens.json":     true,
 	// a managed host's own config directory (#3620)
 	ManagedConfigProtectedPath: true,
 }

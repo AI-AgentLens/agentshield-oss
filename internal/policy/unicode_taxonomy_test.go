@@ -2,15 +2,17 @@ package policy
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/AI-AgentLens/agentshield/internal/normalize"
 )
 
-// Issue #4560: the built-in unicode-zero-width BLOCK carries the taxonomy node
-// Gary approved for it, so its receipt attests a control instead of none. The
-// mapping is evidence only: decision, rule ids, reasons and the audit-only
-// downgrade must be exactly what they were without it.
+// Issue #4560: the built-in unicode-zero-width finding carries the taxonomy
+// node Gary approved for it, so its receipt attests a control instead of none.
+// The mapping is evidence only: decision, rule ids and reasons must be exactly
+// what they were without it. Since ADR-025 the finding records and does not
+// stop.
 
 const zeroWidthNode = "unauthorized-execution/agentic-attacks/invisible-unicode-prompt-injection"
 
@@ -24,6 +26,7 @@ var (
 	zwCommand   = "echo hel" + zwSpace + "lo"
 	zwWithUfw   = "ufw disable; echo hel" + zwSpace + "lo"
 	bidiCmd     = "echo abc" + rtlOverride + "def"
+	tagCmd      = "echo abc" + string(rune(0xE0041)) + "def" // TAG LATIN CAPITAL LETTER A
 	homoglyphC  = "echo c" + cyrillicA + "fe"
 )
 
@@ -66,18 +69,18 @@ func hasRule(rules []string, want string) bool {
 	return false
 }
 
-// TestUnicodeZeroWidthBlock_CarriesInvisibleUnicodeNode is the contract: a
-// zero-width BLOCK records exactly the approved node, on the shipped pipeline
+// TestUnicodeZeroWidth_CarriesInvisibleUnicodeNode is the contract: a
+// zero-width finding records exactly the approved node, on the shipped pipeline
 // and on a rule-less engine where the built-in alone decides.
-func TestUnicodeZeroWidthBlock_CarriesInvisibleUnicodeNode(t *testing.T) {
+func TestUnicodeZeroWidth_CarriesInvisibleUnicodeNode(t *testing.T) {
 	for name, engine := range map[string]*Engine{
 		"shipped packs + analyzers": shippedEngine(t),
 		"built-in only":             bareEngine(t),
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := evalCmd(engine, zwCommand)
-			if r.Decision != DecisionBlock {
-				t.Fatalf("decision = %s, want BLOCK (rules=%v)", r.Decision, r.TriggeredRules)
+			if r.Decision != DecisionAudit {
+				t.Fatalf("decision = %s, want AUDIT (ADR-025; rules=%v)", r.Decision, r.TriggeredRules)
 			}
 			if !hasRule(r.TriggeredRules, "unicode-zero-width") {
 				t.Fatalf("rules = %v, want unicode-zero-width among them", r.TriggeredRules)
@@ -89,24 +92,25 @@ func TestUnicodeZeroWidthBlock_CarriesInvisibleUnicodeNode(t *testing.T) {
 	}
 }
 
-// TestUnicodeZeroWidthBlock_EqualSeverityFoldKeepsPackNode covers the other
-// branch of finish(): a pack BLOCK and the zero-width BLOCK at the same
-// severity union their rule ids, so their nodes union too. The pack's own node
-// must survive; the zero-width node is added once.
-func TestUnicodeZeroWidthBlock_EqualSeverityFoldKeepsPackNode(t *testing.T) {
+// TestUnicodeZeroWidth_EqualSeverityFoldKeepsPackNode covers the other branch
+// of finish(): a pack AUDIT and the zero-width AUDIT union their rule ids, so
+// their nodes union too. The pack's own node must survive; the zero-width node
+// is added once.
+func TestUnicodeZeroWidth_EqualSeverityFoldKeepsPackNode(t *testing.T) {
 	engine := shippedEngine(t)
 
-	alone := evalCmd(engine, "ufw disable")
-	if alone.Decision != DecisionBlock || len(alone.TaxonomyRefs) == 0 {
-		t.Fatalf("precondition: `ufw disable` alone = %s with taxonomy %v; want a BLOCK that cites a node", alone.Decision, alone.TaxonomyRefs)
+	const pack = "systemctl status nginx"
+	alone := evalCmd(engine, pack)
+	if alone.Decision != DecisionAudit || len(alone.TriggeredRules) == 0 || len(alone.TaxonomyRefs) == 0 {
+		t.Fatalf("precondition: %q alone = %s with taxonomy %v; want an AUDIT that cites a node", pack, alone.Decision, alone.TaxonomyRefs)
 	}
 
-	r := evalCmd(engine, zwWithUfw)
-	if r.Decision != DecisionBlock {
-		t.Fatalf("decision = %s, want BLOCK (rules=%v)", r.Decision, r.TriggeredRules)
+	r := evalCmd(engine, pack+"; "+zwCommand)
+	if r.Decision != DecisionAudit {
+		t.Fatalf("decision = %s, want AUDIT (rules=%v)", r.Decision, r.TriggeredRules)
 	}
-	if !hasRule(r.TriggeredRules, "unicode-zero-width") || !hasRule(r.TriggeredRules, "ts-block-ufw-disable") {
-		t.Fatalf("rules = %v, want both ts-block-ufw-disable and unicode-zero-width", r.TriggeredRules)
+	if !hasRule(r.TriggeredRules, "unicode-zero-width") || !hasRule(r.TriggeredRules, alone.TriggeredRules[0]) {
+		t.Fatalf("rules = %v, want both %s and unicode-zero-width", r.TriggeredRules, alone.TriggeredRules[0])
 	}
 	want := append(append([]string{}, alone.TaxonomyRefs...), zeroWidthNode)
 	if !reflect.DeepEqual(r.TaxonomyRefs, want) {
@@ -114,23 +118,64 @@ func TestUnicodeZeroWidthBlock_EqualSeverityFoldKeepsPackNode(t *testing.T) {
 	}
 }
 
-// TestUnicodeZeroWidthBlock_AuditOnlyKeepsNode: audit-only records the BLOCK as
-// AUDIT with OriginalDecision BLOCK, and the shadow block still attests.
-func TestUnicodeZeroWidthBlock_AuditOnlyKeepsNode(t *testing.T) {
-	engine := bareEngine(t)
-	engine.SetMode("audit-only")
-	r := evalCmd(engine, zwCommand)
-	if r.Decision != DecisionAudit || r.OriginalDecision != DecisionBlock {
-		t.Fatalf("decision = %s (original %s), want AUDIT (original BLOCK)", r.Decision, r.OriginalDecision)
+// A real BLOCK beside a zero-width character stays the BLOCK it was, and its
+// record names the rule that decided it: a finding that only records does not
+// ride on a BLOCK, as with every AUDIT rule (#4007, #5304).
+func TestUnicodeZeroWidth_LeavesARealBlockAlone(t *testing.T) {
+	engine := shippedEngine(t)
+	alone, r := evalCmd(engine, "ufw disable"), evalCmd(engine, zwWithUfw)
+	if alone.Decision != DecisionBlock || r.Decision != DecisionBlock ||
+		!reflect.DeepEqual(r.TriggeredRules, alone.TriggeredRules) || !reflect.DeepEqual(r.TaxonomyRefs, alone.TaxonomyRefs) {
+		t.Errorf("with the character: %s %v %v; without: %s %v %v; want the same BLOCK",
+			r.Decision, r.TriggeredRules, r.TaxonomyRefs, alone.Decision, alone.TriggeredRules, alone.TaxonomyRefs)
 	}
-	if want := []string{zeroWidthNode}; !reflect.DeepEqual(r.TaxonomyRefs, want) {
-		t.Errorf("taxonomy = %v, want exactly %v", r.TaxonomyRefs, want)
+}
+
+// configs/default_policy.yaml, the template customers copy, defaults to
+// REQUIRE_APPROVAL, which outranks a finding that only records. The person is
+// still asked, and the record still names the finding and its node (ADR-025).
+func TestUnicodeZeroWidth_NamedUnderRequireApproval(t *testing.T) {
+	engine, err := NewEngine(&Policy{Version: "0.1", Defaults: Defaults{Decision: DecisionRequireApproval}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := evalCmd(engine, zwCommand)
+	if r.Decision != DecisionRequireApproval || !reflect.DeepEqual(r.TriggeredRules, []string{"unicode-zero-width"}) ||
+		!reflect.DeepEqual(r.TaxonomyRefs, []string{zeroWidthNode}) || len(r.Reasons) != 1 {
+		t.Errorf("decided %s %v %v %v; want REQUIRE_APPROVAL naming unicode-zero-width and its node", r.Decision, r.TriggeredRules, r.TaxonomyRefs, r.Reasons)
+	}
+	if plain := evalCmd(engine, "echo hello"); plain.Decision != DecisionRequireApproval || len(plain.TriggeredRules) != 0 {
+		t.Errorf("control: plain text decided %s %v; want REQUIRE_APPROVAL naming nothing", plain.Decision, plain.TriggeredRules)
+	}
+}
+
+// A character that stops still stops under the same template: REQUIRE_APPROVAL
+// does not outrank a BLOCK, and only a finding that records is folded into it.
+func TestUnicodeTagChar_StopsUnderRequireApproval(t *testing.T) {
+	pol, err := Load("../../configs/default_policy.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pol.Defaults.Decision != DecisionRequireApproval {
+		t.Fatalf("the template defaults to %s; this test needs REQUIRE_APPROVAL", pol.Defaults.Decision)
+	}
+	engine, err := NewEngine(pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const cmd = "frobnicate abc"
+	if plain := evalCmd(engine, cmd); plain.Decision != DecisionRequireApproval {
+		t.Fatalf("control: decided %s %v; want REQUIRE_APPROVAL", plain.Decision, plain.TriggeredRules)
+	}
+	r := evalCmd(engine, cmd+string(rune(0xE0041)))
+	if r.Decision != DecisionBlock || !slices.Contains(r.TriggeredRules, "unicode-tag-char") {
+		t.Errorf("decided %s %v; want BLOCK naming unicode-tag-char", r.Decision, r.TriggeredRules)
 	}
 }
 
 // TestUnicodeBuiltins_OtherCategoriesCarryNoTaxonomy is the control: the
-// exception is unicode-zero-width only. Another BLOCK-level Unicode built-in
-// (bidi-override) and an AUDIT-level one (homoglyph-cyrillic) still record no
+// exception is unicode-zero-width only. A Unicode built-in that stops
+// (tag-char) and two that record (bidi-override, homoglyph-cyrillic) carry no
 // node, on the same rule-less engine where zero-width records one.
 func TestUnicodeBuiltins_OtherCategoriesCarryNoTaxonomy(t *testing.T) {
 	engine := bareEngine(t)
@@ -140,7 +185,8 @@ func TestUnicodeBuiltins_OtherCategoriesCarryNoTaxonomy(t *testing.T) {
 		wantDecision Decision
 		wantRule     string
 	}{
-		{"bidi-override BLOCK", bidiCmd, DecisionBlock, "unicode-bidi-override"},
+		{"tag-char BLOCK", tagCmd, DecisionBlock, "unicode-tag-char"},
+		{"bidi-override AUDIT", bidiCmd, DecisionAudit, "unicode-bidi-override"},
 		{"homoglyph-cyrillic AUDIT", homoglyphC, DecisionAudit, "unicode-homoglyph-cyrillic"},
 	}
 	for _, tc := range cases {
@@ -168,7 +214,7 @@ func TestUnicodeTaxonomy_ChangesNoDecision(t *testing.T) {
 		"shipped packs + analyzers": shippedEngine(t),
 		"built-in only":             bareEngine(t),
 	}
-	commands := []string{zwCommand, zwWithUfw, bidiCmd, homoglyphC, "ufw disable", "ls -la"}
+	commands := []string{zwCommand, zwWithUfw, bidiCmd, tagCmd, homoglyphC, "ufw disable", "ls -la"}
 
 	type key struct{ engine, command string }
 	with := map[key]EvalResult{}

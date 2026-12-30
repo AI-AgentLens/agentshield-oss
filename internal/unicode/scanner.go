@@ -284,7 +284,9 @@ func classifyRune(r rune, pos int) (Threat, bool) {
 // sight would fire on real prose. They are covered instead by
 // RecoverRenderedText, whose folded-but-not-raw contract makes it structurally
 // false-positive-free. The split between the two mechanisms is exactly "does
-// this character have a legitimate use in prose".
+// this character have a legitimate use in prose". On the shell surface the
+// guardian's prose signals read RecoverInvisibleText, its letter-preserving
+// subset (#5481); before that nothing on the shell side read either.
 //
 // The additions below (2026-08-19) close a measured enumeration drift. An
 // exhaustive sweep of the codepoints that render as nothing-or-blank found 67

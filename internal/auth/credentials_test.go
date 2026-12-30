@@ -3,6 +3,8 @@ package auth
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/AI-AgentLens/agentshield/internal/testhome"
@@ -86,5 +88,51 @@ func TestLoad_CapBoundary(t *testing.T) {
 	}
 	if creds, err := Load(); creds != nil || err != nil {
 		t.Fatalf("file of %d bytes: Load() returned credentials=%v, err=%v; want nil, nil (over the cap)", capBytes+1, creds != nil, err)
+	}
+}
+
+// TestSave_ReplacesAtomically: a hook loading credentials while a re-login
+// saves them must read the old file or the new one. A half-written file reads
+// as none, and a hook without credentials does not queue its event (#5301).
+func TestSave_ReplacesAtomically(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows refuses to replace a file another process has open; Save retries, and a loop of loads can outlast it")
+	}
+	home := scratchHome(t)
+	save := func(tok string) {
+		c := &Credentials{Server: "https://saas.example", Token: tok}
+		if err := Save(c); err != nil {
+			t.Errorf("Save: %v", err)
+		}
+	}
+	save(strings.Repeat("a", 16<<10))
+	stop, done := make(chan struct{}), make(chan struct{})
+	bad, reads := 0, 0
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			c, err := Load()
+			reads++
+			if err != nil || c == nil || len(c.Token) != 16<<10 {
+				bad++
+			}
+		}
+	}()
+	for i := 0; i < 200; i++ {
+		save(strings.Repeat(string(rune('a'+i%26)), 16<<10))
+	}
+	close(stop)
+	<-done
+	if bad != 0 || reads < 50 {
+		t.Errorf("%d of %d loads during a save found no usable credentials; want 0 of at least 50", bad, reads)
+	}
+	entries, err := os.ReadDir(filepath.Join(home, ".agentshield"))
+	if err != nil || len(entries) != 1 {
+		t.Errorf("config dir holds %d entries, %v; want only credentials.json", len(entries), err)
 	}
 }

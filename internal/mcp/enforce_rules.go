@@ -47,11 +47,68 @@ func (e *PolicyEvaluator) enforcedDeciders(r MCPEvalResult) []string {
 // record, policy.TrailEnforcedRecord). The SaaS attributes an event to its
 // first rule. Since #5320 every raise onto a lower record already leads with
 // its deciders in enforce mode (decideAppended), so this record is enforce
-// mode's plus the marker. The taxonomy is enforce mode's, unchanged.
-func keptByEnforceRules(r MCPEvalResult, ids []string) MCPEvalResult {
+// mode's plus the marker, and its taxonomy is enforce mode's.
+//
+// Except a listed rule that decided only in a reading a tie dropped (the
+// bare name of an mcp__<server>__<tool> call, the case-folded arguments, a
+// tool-name alias; tiedBlock): enforce mode's record does not name it, and
+// the marker would credit the BLOCK to a rule missing from the rule list
+// (#5349). It leads the kept record, with the reason it had in that reading
+// and its node first, as the shell's tie leads with the listed rule another
+// reading decided (#5374). Its node is the rule's declared taxonomy, else the
+// one the dropped reading recorded for it alone, else none.
+func (e *PolicyEvaluator) keptByEnforceRules(r MCPEvalResult, ids []string) MCPEvalResult {
 	r.decidedBy = slices.Clone(r.blockDeciders())
 	r.leadWithDeciders()
+	r = e.ledByTiedListed(r, ids)
 	r.TriggeredRules, r.Reasons, _ = policy.TrailEnforcedRecord(r.TriggeredRules, r.Reasons, policy.EnforceRulesKeptReason(ids))
+	return r
+}
+
+// ledByTiedListed is r with each of ids that r's record does not name and a
+// tie carried (r.tied) put first, with its reason, and its node first in the
+// merged taxonomy (keptByEnforceRules, #5349). r's own rules, reasons and
+// nodes follow, in their order. Any other r is returned as it is.
+func (e *PolicyEvaluator) ledByTiedListed(r MCPEvalResult, ids []string) MCPEvalResult {
+	if len(r.Reasons) < len(r.TriggeredRules) {
+		return r
+	}
+	var rules, reasons, nodes []string
+	for _, id := range ids {
+		if slices.Contains(r.TriggeredRules, id) || slices.Contains(rules, id) {
+			continue
+		}
+		i := slices.IndexFunc(r.tied, func(t tiedRule) bool { return t.id == id })
+		if i < 0 {
+			continue
+		}
+		rules = append(rules, id)
+		reasons = append(reasons, r.tied[i].reason)
+		node := r.tied[i].node
+		if declared := e.RuleTaxonomyRefs([]string{id}); len(declared) > 0 {
+			node = declared[0]
+		}
+		if node != "" && !slices.Contains(nodes, node) {
+			nodes = append(nodes, node)
+		}
+	}
+	if len(rules) == 0 {
+		return r
+	}
+	r.TriggeredRules = append(rules, r.TriggeredRules...)
+	r.Reasons = append(reasons, r.Reasons...)
+	if len(nodes) > 0 {
+		merged := slices.Clone(nodes)
+		for _, ref := range r.AllTaxonomyRefs() {
+			if !slices.Contains(merged, ref) {
+				merged = append(merged, ref)
+			}
+		}
+		// The merged view is what every consumer reads (AllTaxonomyRefs), so
+		// the Go-intercept ref moves into it behind the listed rule's node, as
+		// ApplyValueLimits moves it behind a cap's.
+		r.TaxonomyRef, r.TaxonomyRefs = "", merged
+	}
 	return r
 }
 
@@ -102,7 +159,7 @@ func toolCallBlockMessage(r MCPEvalResult) string {
 func (e *PolicyEvaluator) applyModeKeepingEnforced(r MCPEvalResult, mode string) MCPEvalResult {
 	if mode == "audit-only" {
 		if ids := e.enforcedDeciders(r); len(ids) > 0 {
-			return keptByEnforceRules(r, ids)
+			return e.keptByEnforceRules(r, ids)
 		}
 	}
 	return applyMCPModeDowngrade(r, mode)
@@ -172,7 +229,10 @@ func (r *MCPEvalResult) decideAppended() {
 // listed rule that decided only the dropped reading's BLOCK keeps the call's
 // BLOCK, as the shell's keptOnTie does (with the listed rules alone, the
 // dropped reading still BLOCKs). The record is kept's; only the deciders
-// change, and only when dropped adds one. Any other pair returns kept.
+// change, and only when dropped adds one. Each added decider kept's record
+// does not name is carried with its reason and node (kept.tied), for
+// keptByEnforceRules to name it should the list keep the BLOCK for it
+// (#5349). Any other pair returns kept.
 func tiedBlock(kept, dropped MCPEvalResult) MCPEvalResult {
 	if !blocksOrWouldBlock(kept) || !blocksOrWouldBlock(dropped) {
 		return kept
@@ -188,7 +248,38 @@ func tiedBlock(kept, dropped MCPEvalResult) MCPEvalResult {
 		return kept
 	}
 	kept.decidedBy = append(slices.Clone(have), add...)
+	tied := slices.Clone(kept.tied)
+	for _, id := range add {
+		if slices.Contains(kept.TriggeredRules, id) || slices.ContainsFunc(tied, func(t tiedRule) bool { return t.id == id }) {
+			continue
+		}
+		if t, ok := dropped.tiedEvidence(id); ok {
+			tied = append(tied, t)
+		}
+	}
+	kept.tied = tied
 	return kept
+}
+
+// tiedEvidence is id's entry for a tie that drops r (tiedBlock): its reason
+// on r's record, and its node when r's record names id alone (every merged
+// ref is then id's). An id r itself carries from an earlier tie keeps that
+// entry. ok is false for an id r names without a paired reason.
+func (r MCPEvalResult) tiedEvidence(id string) (tiedRule, bool) {
+	if i := slices.Index(r.TriggeredRules, id); i >= 0 {
+		if i >= len(r.Reasons) {
+			return tiedRule{}, false
+		}
+		t := tiedRule{id: id, reason: r.Reasons[i]}
+		if refs := r.AllTaxonomyRefs(); len(r.TriggeredRules) == 1 && len(refs) > 0 {
+			t.node = refs[0]
+		}
+		return t, true
+	}
+	if i := slices.IndexFunc(r.tied, func(t tiedRule) bool { return t.id == id }); i >= 0 {
+		return r.tied[i], true
+	}
+	return tiedRule{}, false
 }
 
 // orderFindings puts a raising scanner's findings in the order the record

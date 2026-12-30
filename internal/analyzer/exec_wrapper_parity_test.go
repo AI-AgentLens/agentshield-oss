@@ -115,7 +115,10 @@ func TestExecWrapperParity(t *testing.T) {
 	// `env` in front of a builtin read leaves the array unset, so the second
 	// statement runs nothing. The full tree counts 46 with it. The constant
 	// is per build (internal/ossbuild): the shared one is not widened.
-	maxLeaks := 46
+	// Raised 46 -> 47 by ADR-021: ts-block-func-body-exfil records now, and it
+	// was what still held TP-COMPOUND-EVASION-010 behind a prefix. The probe is
+	// `<prefix> deploy() { …; }`, a syntax error: bash runs nothing.
+	maxLeaks := 47
 	if !ossbuild.PremiumPacksPresent() {
 		maxLeaks = 47
 	}

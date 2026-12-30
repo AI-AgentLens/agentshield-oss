@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -127,6 +128,52 @@ func TestRoutedRequest_CopilotRows(t *testing.T) {
 		}
 		if resp.Decision != "BLOCK" || len(lr) != 1 || lr[0] != "tool="+c.tool+"; "+c.lanes {
 			t.Errorf("(%s, %s, %s): %s lane_readings %q; want BLOCK and %q", c.harness, c.tool, c.goos, resp.Decision, lr, c.lanes)
+		}
+	}
+}
+
+// TestRoutedRequest_AnAddedNameDoesNotTakeThePowerShellRecord_ADR034: a Linux
+// server reads a Windows client's PowerShell call with both lanes, and its
+// dry run runs. A name the dry run adds to the shell lane's record on an AUDIT
+// tie (ADR-034) does not answer for the lane when the combiner asks which lane
+// names a rule, so the receipt stays the PowerShell lane's, and its rule leads.
+// With the first version of ADR-034 these rows named the terraform rule alone
+// and lost the Defender rule and its node (Opus pass 1). The PowerShell lane
+// reads the nested bash text too, so its own record names that rule second
+// (ADR-065).
+func TestRoutedRequest_AnAddedNameDoesNotTakeThePowerShellRecord_ADR034(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the dry run does not run on Windows (#5364)")
+	}
+	ts := httptest.NewServer(sharedServer.Handler())
+	defer ts.Close()
+	const (
+		psRule  = "ps-audit-defender-exclusion"
+		payload = "sec-audit-terraform-state-cmd"
+		// Two shells deep: the pipeline reads a plain `bash -c` body as
+		// written, so only the dry run sees the inner command.
+		wrapped = `bash -c "sh -c 'tofu state list'"`
+	)
+	exclusion := "Set-MpPreference -Exclusion" + `Path C:/build`
+	for _, row := range [][2]string{{"copilot-cli-native", "powershell"}, {"copilot-cli", "Bash"}} {
+		for _, cmd := range []string{exclusion + "; " + wrapped, wrapped + "; " + exclusion} {
+			req := evaluateRequest{Command: cmd, Cwd: `C:\repo`, Arguments: map[string]interface{}{"command": cmd}}
+			resp := mustPost(t, ts, withRoute(req, row[0], row[1], "windows"))
+			if resp.Decision != "AUDIT" || !slices.Equal(resp.Rules, []string{psRule, payload}) {
+				t.Errorf("(%s, %s): %s %v; want AUDIT, the PowerShell lane's %s and then %s", row[0], row[1], resp.Decision, resp.Rules, psRule, payload)
+			}
+			if lr := noteDetails(resp.Notes, analyzer.NoteLaneReadings); len(lr) != 1 || !strings.Contains(lr[0], "kept=powershell") {
+				t.Errorf("(%s, %s): lane_readings %q, want the PowerShell lane's record kept", row[0], row[1], lr)
+			}
+			// The control: the dry run did add the payload's rule to the shell
+			// lane's record, and its note travels with the receipt.
+			named := false
+			for _, n := range resp.Notes {
+				named = named || n.Kind == analyzer.NoteDryRun && n.Rule == payload
+			}
+			if !named {
+				t.Errorf("(%s, %s): no dry_run note names %s, so the row does not reach the tie (notes %v)", row[0], row[1], payload, resp.Notes)
+			}
 		}
 	}
 }

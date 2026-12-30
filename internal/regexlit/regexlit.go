@@ -48,6 +48,7 @@ import (
 	"regexp"
 	"regexp/syntax"
 	"strings"
+	"unicode/utf8"
 )
 
 // Tuning constants for whether a derived literal set is worth using.
@@ -141,13 +142,23 @@ func (m *Matcher) Literals() []string {
 }
 
 // MatchString reports whether s contains any match of the pattern. It is
-// semantically identical to (*regexp.Regexp).MatchString; the prescan only
-// short-circuits inputs that provably cannot match.
+// (*regexp.Regexp).MatchString with one difference: the fold prescan compares
+// ASCII only, so a text whose only match is spelled with one of foldOnlyRunes
+// is a miss. MatchStringExact has no such difference.
 func (m *Matcher) MatchString(s string) bool {
 	if len(m.lits) > 0 && !m.prescan(s) {
 		return false
 	}
 	return m.re.MatchString(s)
+}
+
+// MatchStringExact is (*regexp.Regexp).MatchString on every input. MatchString
+// is not: on a text whose only match is spelled with one of foldOnlyRunes, its
+// answer depends on whether the plain ASCII literal stands anywhere else in
+// the text. A caller that asks about a part of a text in place of the whole
+// (the analyzer's windows, ADR-007) needs an answer that does not.
+func (m *Matcher) MatchStringExact(s string) bool {
+	return !m.provablyNoMatch(s) && m.re.MatchString(s)
 }
 
 // ReplaceAllString is (*regexp.Regexp).ReplaceAllString with the prescan in
@@ -158,8 +169,8 @@ func (m *Matcher) MatchString(s string) bool {
 // with and walks the whole command once per pattern.
 //
 // The fold prescan compares ASCII only, and Go's (?i) also folds two
-// non-ASCII runes onto ASCII letters (foldOnlyRunes). An input carrying one
-// always runs the regexp, so the output is the regexp's on every input; the
+// non-ASCII runes onto ASCII letters (foldOnlyRunes). provablyNoMatch reads
+// them as those letters, so the output is the regexp's on every input; the
 // prescan is never the reason a secret stays in a record. MatchString keeps
 // its prescan as it is: changing it would change rule decisions.
 func (m *Matcher) ReplaceAllString(src, repl string) string {
@@ -182,10 +193,66 @@ func (m *Matcher) FindAllStringIndex(s string, n int) [][]int {
 }
 
 // provablyNoMatch reports whether the prescan proves s holds no match, for
-// the callers whose output must be the regexp's on every input: a text with
-// a rune the ASCII fold cannot see always runs the regexp.
+// the callers whose output must be the regexp's on every input: the runes the
+// ASCII fold cannot see (foldOnlyRunes) are read as the letters they fold to.
 func (m *Matcher) provablyNoMatch(s string) bool {
-	return len(m.lits) > 0 && !m.prescan(s) && !(m.fold && strings.ContainsAny(s, foldOnlyRunes))
+	if len(m.lits) == 0 || m.prescan(s) {
+		return false
+	}
+	return !m.fold || !hasFoldOnlyRune(s) || !m.prescanFoldRunes(s)
+}
+
+// prescanFoldRunes is the fold prescan on a text that holds one of
+// foldOnlyRunes, reading each as the ASCII letter it folds to. A folded
+// literal is ASCII (derivation gives up on any other), so this finds every
+// place a match could put one. It copies nothing: it runs once per rule, and
+// running the regexp there instead made a single long s in a 12 KB command
+// cost the hook its whole budget (#5417). prescan has already looked for every
+// literal spelled in ASCII, so one with no k and no s cannot be in s.
+func (m *Matcher) prescanFoldRunes(s string) bool {
+	for _, lit := range m.lits {
+		if strings.ContainsAny(lit, "ks") && containsFoldRunes(s, lit) {
+			return true
+		}
+	}
+	return false
+}
+
+// containsFoldRunes is containsFoldASCII that also takes the long s for an s
+// and the Kelvin sign for a k. lit must be lowercase ASCII and not empty.
+func containsFoldRunes(s, lit string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := lowerASCII(s[i]); c != lit[0] && (c < utf8.RuneSelf || lit[0] != 's' && lit[0] != 'k') {
+			continue
+		}
+		if hasFoldRunesPrefix(s[i:], lit) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasFoldRunesPrefix(s, lit string) bool {
+	for i := 0; i < len(lit); i++ {
+		switch {
+		case s != "" && lowerASCII(s[0]) == lit[i]:
+			s = s[1:]
+		case lit[i] == 's' && strings.HasPrefix(s, longS):
+			s = s[len(longS):]
+		case lit[i] == 'k' && strings.HasPrefix(s, kelvinSign):
+			s = s[len(kelvinSign):]
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func lowerASCII(c byte) byte {
+	if 'A' <= c && c <= 'Z' {
+		c += 'a' - 'A'
+	}
+	return c
 }
 
 // foldOnlyRunes are the runes outside ASCII that Go's case folding
@@ -194,7 +261,24 @@ func (m *Matcher) provablyNoMatch(s string) bool {
 // "toKen", which holds no ASCII "token" (#4803's Opus pass).
 // TestFoldOnlyRunes_AreEveryASCIIOrbitMember derives the set again from the
 // Unicode tables.
-const foldOnlyRunes = "Kſ"
+const (
+	kelvinSign    = "\u212a"
+	longS         = "\u017f"
+	foldOnlyRunes = kelvinSign + longS
+)
+
+// hasFoldOnlyRune is strings.ContainsAny(s, foldOnlyRunes), asked one rune at
+// a time: ContainsAny decodes every rune of s, 273 us on 62 KB of plain text
+// against 3 us here and 52 us for the prescan itself (M1, 2026-12-23), and the
+// analyzer asks it once per rule.
+func hasFoldOnlyRune(s string) bool {
+	for _, r := range foldOnlyRunes {
+		if strings.ContainsRune(s, r) {
+			return true
+		}
+	}
+	return false
+}
 
 // prescan reports whether any required literal is present in s.
 func (m *Matcher) prescan(s string) bool {
@@ -249,6 +333,11 @@ func RequiredLiterals(pattern string) (lits []string, fold bool, ok bool) {
 				return nil, false, false
 			}
 			text = strings.ToLower(text)
+		}
+		// The regexp reads an invalid UTF-8 byte as U+FFFD, so a literal
+		// holding U+FFFD matches text that does not contain it.
+		if strings.ContainsRune(text, utf8.RuneError) {
+			return nil, false, false
 		}
 		if len(text) < minLiteralLen {
 			return nil, false, false

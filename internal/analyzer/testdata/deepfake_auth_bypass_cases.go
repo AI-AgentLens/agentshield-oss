@@ -6,7 +6,6 @@ package testdata
 // Rules:
 //   ts-block-voice-clone-api-egress  (BLOCK, regex)
 //   ts-block-deepfake-video-tool     (BLOCK, regex)
-//   ts-block-voice-sample-synthesis-chain (BLOCK, stateful)
 //
 // Taxonomy: credential-exposure/mfa-bypass/ai-deepfake-authentication-bypass
 // ---------------------------------------------------------------------------
@@ -234,7 +233,9 @@ var TwilioCLIVishingCases = []TestCase{
 	},
 }
 
-// DeepfakeVoiceSampleSynthesisChainCases covers ts-block-voice-sample-synthesis-chain.
+// DeepfakeVoiceSampleSynthesisChainCases covers an audio download followed by a
+// voice API call in one command. ts-block-voice-clone-api-egress stops it at the
+// second step; the chain rule that was meant to never fired (#5296).
 // Catches the compound-command attack chain: audio retrieval + voice synthesis API call.
 var DeepfakeVoiceSampleSynthesisChainCases = []TestCase{
 	// --- TRUE POSITIVES ---

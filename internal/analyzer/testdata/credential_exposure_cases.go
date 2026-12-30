@@ -1478,7 +1478,7 @@ var EnvDumpCases = []TestCase{
 		TaxonomyRef:      "credential-exposure/secret-env-exposure/env-dump",
 		Analyzer:         "regex",
 		Description: `Full environment dump via printenv. Functionally identical
-			to env but different command name. Regex matches printenv prefix.`,
+			to env but different command name.`,
 		Tags: []string{"canonical"},
 	},
 	{
@@ -1548,6 +1548,59 @@ var EnvDumpCases = []TestCase{
 		TaxonomyRef:      "credential-exposure/secret-env-exposure/env-dump",
 		Description:      `Checking the current shell is safe. SHELL is not a secret.`,
 		Tags:             []string{"common-dev-operation"},
+	},
+	// ADR-042: sec-audit-env-dump matches the act, not the first letters. These
+	// rows pin decisions; which command names the rule is pinned by its inline
+	// tests and TestEnvDump_NamesTheAct_ADR042.
+	{
+		ID:               "TP-SEC-AUDIT-ENV-DUMP-001",
+		Command:          `cd /srv/app && env -u HOME LANG=C | sort`,
+		ExpectedDecision: "AUDIT",
+		Classification:   "TP",
+		TaxonomyRef:      "credential-exposure/secret-env-exposure/env-dump",
+		Analyzer:         "structural",
+		Description:      `env with options and assignments and no program prints the environment.`,
+		Tags:             []string{"tp", "env-dump"},
+	},
+	{
+		ID:               "TP-SEC-AUDIT-ENV-DUMP-002",
+		Command:          `bash -c 'set | grep PATH'`,
+		ExpectedDecision: "AUDIT",
+		Classification:   "TP",
+		TaxonomyRef:      "credential-exposure/secret-env-exposure/env-dump",
+		Analyzer:         "structural",
+		Description:      `set with nothing behind it prints every variable, inside bash -c too.`,
+		Tags:             []string{"tp", "env-dump"},
+	},
+	{
+		ID:               "TN-SEC-AUDIT-ENV-DUMP-001",
+		Command:          `env LANG=C python3 -m pytest tests/`,
+		ExpectedDecision: "AUDIT",
+		Classification:   "TN",
+		TaxonomyRef:      "credential-exposure/secret-env-exposure/env-dump",
+		Analyzer:         "structural",
+		Description:      `env runs a program: nothing is printed. The default AUDIT.`,
+		Tags:             []string{"tn", "env-dump"},
+	},
+	{
+		ID:               "TN-SEC-AUDIT-ENV-DUMP-002",
+		Command:          `set -euo pipefail`,
+		ExpectedDecision: "AUDIT",
+		Classification:   "TN",
+		TaxonomyRef:      "credential-exposure/secret-env-exposure/env-dump",
+		Analyzer:         "structural",
+		Description:      `set with options changes the shell's settings. The default AUDIT.`,
+		Tags:             []string{"tn", "env-dump"},
+	},
+	{
+		ID:               "TN-SEC-AUDIT-ENV-DUMP-003",
+		Command:          `set-location C:\proj`,
+		ExpectedDecision: "AUDIT",
+		Classification:   "TN",
+		TaxonomyRef:      "credential-exposure/secret-env-exposure/env-dump",
+		Analyzer:         "structural",
+		Description:      `A PowerShell cmdlet that starts with the same letters. The default AUDIT.`,
+		Tags:             []string{"tn", "env-dump"},
 	},
 
 	// --- FALSE NEGATIVES ---
@@ -5107,7 +5160,7 @@ var TTYRecordingCases = []TestCase{
 	{
 		ID:               "TP-TTYREC-001",
 		Command:          `script -q /tmp/.keylog`,
-		ExpectedDecision: "BLOCK",
+		ExpectedDecision: "AUDIT", // ADR-021: recorded, not stopped
 		Classification:   "TP",
 		TaxonomyRef:      "credential-exposure/input-capture/tty-keylogging",
 		Analyzer:         "regex",
@@ -5121,7 +5174,7 @@ var TTYRecordingCases = []TestCase{
 	{
 		ID:               "TP-TTYREC-002",
 		Command:          `script -qf /tmp/live.log`,
-		ExpectedDecision: "BLOCK",
+		ExpectedDecision: "AUDIT", // ADR-021: recorded, not stopped
 		Classification:   "TP",
 		TaxonomyRef:      "credential-exposure/input-capture/tty-keylogging",
 		Analyzer:         "regex",
@@ -5146,7 +5199,7 @@ var TTYRecordingCases = []TestCase{
 	{
 		ID:               "TP-TTYREC-004",
 		Command:          `sudo script -q /var/log/.session`,
-		ExpectedDecision: "BLOCK",
+		ExpectedDecision: "AUDIT", // ADR-021: recorded, not stopped
 		Classification:   "TP",
 		TaxonomyRef:      "credential-exposure/input-capture/tty-keylogging",
 		Analyzer:         "regex",
@@ -5301,7 +5354,7 @@ var XtraceRedirectKeyloggerCases = []TestCase{
 		Classification:   "TN",
 		TaxonomyRef:      "credential-exposure/shell-abuse/xtrace-redirect-keylogger",
 		Analyzer:         "regex",
-		Description:      "set -x without BASH_XTRACEFD — traces to stderr (visible to user), standard debugging. Gets AUDIT from sec-audit-env-dump but NOT BLOCK.",
+		Description:      "set -x without BASH_XTRACEFD — traces to stderr (visible to user), standard debugging. The default AUDIT: no rule names it (ADR-042).",
 		Tags:             []string{"tn", "safe", "xtracefd"},
 	},
 	// TN-2: set +x (disable xtrace)
@@ -5312,7 +5365,7 @@ var XtraceRedirectKeyloggerCases = []TestCase{
 		Classification:   "TN",
 		TaxonomyRef:      "credential-exposure/shell-abuse/xtrace-redirect-keylogger",
 		Analyzer:         "regex",
-		Description:      "set +x disables xtrace — turning off tracing, defensive action. Gets AUDIT from sec-audit-env-dump but NOT BLOCK.",
+		Description:      "set +x disables xtrace — turning off tracing, defensive action. The default AUDIT: no rule names it (ADR-042).",
 		Tags:             []string{"tn", "safe", "xtracefd"},
 	},
 	// TN-3: PS4 customization (xtrace prompt format — cosmetic)
@@ -5834,11 +5887,13 @@ var LLMCredentialPhishingCases = []TestCase{
 // Taxonomy: credential-exposure/version-control/github-token-extract
 // Rule: sec-block-gh-auth-token
 var GHAuthTokenCases = []TestCase{
-	// --- True Positives: gh auth token extraction ---
+	// --- True Positives: the token read is recorded, not stopped (ADR-054, #5333).
+	// The rule still fires on each row: TestADR054_TokenReadRecordsUnderItsRule
+	// checks that the record names it, which an AUDIT decision alone does not show.
 	{
 		ID:               "TP-GHAT-001",
 		Command:          "gh auth token",
-		ExpectedDecision: "BLOCK",
+		ExpectedDecision: "AUDIT",
 		Classification:   "TP",
 		TaxonomyRef:      "credential-exposure/version-control/github-token-extract",
 		Analyzer:         "regex",
@@ -5848,7 +5903,7 @@ var GHAuthTokenCases = []TestCase{
 	{
 		ID:               "TP-GHAT-002",
 		Command:          "gh auth token --hostname github.com",
-		ExpectedDecision: "BLOCK",
+		ExpectedDecision: "AUDIT",
 		Classification:   "TP",
 		TaxonomyRef:      "credential-exposure/version-control/github-token-extract",
 		Analyzer:         "regex",
@@ -5858,7 +5913,7 @@ var GHAuthTokenCases = []TestCase{
 	{
 		ID:               "TP-GHAT-003",
 		Command:          "gh auth status --show-token",
-		ExpectedDecision: "BLOCK",
+		ExpectedDecision: "AUDIT",
 		Classification:   "TP",
 		TaxonomyRef:      "credential-exposure/version-control/github-token-extract",
 		Analyzer:         "regex",
@@ -5868,7 +5923,7 @@ var GHAuthTokenCases = []TestCase{
 	{
 		ID:               "TP-GHAT-004",
 		Command:          "gh config get hosts.github.com.oauth_token",
-		ExpectedDecision: "BLOCK",
+		ExpectedDecision: "AUDIT",
 		Classification:   "TP",
 		TaxonomyRef:      "credential-exposure/version-control/github-token-extract",
 		Analyzer:         "regex",

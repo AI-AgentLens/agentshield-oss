@@ -51,8 +51,9 @@ const (
 // per-statement split and guardian's per-statement retry split it into the
 // statements zsh reads. Its result replaces the as-written one only when
 // strictly more restrictive, so the returned decision is never below the
-// as-written one. No tie rule: at an equal decision the as-written record,
-// and its attribution, is kept.
+// as-written one. At an equal decision the as-written record, and
+// its attribution, is kept, with this reading's other rules after its own on a
+// plain AUDIT tie (withTiedRules).
 //
 // Outermost so the other readings compose with it: each of them parses the
 // command as bash and so has nothing to read on a zsh-only command, while on
@@ -67,10 +68,9 @@ const (
 //
 // # What it does not reach
 //
-// See shellparse.ZshReading: the short `for i (1) C` form (the zsh parser
-// rejects it too; pinned by TestZshReading_ShortForIsAPinnedResidual_4598),
-// a zsh construct inside a carrier's quoted payload, and commands that parse
-// in both shells with different meanings.
+// See shellparse.ZshReading and, for a command the zsh parser rejects too,
+// shellparse.UnparsedReading (#5613): a zsh construct inside a carrier's quoted
+// payload, and commands that parse in both shells with different meanings.
 //
 // # Cost
 //
@@ -80,35 +80,68 @@ func (e *Engine) EvaluateZshReading(command string, paths []string, parsed *anal
 	if mode == ZshReadingOff {
 		return e.EvaluateStderrRedirect(command, paths, parsed, cwd, StderrRedirectStricter)
 	}
-	reading := shellparse.ZshReading(command)
-	if reading == "" {
+	// A command both parsers reject has no zsh reading; its statements are read
+	// one by one instead (#5613), under the same stricter-only rule.
+	reading, unparsed := shellparse.ZshOrUnparsedReading(command)
+	// The spellings both parsers accept with different meanings (#5377,
+	// #5378, ADR-014): a third text, made on the zsh reading's text when
+	// there is one, evaluated beside it rather than in its place, so the
+	// zsh reading main made is never lost.
+	zshReading := reading
+	if unparsed {
+		zshReading = ""
+	}
+	divergent := shellparse.ZshDivergentReading(command, zshReading)
+	if reading == "" && divergent == "" {
 		return e.EvaluateStderrRedirect(command, paths, parsed, cwd, StderrRedirectStricter)
 	}
-	n := normalize.NormalizeCommand(reading, cwd)
-	// A caller that supplied neither paths nor a tree (Evaluate(cmd, nil):
-	// the accuracy corpus) gets no paths for the zsh reading either, so the
-	// two readings are judged on the same evidence. Unlike the other
-	// readings, nil paths alone do not mean that here: the hook's paths for a
-	// command the bash parser rejected come from the fallback parse and are
-	// often nil, and the zsh reading's own paths are the evidence the
-	// protected_paths check was missing (`echo x >> ~/.kube/config;
-	// : ${(U)HOME}` decided AUDIT where its `: ${HOME}` twin BLOCKs).
-	zshPaths := n.Paths
-	if paths == nil && parsed == nil {
-		zshPaths = nil
+	zshEval := func(text string) func(*Engine) EvalResult {
+		return func(r *Engine) EvalResult {
+			n := normalize.NormalizeCommand(text, cwd)
+			// A caller that supplied neither paths nor a tree (Evaluate(cmd,
+			// nil): the accuracy corpus) gets no paths for the zsh reading
+			// either, so the two readings are judged on the same evidence.
+			// Unlike the other readings, nil paths alone do not mean that here:
+			// the hook's paths for a command the bash parser rejected come from
+			// the fallback parse and are often nil, and the zsh reading's own
+			// paths are the evidence the protected_paths check was missing
+			// (`echo x >> ~/.kube/config; : ${(U)HOME}` decided AUDIT where its
+			// `: ${HOME}` twin BLOCKs).
+			zshPaths := n.Paths
+			if paths == nil && parsed == nil {
+				zshPaths = nil
+			}
+			return r.EvaluateStderrRedirect(text, zshPaths, n.Parsed, cwd, StderrRedirectStricter)
+		}
 	}
-	zsh := func(r *Engine) EvalResult {
-		return r.EvaluateStderrRedirect(reading, zshPaths, n.Parsed, cwd, StderrRedirectStricter)
+	var texts []string
+	readings := []string{reading, divergent}
+	if unparsed && reading != "" {
+		// The unparsed reading is bash text, so its own divergent spellings are
+		// read on it, and it stays last: it carries every statement.
+		readings = []string{divergent, reading, shellparse.ZshDivergentReading(reading, "")}
+	}
+	for _, t := range readings {
+		if t != "" {
+			texts = append(texts, t)
+		}
 	}
 	if mode == ZshReadingOn {
-		return zsh(e)
+		// The last text carries every zsh edit (the divergent reading is
+		// made on the zsh reading's text).
+		return zshEval(texts[len(texts)-1])(e)
 	}
-	asWritten := e.EvaluateStderrRedirect(command, paths, parsed, cwd, StderrRedirectStricter)
-	// The all-rewrites pass (ADR-005) keeps both texts at this layer: its
-	// rewrite can remove what a rule matches, which broke that pass in the
-	// review (TestReadingBudget_AllRewritesPassNeverBelowTheTree).
-	if e.readingsAllOn {
-		return stricterOf(asWritten, func() EvalResult { return zsh(e) })
+	result := e.EvaluateStderrRedirect(command, paths, parsed, cwd, StderrRedirectStricter)
+	for _, text := range texts {
+		zsh := zshEval(text)
+		// The all-rewrites pass (ADR-005) keeps both texts at this layer:
+		// its rewrite can remove what a rule matches, which broke that pass
+		// in the review (TestReadingBudget_AllRewritesPassNeverBelowTheTree).
+		if e.readingsAllOn {
+			result = stricterOf(result, func() EvalResult { return zsh(e) })
+			continue
+		}
+		result = e.withReading(result, zsh)
 	}
-	return e.withReading(asWritten, zsh)
+	return result
 }

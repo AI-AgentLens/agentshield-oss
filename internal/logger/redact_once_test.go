@@ -23,7 +23,7 @@ import (
 func legacyLogLinked(l *AuditLogger, event AuditEvent) (*ChainLink, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	release := lockFile(l.lockFd)
+	release, _ := lockFile(l.lockFd)
 	defer release()
 	note, degraded := l.LockUnavailableNote()
 	if degraded {

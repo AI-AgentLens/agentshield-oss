@@ -71,6 +71,23 @@ func TestRuleSchema_StaysInSyncWithGoTypes(t *testing.T) {
 	}
 }
 
+// TestRuleSchema_ActionBlock: the table above does not see through the inlined
+// StructuralMatch, so the keys of an action block are compared with the list
+// its decoder accepts.
+func TestRuleSchema_ActionBlock(t *testing.T) {
+	props := extractSchemaProperties(t, loadSchema(t), []string{"$defs", "action_block"})
+	var keys []string
+	for key := range actionBlockKeys() {
+		keys = append(keys, key)
+	}
+	if only := setDifference(props, keys); len(only) > 0 {
+		t.Errorf("schema-only keys: %v", sorted(only))
+	}
+	if only := setDifference(keys, props); len(only) > 0 {
+		t.Errorf("keys the schema does not list: %v", sorted(only))
+	}
+}
+
 // TestRuleSchema_TopLevelIncludesDisableRules locks in that disable_rules is
 // schema-visible — the FP-triage feature is the kind of thing a Reddit user
 // discovers via VS Code intellisense, so it must be schema-documented.

@@ -237,7 +237,9 @@ func TestHeredocBodiesUnquotedDelimiterLeavesExpansionsLive(t *testing.T) {
 	t.Run("command substitution stays live and unredacted", func(t *testing.T) {
 		cmd := "cat > f.txt <<EOF\n$(rm -rf /)\nEOF"
 		items, redacted := HeredocBodies(cmd)
-		if !containsAll(redacted, "$(rm -rf /)") {
+		// No literal body text but the delimiter line: since #5399 nothing is
+		// redacted and the no-op sentinel comes back, which keeps it live too.
+		if redacted != "" && !containsAll(redacted, "$(rm -rf /)") {
 			t.Errorf("live command substitution was redacted away: %q", redacted)
 		}
 		for _, it := range items {

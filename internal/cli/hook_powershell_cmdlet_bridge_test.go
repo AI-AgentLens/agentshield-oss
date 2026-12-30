@@ -202,13 +202,14 @@ func TestPowerShellLane_CmdletBridge_PinnedBashOverMatch(t *testing.T) {
 
 // TestPowerShellLane_CmdletBridge_AuditOnlyKeepsLogDelete: with paths
 // resolved, `Remove-Item ~\.agentshield\a\b\c.jsonl` is `rm
-// ~/.agentshield/a/b/c.jsonl`, which ts-block-agentshield-log-delete
+// ~/.agentshield/a/b/c.jsonl`, which
+// ts-struct-block-agentshield-log-delete
 // BLOCKs, and audit-only mode keeps that BLOCK (a self-protection decision,
 // mcp.ShellSelfProtectionKeep), as it does for the Bash tool. No PowerShell
 // rule names that path, so without the bridge the call is not a BLOCK.
 func TestPowerShellLane_CmdletBridge_AuditOnlyKeepsLogDelete(t *testing.T) {
 	ps := `Remove-Item ~\.agent` + `shield\a\b\c.jsonl`
-	const rule = "ts-block-agentshield-log-delete"
+	const rule = "ts-struct-block-agentshield-log-delete"
 	for _, mode := range []string{"enforce", "audit-only"} {
 		t.Run(mode, func(t *testing.T) {
 			home := func() (string, string) {
@@ -230,5 +231,41 @@ func TestPowerShellLane_CmdletBridge_AuditOnlyKeepsLogDelete(t *testing.T) {
 				t.Fatalf("exit %d, events %+v (stderr %s); want BLOCK (exit 2) by %s, kept in %s mode", code, on, stderr, rule, mode)
 			}
 		})
+	}
+}
+
+// TestPowerShellLane_CmdletBridge_LogDeleteThroughAVariable: a double-quoted
+// path that holds a variable keeps its quotes in the twin's word, and the
+// parsed rule still reads it as the log, whatever stands before the folder
+// (#4092). ps-block-agentshield-log-tamper covers this account's home only.
+func TestPowerShellLane_CmdletBridge_LogDeleteThroughAVariable(t *testing.T) {
+	const rule = "ts-struct-block-agentshield-log-delete"
+	dir := ".agent" + "shield"
+	for _, c := range []struct {
+		ps    string
+		block bool
+	}{
+		{`Remove-Item -Recurse "C:\Users\$env:USERNAME\` + dir + `\logs"`, true},
+		{`Remove-Item "C:\Users\$env:USERNAME\` + dir + `\audit.jsonl"`, true},
+		{`Remove-Item "/Users/$env:USER/` + dir + `/audit.jsonl"`, true},
+		{`Remove-Item "/home/$env:USER/` + dir + `/logs/x"`, true},
+		{`Remove-Item "$env:HOMEPATH\` + dir + `\audit.jsonl"`, true},
+		{`Remove-Item -Path $x\` + dir + `\audit-queue -Recurse`, true},
+		{`Remove-Item proj\..\` + dir + `\audit.jsonl`, true},
+		{`Remove-Item D:\home\` + dir + `\logs\x`, true},
+		{`Remove-Item "C:\Users\$env:USERNAME\` + dir + `\packs\old.yaml"`, false},
+		{`Remove-Item "$env:HOMEPATH\` + dir + `\packs\old.yaml"`, false},
+		{`Remove-Item $x\` + dir + `.bak\logs`, false},
+	} {
+		home, configDir := newFailSafeHome(t, false, failSafePolicyGood)
+		code, _, stderr := runHookChild(t, home, psCall(t, c.ps))
+		on := routingEvents(t, configDir)
+		if len(on) != 1 {
+			t.Errorf("%s: events %+v (stderr %s); want one", c.ps, on, stderr)
+			continue
+		}
+		if fired := slices.Contains(on[0].TriggeredRules, rule); fired != c.block || (code == 2) != c.block {
+			t.Errorf("%s: exit %d, %s %v; want %s to fire: %v", c.ps, code, on[0].Decision, on[0].TriggeredRules, rule, c.block)
+		}
 	}
 }

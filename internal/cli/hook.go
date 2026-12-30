@@ -615,6 +615,19 @@ func readShellShaped(cmdStr, cwd, source, sessionID string, notes []logger.Note,
 		})
 	}
 
+	// The same for a pack file or folder that did not load (#4809). The detail
+	// has paths only: a parse error can quote the file (#4805). A pack switched
+	// off with its `_` name is not missing.
+	var missing []string
+	for _, fp := range failedPacks {
+		if fp.Enabled {
+			missing = append(missing, fp.Path)
+		}
+	}
+	if len(missing) > 0 {
+		event.Notes = append(event.Notes, rulesNotLoadedNote(missing))
+	}
+
 	write := func(event *logger.AuditEvent) {
 		noteLockUnavailable(event, auditLogger)
 
@@ -1105,11 +1118,12 @@ func readToolCall(toolName string, rawToolInput json.RawMessage, source, session
 	// layer that cannot be read degrades this ruleset like a broken MCP pack.
 	// #5001: policy.yaml's disable_rules switch tool-call rules off, and on a
 	// managed host the local list is ignored, as readShellShaped ignores it.
-	shellPolicy, ppWarnings := toolCallShellPolicy(cfg, managedIgnoresLocalDisables)
+	shellPolicy, ppWarnings, ppMissing := toolCallShellPolicy(cfg, managedIgnoresLocalDisables)
 	for _, w := range ppWarnings {
 		fmt.Fprintf(os.Stderr, "[AgentShield] warning: %s\n", w)
 	}
 	loaded.Warnings = append(loaded.Warnings, ppWarnings...)
+	loaded.Missing = append(loaded.Missing, ppMissing...)
 
 	// The MCP path had no fail-closed boundary (adversarial review of #3622,
 	// 2026-09-02): the config error was discarded, and a corrupt MCP policy or
@@ -1126,6 +1140,10 @@ func readToolCall(toolName string, rawToolInput json.RawMessage, source, session
 			return reading(result, "managed", emitMCPFailClosedBlock)
 		}
 		fmt.Fprintf(os.Stderr, "[AgentShield] warning: MCP ruleset degraded (%s) — evaluated against what loaded (fail-safe default, not enforced as configured)\n", degraded)
+		// #5654: the record says it too, or it reads as a full evaluation.
+		if missing := mcpRulesetMissing(cfgErr, loaded); len(missing) > 0 {
+			eventNotes = append(eventNotes, rulesNotLoadedNote(missing))
+		}
 	}
 
 	// Enforce mode (""): the verdict is computed as enforce mode computes it,

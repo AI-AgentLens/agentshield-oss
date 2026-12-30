@@ -115,7 +115,8 @@ structural:
   # --- Pipe analysis ---
   has_pipe: true                      # command contains a pipe operator
   pipe_to: ["sh", "bash", "python3"] # RHS of pipe is one of these executables
-  pipe_from: ["curl", "wget"]        # LHS of pipe is one of these executables
+  pipe_to_runs_stdin: true           # the pipe_to interpreter's program is its stdin, not a script file
+  pipe_from: ["curl", "wget"]        # LHS of pipe is one of these executables, connected to pipe_to
 
   # --- Modifiers ---
   negate: false                       # if true, finding fires when NO match (for ALLOW overrides)

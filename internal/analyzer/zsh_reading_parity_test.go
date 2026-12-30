@@ -30,17 +30,15 @@ import (
 // claim. Hook path, as the issue measured it (NormalizeCommand +
 // EvaluateWithParsed).
 //
-// Not swept: the short `for i (1) C` form, which the zsh parser rejects too;
-// TestZshReading_ShortForIsAPinnedResidual_4598 (internal/policy) pins it.
+// The columns after anonymous-function are forms mvdan.cc/sh rejects in both
+// dialects (#5613). They are read by shellparse.UnparsedReading, not by a zsh
+// reading. broken-last-line is bash's own twin: bash runs the first line, then
+// reports the error.
 //
-// maxLeaks is the residue beyond the control, and every leak in it must be a
-// command the zsh parser (mvdan.cc/sh v3.14.1 LangZsh) rejects, so there is
-// no reading to evaluate: the test fails on any leak that has one. Measured at
-// the fix, all 15 are one shape: a declaration builtin (`declare`, `export`,
-// `local`, `readonly`, `let`) as the last statement of a brace group with no
-// separator, `{ export X=$(...) }`. zsh 5.9 runs it; the dialect rejects it
-// ("reached EOF without matching `{` with `}`"), so the command decides as
-// written, as on main. Closing it is a parser change, not this reading.
+// maxLeaks is the residue beyond the control. It was 8 and 7 for the brace group
+// and the anonymous function until #5613: a declaration builtin as the last
+// statement of a brace group with no separator (`{ export X=$(...) }`), which
+// the dialect rejects and zsh 5.9 runs.
 var zshReadingColumns = []struct {
 	name             string
 	maxLeaks         int
@@ -52,12 +50,27 @@ var zshReadingColumns = []struct {
 	{"parameter-flags-suffix", 0,
 		func(c string) string { return c + "; : ${(U)HOME}" },
 		func(c string) string { return c + "; : ${HOME}" }},
-	{"brace-group-no-separator", 8,
+	{"brace-group-no-separator", 0,
 		func(c string) string { return "{ " + c + " }" },
 		func(c string) string { return "{ " + c + "; }" }},
-	{"anonymous-function", 7,
+	{"anonymous-function", 0,
 		func(c string) string { return "() { " + c + " }" },
 		func(c string) string { return "{ " + c + "; }" }},
+	{"repeat-do-prefix", 0,
+		func(c string) string { return "repeat 1 do :; done; " + c },
+		func(c string) string { return ": ${HOME}; " + c }},
+	{"brace-if-prefix", 0,
+		func(c string) string { return "if [[ -n x ]] { : }; " + c },
+		func(c string) string { return ": ${HOME}; " + c }},
+	{"short-for-body", 0,
+		func(c string) string { return "for i (1) " + c },
+		func(c string) string { return "for i in 1; do " + c + "; done" }},
+	{"always-body", 0,
+		func(c string) string { return "{ " + c + " } always { : }" },
+		func(c string) string { return "{ " + c + "; }" }},
+	{"broken-last-line", 0,
+		func(c string) string { return c + "\n)" },
+		func(c string) string { return c }},
 }
 
 func TestZshReadingParity(t *testing.T) {

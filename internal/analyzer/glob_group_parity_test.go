@@ -2,6 +2,7 @@ package analyzer_test
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -19,15 +20,23 @@ import (
 // in a heredoc, the shapes the issue reported.
 func TestGlobGroupParity(t *testing.T) {
 	t.Parallel()
-	// 1,264/2,028 leaked on main (34 to ALLOW); 140 at this fix (2 to ALLOW).
-	// The residual is the one TestQuotedBraceItemParity documents: every
-	// probe whose plain spelling only the path check, a dataflow rule or a
-	// shell-builtin read rule BLOCKs. Those read the parsed words, where the
-	// group is still unresolved; #5433 tracks giving them the resolved text
-	// as a reading layer. The 2 ALLOWs are the bash extglob spellings of a
-	// key file no text rule names (TP-SEC-BLOCK-SSH-KEY-FILE-READ-001).
+	// 1,264/2,028 leaked on main (34 to ALLOW); 140 at #5416 (2 to ALLOW):
+	// every probe whose plain spelling only the path check, a dataflow rule
+	// or a shell-builtin read rule BLOCKs, because those read the parsed
+	// words, where the group was unresolved. 0 since #5433's reading layer
+	// (policy.EvaluateGroupWordList), which evaluates the command again with
+	// each group rewritten into its word list.
 	// Ratchet DOWN as they are fixed; never up without recording why.
-	const maxLeaks = 140
+	maxLeaks := 0
+	if runtime.GOOS == "windows" {
+		// The dry run interprets nothing on Windows (#5364). Elsewhere it
+		// recovers the script of the `zsh <<'EOF'` and `bash <<'EOF'`
+		// carriers, and #5433's reading judges the recovered text; on
+		// Windows those rows stay where they were before #5433 (the path
+		// check never sees the resolved group). Measured in CI on #5488:
+		// 48 of 1,924, every one a heredoc-carrier row, none to ALLOW.
+		maxLeaks = 48
+	}
 
 	rank := map[string]int{"ALLOW": 0, "AUDIT": 1, "REQUIRE_APPROVAL": 2, "BLOCK": 3}
 	engine, baseline := blockingBaseline(t)

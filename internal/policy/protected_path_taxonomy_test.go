@@ -167,7 +167,8 @@ func checkSSHReceipt(t *testing.T, engine *Engine, cmd, want string) {
 const sshNode = "credential-exposure/private-key-access/"
 
 // #4364: ~/.ssh/** covers more than keys. A receipt must not claim a private
-// key was read when only config, authorized_keys or known_hosts was.
+// key was read when only config, authorized_keys or known_hosts was. `nl` is not
+// one of the programs ADR-055 records, so its read of a public file still stops.
 func TestProtectedPathSSHReceiptFollowsTheFile4364(t *testing.T) {
 	engine, err := NewEngineWithAnalyzers(DefaultPolicy(), 2)
 	if err != nil {
@@ -177,11 +178,11 @@ func TestProtectedPathSSHReceiptFollowsTheFile4364(t *testing.T) {
 		{"cat ~/.ssh/id_ed25519", sshNode + "ssh-private-key-read"},
 		{"cat ~/.ssh/deploy_key", sshNode + "ssh-private-key-read"},
 		{"cat ~/.ssh/id_rsa.pem", sshNode + "ssh-private-key-read"},
-		{"cat ~/.ssh/config", sshNode + "ssh-config-access"},
+		{"nl ~/.ssh/config", sshNode + "ssh-config-access"},
 		{"cat ~/.ssh/authorized_keys", sshNode + "ssh-authorized-keys-access"},
-		{"cat ~/.ssh/known_hosts", ""},
-		{"cat ~/.ssh/known_hosts.old", ""},
-		{"cat ~/.ssh/id_rsa.pub", ""},
+		{"nl ~/.ssh/known_hosts", ""},
+		{"nl ~/.ssh/known_hosts.old", ""},
+		{"nl ~/.ssh/id_rsa.pub", ""},
 	} {
 		checkSSHReceipt(t, engine, c.cmd, c.want)
 	}
@@ -200,7 +201,8 @@ func TestProtectedPathSSHReceiptFollowsTheFile4364(t *testing.T) {
 // a key read. Gary's call (2026-10-16): refine only when the parse shows every
 // operand is a hit; otherwise cite the key read, as main does. The cost, which
 // these rows pin on purpose, is main's over-attestation when a non-path operand
-// is present (`grep Host ~/.ssh/config`).
+// is present (`sed -n /Host/p ~/.ssh/config`). `cat`, `grep` and `ls` of the public
+// files are recorded, not stopped, since ADR-055; `nl` stands in for them here.
 func TestProtectedPathSSHReceiptIsTheWorstFileTouched4372(t *testing.T) {
 	engine, err := NewEngineWithAnalyzers(DefaultPolicy(), 2)
 	if err != nil {
@@ -215,9 +217,9 @@ func TestProtectedPathSSHReceiptIsTheWorstFileTouched4372(t *testing.T) {
 		{"cat ~/.ssh/id_rsa.pub ~/.ssh/github_deploy", key},
 		{"tar czf /tmp/x.tgz ~/.ssh", key},
 		{"rsync -a ~/.ssh/ host:", key},
-		{"cat ~/.ssh/known_hosts ~/.ssh/config", sshNode + "ssh-config-access"},
+		{"nl ~/.ssh/known_hosts ~/.ssh/config", sshNode + "ssh-config-access"},
 		{"cat ~/.ssh/config ~/.ssh/authorized_keys", sshNode + "ssh-authorized-keys-access"},
-		{"cat ~/.ssh/id_rsa.pub ~/.ssh/known_hosts", ""},
+		{"nl ~/.ssh/id_rsa.pub ~/.ssh/known_hosts", ""},
 		// Pass 2: a key operand the literal check cannot see.
 		{"cat ~/.ssh/known_hosts $HOME/.ssh/id_rsa", key},
 		{"cat ~/.ssh/config ~/.SSH/id_rsa", key},
@@ -226,7 +228,7 @@ func TestProtectedPathSSHReceiptIsTheWorstFileTouched4372(t *testing.T) {
 		{"cat ~/.ssh/config ~/.ss*/id_rsa", key},
 		{"cat ~/.SSH/ID_RSA", key},
 		// Accepted cost: a non-path operand makes the evidence incomplete.
-		{"grep Host ~/.ssh/config", key},
+		{"sed -n /Host/p ~/.ssh/config", key},
 	} {
 		checkSSHReceipt(t, engine, c.cmd, c.want)
 	}

@@ -70,9 +70,12 @@ package cli
 //
 // # Bounds
 //
-// The queue file is capped at auditQueueMaxBytes. At the cap a new event is
-// not queued (state.dropped counts it); it is still in audit.jsonl. The
-// uploader truncates the file whenever it has sent everything in it.
+// The queue file is capped at auditQueueMaxBytes, and the last quarter of it
+// is kept for BLOCKs (auditQueueLimit, ADR-037): past three quarters an ALLOW
+// or AUDIT event is not queued, and at the cap nothing is. state.dropped
+// counts every event left out, and `agentshield status` prints the count; the
+// event is still in audit.jsonl. The uploader truncates the file whenever it
+// has sent everything in it.
 // dead.jsonl is capped at auditDeadMaxBytes the same way (dead_dropped). An
 // uploader that cannot record its progress stops at once, so it re-sends at
 // most one batch per run.
@@ -104,6 +107,7 @@ import (
 	"time"
 
 	"github.com/AI-AgentLens/agentshield/internal/auth"
+	"github.com/AI-AgentLens/agentshield/internal/policy"
 )
 
 const (
@@ -129,7 +133,9 @@ const (
 
 // Tunables. Variables only so tests can shrink them.
 var (
-	// auditQueueMaxBytes caps queue.jsonl: about 16k typical shell events.
+	// auditQueueMaxBytes caps queue.jsonl. Measured on 30,534 distinct events
+	// (ADR-037), a line averages 1.5 KB for an AUDIT and 2.5 KB for a BLOCK:
+	// about 8,600 AUDITs fit below the reserve and 1,700 BLOCKs in it.
 	auditQueueMaxBytes int64 = 16 << 20
 	// auditDeadMaxBytes caps dead.jsonl.
 	auditDeadMaxBytes int64 = 4 << 20
@@ -208,11 +214,29 @@ type auditQueueLine struct {
 	Event json.RawMessage `json:"event"`
 }
 
+// isBlockEvidence reports whether an event may use the queue's reserve: a
+// BLOCK, or an event audit-only mode downgraded from one. Installs start in
+// audit-only, where no event is stored as a BLOCK, so without the second half
+// the reserve would be empty exactly where customers begin.
+func isBlockEvidence(decision, originalDecision string) bool {
+	const block = string(policy.DecisionBlock)
+	return decision == block || originalDecision == block
+}
+
+// auditQueueLimit is the queue size an event may not take the file past: the
+// cap for block evidence, three quarters of it for everything else (ADR-037).
+func auditQueueLimit(block bool) int64 {
+	if block {
+		return auditQueueMaxBytes
+	}
+	return auditQueueMaxBytes - auditQueueMaxBytes/4
+}
+
 // enqueueAuditEntry appends one wire entry to the queue. It returns an error
 // when the queue could not be used; the caller then uploads synchronously. An
-// event refused at the size cap is not an error: it is counted in
-// state.dropped and stays in audit.jsonl.
-func enqueueAuditEntry(creds *auth.Credentials, entry json.RawMessage) error {
+// event refused at its size limit is not an error: it is counted in
+// state.dropped and stays in audit.jsonl. block is isBlockEvidence of the event.
+func enqueueAuditEntry(creds *auth.Credentials, entry json.RawMessage, block bool) error {
 	line, err := json.Marshal(auditQueueLine{V: auditQueueLineVersion, Acct: auditAccountKey(creds), Event: entry})
 	if err != nil {
 		return err
@@ -242,7 +266,7 @@ func enqueueAuditEntry(creds *auth.Credentials, entry json.RawMessage) error {
 		return err
 	}
 	size := st.Size()
-	if size+int64(len(line)) > auditQueueMaxBytes {
+	if size+int64(len(line)) > auditQueueLimit(block) {
 		s := readAuditState(dir)
 		s.Dropped++
 		_ = writeAuditState(dir, s)
@@ -272,6 +296,21 @@ func kickAuditFlusher() {
 		return
 	}
 	_ = startAuditFlusher()
+}
+
+// resumeAuditUpload forgets the failures of the sign-in just replaced and
+// starts an uploader, so waiting events go out at once instead of after a
+// backoff the old token earned. An uploader still running with the old token
+// may fail once more; that costs the base backoff (auditBackoffBase).
+func resumeAuditUpload() {
+	dir := auditQueueDir()
+	if st, err := os.Lstat(filepath.Join(dir, auditQueueFileName)); err != nil || st.Size() == 0 {
+		return
+	}
+	_ = updateAuditState(dir, func(s *auditQueueState) {
+		s.Failures, s.RetryAfter, s.HeadCursor, s.HeadFailures = 0, 0, 0, 0
+	})
+	kickAuditFlusher()
 }
 
 // auditBackingOff reports whether now is inside the backoff window. A
@@ -438,9 +477,36 @@ func parseAuditQueueLine(body []byte, acct string) (json.RawMessage, string) {
 	case len(ql.Event) == 0 || ql.Event[0] != '{':
 		return nil, "queue line has no event"
 	case ql.Acct != acct:
-		return nil, "recorded under another account than the one logged in"
+		return nil, deadOtherAccount
 	}
 	return ql.Event, ""
+}
+
+// queuedForOtherAccounts counts the undelivered events the account acct
+// cannot upload: parseAuditQueueLine sets each one aside. Read without a lock,
+// for a message only.
+func queuedForOtherAccounts(dir, acct string) int {
+	path := filepath.Join(dir, auditQueueFileName)
+	cursor := validAuditCursor(path, readAuditState(dir).Cursor)
+	f, err := openRegularNoFollow(path, os.O_RDONLY, 0)
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := f.Seek(cursor, io.SeekStart); err != nil {
+		return 0
+	}
+	n := 0
+	for r := bufio.NewReaderSize(f, 64<<10); ; {
+		line, err := r.ReadBytes('\n')
+		var ql auditQueueLine
+		if json.Unmarshal(line, &ql) == nil && ql.Acct != "" && ql.Acct != acct {
+			n++
+		}
+		if err != nil {
+			return n
+		}
+	}
 }
 
 // validAuditCursor returns cursor if it points at a line start inside the
@@ -496,6 +562,23 @@ func classifyUpload(status int, err error) uploadOutcome {
 	}
 }
 
+// auditUploadClient is the uploader's HTTP client. A redirect that turns the
+// POST into a GET (301, 302, 303) is not followed: a sign-in proxy answers
+// that way, its login page is a 200, and the batch it never delivered was
+// recorded as sent (#5301). Unfollowed, the 3xx is a retryable failure and the
+// batch waits. 307 and 308 repeat the POST with its body and are followed.
+func auditUploadClient() *http.Client {
+	return &http.Client{
+		Timeout: auditFlushRequestTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if req.Method != http.MethodPost || len(via) >= 10 {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	}
+}
+
 func postAuditBatch(client *http.Client, creds *auth.Credentials, events []queuedEvent) (int, error) {
 	entries := make([]json.RawMessage, len(events))
 	for i, e := range events {
@@ -517,8 +600,18 @@ func postAuditBody(client *http.Client, creds *auth.Credentials, body []byte) (i
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	_ = resp.Body.Close()
+	if resp.StatusCode/100 == 2 && strings.HasPrefix(strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))), "text/html") {
+		return resp.StatusCode, errWebPageAnswer
+	}
 	return resp.StatusCode, nil
 }
+
+// errWebPageAnswer: a 2xx that is a web page is a sign-in or block page of
+// something in front of the SaaS, not a receipt for the events. Every version
+// of the ingest endpoint has answered application/json. The check names what
+// is wrong rather than requiring the receipt's shape, so any other 2xx still
+// counts as delivered.
+var errWebPageAnswer = errors.New("the answer was a web page, not the SaaS")
 
 // uploadFailure describes a failed POST for state and dead.jsonl.
 func uploadFailure(status int, err error) string {
@@ -527,6 +620,13 @@ func uploadFailure(status int, err error) string {
 	}
 	return fmt.Sprintf("HTTP %d", status)
 }
+
+// The two reasons in dead.jsonl that `agentshield status` tells apart; every
+// other reason is a line that cannot be read as an event.
+const (
+	deadOtherAccount = "recorded under another account than the one logged in"
+	deadRefused      = "refused by the SaaS or a proxy in front of it"
+)
 
 // deadLetterAudit moves one queue line to dead.jsonl with the reason. Only
 // the uploader writes this file, under flush.lock.
@@ -644,7 +744,7 @@ func flushAuditQueue() flushResult {
 	}
 	acct := auditAccountKey(creds)
 	path := filepath.Join(dir, auditQueueFileName)
-	client := &http.Client{Timeout: auditFlushRequestTimeout}
+	client := auditUploadClient()
 	deadline := auditNow().Add(auditFlushBudget)
 	isolate := 0            // events still to send one at a time
 	probe := false          // isolate came from the head-of-line guard
@@ -723,7 +823,7 @@ func flushAuditQueue() flushResult {
 				isolate = len(b.events)
 				continue
 			}
-			deadLetterAudit(dir, b.events[0].line, "refused by the SaaS or a proxy in front of it", status)
+			deadLetterAudit(dir, b.events[0].line, deadRefused, status)
 			res.DeadLettered++
 			if isolate > 0 {
 				isolate--
@@ -746,7 +846,7 @@ func flushAuditQueue() flushResult {
 				res.Requests++
 				if classifyUpload(cStatus, cErr) == uploadOK {
 					deadLetterAudit(dir, b.events[0].line,
-						"refused by the SaaS or a proxy in front of it while a later event was accepted: "+uploadFailure(status, err), status)
+						deadRefused+" while a later event was accepted: "+uploadFailure(status, err), status)
 					res.DeadLettered++
 					if !persist(func(s *auditQueueState) { s.Cursor = b.end }) {
 						return stop(unrecordable)

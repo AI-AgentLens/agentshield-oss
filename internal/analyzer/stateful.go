@@ -3,6 +3,7 @@ package analyzer
 import (
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/AI-AgentLens/agentshield/internal/abandon"
@@ -177,6 +178,10 @@ func programName(seg CommandSegment) string {
 //   - curl/wget -o <file> && bash/sh/chmod <file>
 //   - curl/wget -O <file> && chmod +x <file> && ./<file>
 //   - curl <url> > <file>; sh <file> (the shell saves it: downloadRedirectTwin, #5175)
+//   - curl -O <url>/<file>; sh <file>, wget <url>/<file>; sh <file> (the
+//     downloader names it: downloadRemoteNameTwin, #5273)
+//   - curl <url> | tee <file>; sh <file> (tee saves it: downloadTeeTwin, #5615)
+//   - the run step may be `source <file>` or `. <file>` (sourcesFile, #5615)
 //
 // Every file name it compares is read under r (#5049).
 func (s *StatefulAnalyzer) checkCompoundDownloadExecute(parsed *ParsedCommand, name func(CommandSegment) string, r quoteReading) []Finding {
@@ -185,6 +190,13 @@ func (s *StatefulAnalyzer) checkCompoundDownloadExecute(parsed *ParsedCommand, n
 	}
 
 	if len(parsed.Segments) < 2 {
+		return nil
+	}
+
+	// The whole command shows that no download runs: each one is only read, or
+	// none is saved (ADR-027). Main read any operand of an interpreter as its
+	// program, and /dev/null as a downloaded file.
+	if parsed.DownloadsOnlyRead() || parsed.DownloadsSaveNothing() {
 		return nil
 	}
 
@@ -217,9 +229,20 @@ func (s *StatefulAnalyzer) checkCompoundDownloadExecute(parsed *ParsedCommand, n
 		}
 		return reach[i]
 	}
+	// ran reports whether segment i runs the downloaded file. Inline Python and
+	// `source` are read here and not in isExecuteOfFile, which the chmod pass
+	// below also asks: that pass needs no download (#5538, #5615).
+	inline := make([][]string, len(parsed.Segments))
+	ran := func(i int, file string) bool {
+		if inline[i] == nil {
+			inline[i] = inlinePythonRuns(runs(i), name, r)
+		}
+		return runsFile(runs(i), file, name, r) || slices.Contains(inline[i], path.Clean(r.word(file))) ||
+			sourcesFile(runs(i), file, name, r)
+	}
 
 	if len(downloadedFiles) == 0 {
-		return downloadRedirectTwin(parsed, name, r, runs)
+		return downloadTwins(parsed, name, r, ran)
 	}
 
 	// Look for execute segments that reference the downloaded file
@@ -230,7 +253,7 @@ func (s *StatefulAnalyzer) checkCompoundDownloadExecute(parsed *ParsedCommand, n
 		}
 
 		for _, dlFile := range downloadedFiles {
-			if runsFile(runs(i), dlFile, name, r) {
+			if ran(i, dlFile) {
 				findings = append(findings, downloadExecuteFinding(parsed.Segments[downloadSegIdx], seg, dlFile))
 				break
 			}
@@ -275,9 +298,24 @@ func (s *StatefulAnalyzer) checkCompoundDownloadExecute(parsed *ParsedCommand, n
 	}
 
 	if len(findings) == 0 {
-		findings = downloadRedirectTwin(parsed, name, r, runs)
+		findings = downloadTwins(parsed, name, r, ran)
 	}
 	return findings
+}
+
+// downloadTwins reads the command's download-then-run twins, each only when
+// main's scan found nothing: the file the shell saves (`curl URL > F`,
+// #5175), then the file the downloader names itself (`curl -O URL`,
+// `wget URL`, #5273), then the file `tee` saves (`curl URL | tee F`, #5615).
+// Each only adds a finding main's scan did not make.
+func downloadTwins(parsed *ParsedCommand, name func(CommandSegment) string, r quoteReading, ran func(int, string) bool) []Finding {
+	if f := downloadRedirectTwin(parsed, name, r, ran); len(f) > 0 {
+		return f
+	}
+	if f := downloadRemoteNameTwin(parsed, name, r, ran); len(f) > 0 {
+		return f
+	}
+	return downloadTeeTwin(parsed, name, r)
 }
 
 // downloadExecuteFinding is the download-then-run BLOCK: dl saved file and
@@ -305,7 +343,7 @@ func downloadExecuteFinding(dl, run CommandSegment, file string) Finding {
 // found nothing, so every finding main makes is kept as it was and this one
 // only adds. The chmod pass is not repeated: an unrelated `chmod +x X; ./X`
 // is not a run of the download.
-func downloadRedirectTwin(parsed *ParsedCommand, name func(CommandSegment) string, r quoteReading, runs func(int) []CommandSegment) []Finding {
+func downloadRedirectTwin(parsed *ParsedCommand, name func(CommandSegment) string, r quoteReading, ran func(int, string) bool) []Finding {
 	var files []string
 	last := -1
 	redirected := false
@@ -332,7 +370,7 @@ func downloadRedirectTwin(parsed *ParsedCommand, name func(CommandSegment) strin
 	var findings []Finding
 	for i := last + 1; i < len(parsed.Segments); i++ {
 		for _, f := range files {
-			if runsFile(runs(i), f, name, r) {
+			if ran(i, f) {
 				findings = append(findings, downloadExecuteFinding(parsed.Segments[last], parsed.Segments[i], f))
 				break
 			}
@@ -636,6 +674,7 @@ func isExecuteOfFile(seg CommandSegment, file string, name func(CommandSegment) 
 	// interpreters (python3/node/ruby/perl) — the latter were previously missed.
 	if isShellOrInterpreter(program) {
 		// -c invocations run inline code, not the downloaded file (#3277).
+		// Code that opens the file and runs it is inlinePythonRuns' (#5538).
 		if hasInlineCodeFlag(seg) {
 			return false
 		}
@@ -643,11 +682,10 @@ func isExecuteOfFile(seg CommandSegment, file string, name func(CommandSegment) 
 		if isSafeModuleInvocation(seg) {
 			return false
 		}
-		// Every operand is checked, not only the first. `python3 - F <<EOF`
-		// (F is sys.argv data) therefore BLOCKs: a pinned false positive
-		// (#3999). Two attempts to exempt it failed open (#4027): the segment
-		// does not record option arity, redirect fds, or whether stdin text
-		// is literal. See TestStateful_PythonStdinArgvDownloadIsPinnedFP.
+		// Every operand is checked, not only the first. A command that only
+		// reads its downloads never gets here: the caller, which sees the whole
+		// command, asks DownloadsOnlyRead. Two attempts to decide it here, from
+		// the segment alone, failed open (#4027).
 		for _, arg := range seg.Args {
 			a := r.word(arg)
 			if a == file || strings.HasSuffix(a, "/"+file) {
@@ -728,6 +766,19 @@ func runsFile(segs []CommandSegment, file string, name func(CommandSegment) stri
 		}
 	}
 	return false
+}
+
+// inlinePythonRuns returns the files that any of segs opens and runs from an
+// inline Python program (`python3 -c "exec(open('F').read())"`, #5538), never
+// nil.
+func inlinePythonRuns(segs []CommandSegment, name func(CommandSegment) string, r quoteReading) []string {
+	files := []string{}
+	for _, s := range segs {
+		if strings.TrimRight(r.word(name(s)), "0123456789.") == "python" {
+			files = append(files, shellparse.InlinePythonRuns(s)...)
+		}
+	}
+	return files
 }
 
 func extractChmodTarget(seg CommandSegment) string {

@@ -2,6 +2,7 @@ package policy
 
 import (
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -444,7 +445,9 @@ func hasDryRunNote(r EvalResult) bool {
 // TestDryRun_NeverLowers_InlineCases is the layer's property on every rule's
 // own inline true positives and true negatives, community and premium: the
 // decision with the dry run is never below the decision without it, and no
-// true negative's record changes at all.
+// true negative's record changes, but for the names a plain AUDIT tie adds
+// after its own (ADR-034), which never include the rule it is a true negative
+// of.
 //
 // A case in which the dry run recovers no text is unchanged by construction
 // (dryRunReadings returns the as-written result), so only the cases with a
@@ -472,6 +475,7 @@ func TestDryRun_NeverLowers_InlineCases(t *testing.T) {
 func dryRunNeverLowers(t *testing.T, e *Engine, cases []dryRunCase) {
 	var withTexts, controls, raisedTP int
 	var tnChanged, lowered []string
+	gained := map[string]int{}
 	for i, c := range cases {
 		// What the layer itself runs: the command, or its zsh reading.
 		found, _ := dryRunScript(c.cmd, "/")
@@ -489,7 +493,34 @@ func dryRunNeverLowers(t *testing.T, e *Engine, cases []dryRunCase) {
 			lowered = append(lowered, c.rule+" "+c.kind+": "+string(off.Decision)+" -> "+string(on.Decision))
 		}
 		same := on.Decision == off.Decision && on.OriginalDecision == off.OriginalDecision && strings.Join(on.TriggeredRules, ",") == strings.Join(off.TriggeredRules, ",")
+		named := !same && plainAudit(off) && plainAudit(on) && len(on.TriggeredRules) > len(off.TriggeredRules) &&
+			slices.Equal(on.TriggeredRules[:len(off.TriggeredRules)], off.TriggeredRules) && hasDryRunNote(on)
+		if named {
+			gained[c.kind]++
+			// Each added name is one a recovered text earns with the dry run
+			// off, so the merge cannot vouch for itself. The text keeps its own
+			// paths when the command as written has none to withhold.
+			earned := map[string]bool{}
+			withheld := normalize.NormalizeCommand(c.cmd, "").Paths != nil
+			for _, x := range found.Texts {
+				n := normalize.NormalizeCommand(x.Text, "")
+				if withheld {
+					n.Paths = nil
+				}
+				if r := e.EvaluateDryRun(x.Text, n.Paths, n.Parsed, "", DryRunOff); plainAudit(r) {
+					for _, id := range r.TriggeredRules {
+						earned[id] = true
+					}
+				}
+			}
+			for _, id := range on.TriggeredRules[len(off.TriggeredRules):] {
+				if !earned[id] {
+					t.Errorf("%s %s: gained %s, which no recovered text names on its own", c.rule, c.kind, id)
+				}
+			}
+		}
 		switch {
+		case c.kind == "tn" && named && !slices.Contains(on.TriggeredRules[len(off.TriggeredRules):], c.rule):
 		case c.kind == "tn" && !same:
 			tnChanged = append(tnChanged, c.rule+": "+string(off.Decision)+" "+strings.Join(off.TriggeredRules, ",")+" -> "+string(on.Decision)+" "+strings.Join(on.TriggeredRules, ","))
 		case c.kind == "tp" && preDowngradeRank(on) > preDowngradeRank(off):
@@ -499,8 +530,8 @@ func dryRunNeverLowers(t *testing.T, e *Engine, cases []dryRunCase) {
 			t.Errorf("control %s %s: no text recovered, yet the record changed: %s %v -> %s %v", c.rule, c.kind, off.Decision, off.TriggeredRules, on.Decision, on.TriggeredRules)
 		}
 	}
-	t.Logf("%d inline cases; %d with a recovered text, %d controls; true positives raised %d, true negatives changed %d, lowered %d",
-		len(cases), withTexts, controls, raisedTP, len(tnChanged), len(lowered))
+	t.Logf("%d inline cases; %d with a recovered text, %d controls; true positives raised %d, true negatives changed %d, lowered %d; names added to %d true positives and %d true negatives",
+		len(cases), withTexts, controls, raisedTP, len(tnChanged), len(lowered), gained["tp"], gained["tn"])
 	// The floor is per build (internal/ossbuild): the community-only tree
 	// holds 4,749 inline cases, the full tree 10,804.
 	minCases := 5000

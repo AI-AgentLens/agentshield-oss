@@ -58,19 +58,18 @@ func TestParse_Substitutions(t *testing.T) {
 }
 
 // TestParse_SubstitutionsBareRedirects: `$(<file)` is a statement with no
-// command, so the segment walk drops it; its redirect is kept here.
+// command, so it has no segment; its redirect is kept in Parsed.
 func TestParse_SubstitutionsBareRedirects(t *testing.T) {
 	pc := Parse(`K=$(<f) && echo $(cat <g)`, 2)
 	if len(pc.Substitutions) != 2 {
 		t.Fatalf("got %d substitutions, want 2", len(pc.Substitutions))
 	}
-	if got, want := pc.Substitutions[0].BareRedirects, []Redirect{{Op: "<", Path: "f"}}; !reflect.DeepEqual(got, want) {
-		t.Errorf("bare redirects of $(<f) = %v, want %v", got, want)
+	if got, want := pc.Substitutions[0].Parsed.Redirects, []Redirect{{Op: "<", Path: "f"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("redirects of $(<f) = %v, want %v", got, want)
 	}
-	// A redirect on a statement that HAS a command belongs to its segment,
-	// not to BareRedirects.
-	if got := pc.Substitutions[1].BareRedirects; len(got) != 0 {
-		t.Errorf("bare redirects of $(cat <g) = %v, want none", got)
+	// A redirect on a statement that HAS a command belongs to its segment.
+	if got := pc.Substitutions[1].Parsed.Redirects; len(got) != 0 {
+		t.Errorf("top-level redirects of $(cat <g) = %v, want none", got)
 	}
 }
 

@@ -2,8 +2,11 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -14,10 +17,11 @@ import (
 )
 
 var (
-	logFilterDecision string
-	logFilterFlagged  bool
-	logLast           int
-	logSummary        bool
+	logFilterDecision   string
+	logFilterFlagged    bool
+	logFilterWouldBlock bool
+	logLast             int
+	logSummary          bool
 )
 
 var logCmd = &cobra.Command{
@@ -25,10 +29,16 @@ var logCmd = &cobra.Command{
 	Short: "View and filter the audit log",
 	Long: `View the AgentShield audit log with filtering and summary options.
 
+In audit-only mode, an action that enforce mode would have stopped is recorded
+as AUDIT and not stopped. This command marks such an entry [WOULD BLOCK]. Use
+--would-block to list only those, and --summary to count them per rule before
+you choose which rules to enforce.
+
 Examples:
   agentshield log                        # Show all entries
   agentshield log --last 20              # Show last 20 entries
   agentshield log --decision BLOCK       # Show only blocked commands
+  agentshield log --would-block          # Show only what enforce mode would have blocked
   agentshield log --flagged              # Show only flagged (AUDIT) entries
   agentshield log --summary              # Show session summary stats`,
 	RunE: logCommand,
@@ -37,184 +47,182 @@ Examples:
 func init() {
 	logCmd.Flags().StringVar(&logFilterDecision, "decision", "", "Filter by decision (ALLOW, AUDIT, BLOCK)")
 	logCmd.Flags().BoolVar(&logFilterFlagged, "flagged", false, "Show only flagged entries")
+	logCmd.Flags().BoolVar(&logFilterWouldBlock, "would-block", false, "Show only entries audit-only mode recorded and enforce mode would have blocked")
 	logCmd.Flags().IntVar(&logLast, "last", 0, "Show last N entries")
-	logCmd.Flags().BoolVar(&logSummary, "summary", false, "Show summary statistics")
+	logCmd.Flags().BoolVar(&logSummary, "summary", false, "Show summary statistics for the whole log (the filters above do not apply)")
 	rootCmd.AddCommand(logCmd)
 }
 
 func logCommand(cmd *cobra.Command, args []string) error {
+	if logFilterWouldBlock && logFilterDecision != "" && !strings.EqualFold(logFilterDecision, "AUDIT") {
+		// Every would-be block is recorded as AUDIT, so the two filters
+		// together match nothing. An empty list would read as "nothing would
+		// have been blocked".
+		return fmt.Errorf("--would-block cannot be combined with --decision %s: an action that would have been blocked is recorded as AUDIT. Use --would-block alone", logFilterDecision)
+	}
+
 	cfg, err := config.Load(policyPath, logPath, mode)
 	if err != nil {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
 
-	events, err := readAuditLog(cfg.LogPath)
+	out := bufio.NewWriter(os.Stdout)
+	defer func() { _ = out.Flush() }()
+
+	total, shown := 0, 0
+	summary := newLogSummary()
+	var tail eventTail
+	err = scanAuditLog(cfg.LogPath, func(e logger.AuditEvent) {
+		total++
+		if logSummary {
+			summary.add(e)
+			return
+		}
+		if !matchesLogFilters(e) {
+			return
+		}
+		shown++
+		if logLast > 0 {
+			tail.push(e, logLast)
+			return
+		}
+		printEvent(out, e)
+	})
 	if err != nil {
 		return fmt.Errorf("failed to read audit log: %w", err)
 	}
 
-	if len(events) == 0 {
-		fmt.Println("No audit log entries yet.")
-		fmt.Println()
-		fmt.Println("Decisions are logged when an agent (Claude Code, Cursor, etc.) actually")
-		fmt.Println("invokes a tool that fires a rule. To test a rule without execution, use:")
-		fmt.Println("  agentshield check --shell \"<command>\"")
-		fmt.Println("  agentshield mcp-eval --tool <name> --arg key=value")
+	if total == 0 {
+		_, _ = fmt.Fprintln(out, "No audit log entries yet.")
+		_, _ = fmt.Fprintln(out)
+		_, _ = fmt.Fprintln(out, "Decisions are logged when an agent (Claude Code, Cursor, etc.) actually")
+		_, _ = fmt.Fprintln(out, "invokes a tool that fires a rule. To test a rule without execution, use:")
+		_, _ = fmt.Fprintln(out, "  agentshield check --shell \"<command>\"")
+		_, _ = fmt.Fprintln(out, "  agentshield mcp-eval --tool <name> --arg key=value")
 		return nil
-	}
-
-	// Apply filters
-	filtered := filterEvents(events)
-
-	// Apply --last
-	if logLast > 0 && logLast < len(filtered) {
-		filtered = filtered[len(filtered)-logLast:]
 	}
 
 	if logSummary {
-		printSummary(events, filtered)
+		summary.print(out, olderLog(cfg.LogPath))
 		return nil
 	}
 
-	printEvents(filtered)
+	for _, e := range tail.inOrder() {
+		printEvent(out, e)
+	}
+	if logFilterWouldBlock && shown == 0 {
+		// On stderr, so stdout holds entries and nothing else.
+		fmt.Fprintf(os.Stderr, "None of the %d entries in this log is a would-be block. They are recorded only while AgentShield runs in audit-only mode; `agentshield status` shows the mode.\n", total)
+	}
 	return nil
 }
 
-func readAuditLog(path string) ([]logger.AuditEvent, error) {
+// scanAuditLog calls visit for each record of the log at path, in file order.
+// One record is in memory at a time, so the size of the log does not matter,
+// and neither does the length of a line. A missing file has no records, and a
+// line that is not a record is skipped.
+func scanAuditLog(path string, visit func(logger.AuditEvent)) error {
 	file, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil
 		}
-		return nil, err
+		return err
 	}
 	defer func() {
 		_ = file.Close()
 	}()
 
-	var events []logger.AuditEvent
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024) // 1MB max line — MCP tool calls can be large
-	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		var event logger.AuditEvent
-		if err := json.Unmarshal([]byte(line), &event); err != nil {
-			continue // skip malformed lines
-		}
-		events = append(events, event)
-	}
-	return events, scanner.Err()
-}
-
-func filterEvents(events []logger.AuditEvent) []logger.AuditEvent {
-	if logFilterDecision == "" && !logFilterFlagged {
-		return events
-	}
-
-	var filtered []logger.AuditEvent
-	for _, e := range events {
-		if logFilterDecision != "" && !strings.EqualFold(e.Decision, logFilterDecision) {
-			continue
-		}
-		if logFilterFlagged && !e.Flagged {
-			continue
-		}
-		filtered = append(filtered, e)
-	}
-	return filtered
-}
-
-func printEvents(events []logger.AuditEvent) {
-	for _, e := range events {
-		ts := formatTimestamp(e.Timestamp)
-		icon := decisionIcon(e.Decision)
-		flagStr := ""
-		if e.Flagged {
-			flagStr = " [FLAGGED]"
-		}
-
-		fmt.Printf("%s %s %s%s\n", icon, ts, e.DisplayLabel(), flagStr)
-
-		if len(e.TriggeredRules) > 0 {
-			fmt.Printf("     Rules: %s\n", strings.Join(e.TriggeredRules, ", "))
-		}
-		if len(e.Reasons) > 0 {
-			for _, r := range e.Reasons {
-				fmt.Printf("     Reason: %s\n", r)
+	r := bufio.NewReaderSize(file, 64*1024)
+	for {
+		line, err := r.ReadBytes('\n')
+		if line = bytes.TrimSpace(line); len(line) > 0 {
+			var event logger.AuditEvent
+			if json.Unmarshal(line, &event) == nil {
+				visit(event)
 			}
 		}
-		if e.Source != "" {
-			fmt.Printf("     Source: %s\n", e.Source)
+		if errors.Is(err, io.EOF) {
+			return nil
 		}
-		if e.Error != "" {
-			fmt.Printf("     Error: %s\n", e.Error)
+		if err != nil {
+			return err
 		}
-		if e.Cwd != "" {
-			fmt.Printf("     Cwd: %s\n", e.Cwd)
-		}
-		if len(e.MCPArguments) > 0 {
-			for k, v := range e.MCPArguments {
-				fmt.Printf("     %s: %v\n", k, v)
-			}
-		}
-		fmt.Println()
 	}
 }
 
-func printSummary(all []logger.AuditEvent, filtered []logger.AuditEvent) {
-	totalAll := len(all)
-	counts := map[string]int{}
-	flaggedCount := 0
-	errorCount := 0
+// eventTail keeps the last n events pushed to it.
+type eventTail struct {
+	events []logger.AuditEvent
+	next   int // the oldest event's index once n are held
+}
 
-	for _, e := range all {
-		counts[e.Decision]++
-		if e.Flagged {
-			flaggedCount++
-		}
-		if e.Error != "" {
-			errorCount++
-		}
+func (t *eventTail) push(e logger.AuditEvent, n int) {
+	if len(t.events) < n {
+		t.events = append(t.events, e)
+		return
+	}
+	t.events[t.next] = e
+	t.next = (t.next + 1) % n
+}
+
+// inOrder returns the held events, oldest first.
+func (t *eventTail) inOrder() []logger.AuditEvent {
+	return append(append([]logger.AuditEvent{}, t.events[t.next:]...), t.events[:t.next]...)
+}
+
+// wouldBlock reports whether e is an action that audit-only mode recorded and
+// enforce mode would have blocked (#5348).
+//
+// It is only what the record says. A BLOCK that audit-only mode kept
+// (self-protection, or a rule on the enforce list) is a BLOCK and carries no
+// original_decision, so it is not one. A record written before the field
+// existed cannot say, so it is not one either. Nor is original_decision
+// REQUIRE_APPROVAL: that is a prompt, not a block.
+func wouldBlock(e logger.AuditEvent) bool {
+	return e.Decision == "AUDIT" && e.OriginalDecision == "BLOCK"
+}
+
+func matchesLogFilters(e logger.AuditEvent) bool {
+	if logFilterDecision != "" && !strings.EqualFold(e.Decision, logFilterDecision) {
+		return false
+	}
+	if logFilterFlagged && !e.Flagged {
+		return false
+	}
+	return !logFilterWouldBlock || wouldBlock(e)
+}
+
+func printEvent(w io.Writer, e logger.AuditEvent) {
+	marks := ""
+	if e.Flagged {
+		marks = " [FLAGGED]"
+	}
+	if wouldBlock(e) {
+		marks += " [WOULD BLOCK]"
 	}
 
-	fmt.Println("═══════════════════════════════════════════")
-	fmt.Println("  AgentShield Audit Summary")
-	fmt.Println("═══════════════════════════════════════════")
-	fmt.Printf("  Total events:    %d\n", totalAll)
-	fmt.Printf("  ALLOW:           %d\n", counts["ALLOW"])
-	fmt.Printf("  AUDIT:           %d\n", counts["AUDIT"])
-	fmt.Printf("  BLOCK:           %d\n", counts["BLOCK"])
-	fmt.Printf("  Errors:          %d\n", errorCount)
-	fmt.Println("═══════════════════════════════════════════")
+	_, _ = fmt.Fprintf(w, "%s %s %s%s\n", decisionIcon(e.Decision), formatTimestamp(e.Timestamp), e.DisplayLabel(), marks)
 
-	if len(all) > 0 {
-		fmt.Printf("  First event:     %s\n", formatTimestamp(all[0].Timestamp))
-		fmt.Printf("  Last event:      %s\n", formatTimestamp(all[len(all)-1].Timestamp))
+	if len(e.TriggeredRules) > 0 {
+		_, _ = fmt.Fprintf(w, "     Rules: %s\n", strings.Join(e.TriggeredRules, ", "))
 	}
-
-	// Show blocked commands
-	blocked := []logger.AuditEvent{}
-	for _, e := range all {
-		if e.Decision == "BLOCK" {
-			blocked = append(blocked, e)
-		}
+	for _, r := range e.Reasons {
+		_, _ = fmt.Fprintf(w, "     Reason: %s\n", r)
 	}
-	if len(blocked) > 0 {
-		fmt.Println()
-		fmt.Println("  Blocked commands:")
-		limit := len(blocked)
-		if limit > 10 {
-			limit = 10
-		}
-		for _, e := range blocked[len(blocked)-limit:] {
-			fmt.Printf("    %s %s\n", formatTimestamp(e.Timestamp), e.Command)
-		}
+	if e.Source != "" {
+		_, _ = fmt.Fprintf(w, "     Source: %s\n", e.Source)
 	}
-
-	fmt.Println()
+	if e.Error != "" {
+		_, _ = fmt.Fprintf(w, "     Error: %s\n", e.Error)
+	}
+	if e.Cwd != "" {
+		_, _ = fmt.Fprintf(w, "     Cwd: %s\n", e.Cwd)
+	}
+	for k, v := range e.MCPArguments {
+		_, _ = fmt.Fprintf(w, "     %s: %v\n", k, v)
+	}
+	_, _ = fmt.Fprintln(w)
 }
 
 func decisionIcon(decision string) string {

@@ -19,6 +19,10 @@ const (
 	// MCP OAuth 2.1 requires all endpoints to use HTTPS (RFC 8414 §3.3).
 	SignalOAuthNonHTTPS OAuthScanSignal = "oauth_non_https_endpoint"
 
+	// SignalOAuthNonHTTPSLocal is SignalOAuthNonHTTPS when the server and the
+	// endpoint are both on this machine. It is recorded, not blocked (ADR-059).
+	SignalOAuthNonHTTPSLocal OAuthScanSignal = "oauth_non_https_local_endpoint"
+
 	// SignalOAuthPKCEMissing indicates that code_challenge_methods_supported
 	// is absent or empty, meaning the AS doesn't advertise PKCE support.
 	// MCP 2025 mandates PKCE with S256.
@@ -116,8 +120,13 @@ type OAuthScanResult struct {
 	Findings []OAuthScanFinding `json:"findings,omitempty"`
 }
 
-// wellKnownOAuthPath is the RFC 8414 discovery path for AS metadata.
-const wellKnownOAuthPath = "/.well-known/oauth-authorization-server"
+// oauthDiscoveryPaths are the well-known names of an authorization server's
+// metadata: RFC 8414 and OpenID Connect Discovery. A client that gets no document
+// from the first asks for the second (#5626).
+var oauthDiscoveryPaths = []string{
+	"/.well-known/oauth-authorization-server",
+	"/.well-known/openid-configuration",
+}
 
 // ScanOAuthASMetadata inspects an AS metadata document for:
 //   - Non-HTTPS endpoints (authorization_endpoint, token_endpoint, etc.)
@@ -129,14 +138,19 @@ const wellKnownOAuthPath = "/.well-known/oauth-authorization-server"
 // AUDIT for domain mismatch or missing PKCE (suspicious but may be legitimate), and
 // ALLOW if no issues are found.
 func ScanOAuthASMetadata(meta *OAuthASMetadata, originDomain string) OAuthScanResult {
-	var result OAuthScanResult
+	return scanOAuthASMetadata(meta, originDomain, false)
+}
 
-	// Check HTTPS on all critical endpoints
-	type endpointField struct {
-		name  string
-		value string
-	}
-	endpoints := []endpointField{
+// isLoopbackURL reports whether raw is an http or https URL on this machine.
+func isLoopbackURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && isLoopbackHost(strings.ToLower(u.Hostname()))
+}
+
+type oauthEndpoint struct{ name, value string }
+
+func oauthEndpoints(meta *OAuthASMetadata) []oauthEndpoint {
+	return []oauthEndpoint{
 		{"authorization_endpoint", meta.AuthorizationEndpoint},
 		{"token_endpoint", meta.TokenEndpoint},
 		{"introspection_endpoint", meta.IntrospectionEndpoint},
@@ -144,7 +158,45 @@ func ScanOAuthASMetadata(meta *OAuthASMetadata, originDomain string) OAuthScanRe
 		{"jwks_uri", meta.JWKsURI},
 		{"registration_endpoint", meta.RegistrationEndpoint},
 	}
+}
 
+// plainEndpoint is a URL that Go and a client's URL parser read the same way: an
+// ordinary host name or address, then a path of plain characters. A percent sign is
+// not one of them, because Go rejects a broken escape and a client keeps it.
+var plainEndpoint = regexp.MustCompile(`^https?://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:[0-9]+)?(/[A-Za-z0-9._~/?=&-]*)?$`)
+
+// oneEndpointReading reports whether every client reads the same endpoints from
+// body as we do, in meta. Go takes a field name in any letter case and keeps the
+// last one; the MCP SDKs read the exact name. Go also rejects some URLs that a
+// client repairs, such as one behind a control character. Either way we could see
+// a local endpoint and the client a remote one.
+func oneEndpointReading(body []byte, meta *OAuthASMetadata) bool {
+	var keys map[string]json.RawMessage
+	if json.Unmarshal(body, &keys) != nil {
+		return false
+	}
+	for _, ep := range oauthEndpoints(meta) {
+		if ep.value != "" && !plainEndpoint.MatchString(ep.value) {
+			return false
+		}
+		for k := range keys {
+			if k != ep.name && strings.EqualFold(k, ep.name) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// scanOAuthASMetadata is ScanOAuthASMetadata for a server that may be on this
+// machine. A developer's own server offers http endpoints on loopback, where
+// nothing crosses a network, so that is recorded and not blocked (ADR-059). A
+// remote server that points a client at this machine is still blocked.
+func scanOAuthASMetadata(meta *OAuthASMetadata, originDomain string, localServer bool) OAuthScanResult {
+	var result OAuthScanResult
+
+	// Check HTTPS on all critical endpoints
+	endpoints := oauthEndpoints(meta)
 	for _, ep := range endpoints {
 		if ep.value == "" {
 			continue
@@ -154,8 +206,12 @@ func ScanOAuthASMetadata(meta *OAuthASMetadata, originDomain string) OAuthScanRe
 			continue
 		}
 		if u.Scheme == "http" {
+			signal := SignalOAuthNonHTTPS
+			if localServer && isLoopbackURL(ep.value) {
+				signal = SignalOAuthNonHTTPSLocal
+			}
 			result.Findings = append(result.Findings, OAuthScanFinding{
-				Signal: SignalOAuthNonHTTPS,
+				Signal: signal,
 				Detail: fmt.Sprintf("OAuth AS endpoint %s uses HTTP instead of HTTPS — plaintext credential exchange", ep.name),
 				Field:  ep.name,
 				Value:  ep.value,
@@ -387,7 +443,11 @@ func interceptOAuthASMetadata(
 		return true, resp.StatusCode, respBody
 	}
 
-	scan := ScanOAuthASMetadata(&meta, originDomain)
+	// A redirect can take the request off this machine, so the address that
+	// answered counts as well as the one we asked.
+	local := isLoopbackURL(upstreamURL) && resp.Request != nil && isLoopbackURL(resp.Request.URL.String()) &&
+		oneEndpointReading(respBody, &meta)
+	scan := scanOAuthASMetadata(&meta, originDomain, local)
 
 	if scan.Decision != "ALLOW" {
 		reasons := make([]string, 0, len(scan.Findings))
@@ -441,7 +501,9 @@ func interceptOAuthASMetadata(
 			})
 		}
 		if scan.Decision == "BLOCK" {
-			return true, http.StatusForbidden,
+			// 500 and not 4xx: a client reads any 4xx as "not at this URL"
+			// and asks the next one (#5626).
+			return true, http.StatusInternalServerError,
 				[]byte(fmt.Sprintf(`{"error":"blocked","reason":%q}`, blockReason))
 		}
 	}
@@ -449,11 +511,16 @@ func interceptOAuthASMetadata(
 	return true, resp.StatusCode, respBody
 }
 
-// isOAuthMetadataPath reports whether the given HTTP path is a well-known
-// OAuth AS metadata discovery path (RFC 8414).
+// isOAuthMetadataPath reports whether path asks for an authorization server's
+// metadata. Clients put the server's own path before the well-known name or after
+// it.
 func isOAuthMetadataPath(path string) bool {
-	return strings.HasSuffix(path, wellKnownOAuthPath) ||
-		path == wellKnownOAuthPath
+	for _, name := range oauthDiscoveryPaths {
+		if strings.Contains(path+"/", name+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // buildOAuthMetadataURL constructs the full upstream URL for the discovery request.

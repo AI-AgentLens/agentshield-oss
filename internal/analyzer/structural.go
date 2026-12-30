@@ -3,6 +3,7 @@ package analyzer
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/AI-AgentLens/agentshield/internal/abandon"
@@ -16,6 +17,7 @@ type StructuralAnalyzer struct {
 	maxParseDepth int
 	checks        []StructuralCheck
 	userRules     []StructuralRule // user-defined YAML structural rules
+	actionRules   []ActionRule     // YAML action rules
 }
 
 // StructuralCheck is a single structural detection rule implemented in Go.
@@ -55,9 +57,23 @@ func (a *StructuralAnalyzer) SetUserRules(rules []StructuralRule) {
 	a.userRules = rules
 }
 
+// ActionRule is an `action:` rule (ADR-033): it fires when any of its blocks
+// matches. The blocks are one rule: they carry the same id, decision, reason
+// and node, none is an ALLOW and none negates (policy.compileActionRule).
+type ActionRule []StructuralRule
+
+// SetActionRules attaches the packs' `action:` rules. They are evaluated after
+// the structural rules, by the same matcher.
+func (a *StructuralAnalyzer) SetActionRules(rules []ActionRule) {
+	a.actionRules = rules
+}
+
 func (a *StructuralAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 	if ctx.Parsed == nil {
 		ctx.Parsed = a.Parse(ctx.RawCommand)
+	}
+	if ctx.Recovered {
+		ctx.Parsed = ctx.Parsed.Recovered()
 	}
 	parsed := ctx.Parsed
 
@@ -125,6 +141,65 @@ func (a *StructuralAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 			}
 			findings = append(findings, f)
 		}
+	}
+
+	// 3. Run the YAML action rules (ADR-033) with the same matcher and the
+	// same second evaluations.
+	return append(findings, a.actionFindings(parsed, pv, tw, twv, home, false)...)
+}
+
+// actionFindings are the findings of the action rules about parsed and pv, its
+// program-name view or nil. A rule is one finding however many blocks match.
+// They also read a program under any path (action_program.go). With alone,
+// parsed is one command taken out of a line, so a block that asks about a pipe
+// has no answer and is skipped.
+func (a *StructuralAnalyzer) actionFindings(parsed, pv *ParsedCommand, tw, twv bool, home *homeSpelling, alone bool) []Finding {
+	var findings []Finding
+	var views []actionView
+	if len(a.actionRules) > 0 {
+		views = actionViews(parsed, pv, tw, twv)
+	}
+	for _, blocks := range a.actionRules {
+		// A block that matches outright decides. One that matches only
+		// through a name that waits stands until another block does, in
+		// whatever order the rule lists them.
+		matched, waits := -1, false
+		for b, block := range blocks {
+			abandon.Checkpoint()
+			if alone && (block.HasPipe != nil || len(block.PipeTo) > 0 || len(block.PipeFrom) > 0) {
+				continue
+			}
+			block.wordHome, block.slashGlobs = home, true
+			i := slices.IndexFunc(views, func(v actionView) bool {
+				return matchStructuralRuleHome(v.parsed, block, v.twoWays, home)
+			})
+			if i < 0 {
+				continue
+			}
+			if matched < 0 || !views[i].runtime {
+				matched, waits = b, views[i].runtime
+			}
+			if !waits {
+				break
+			}
+		}
+		if matched < 0 {
+			continue
+		}
+		block := blocks[matched]
+		f := Finding{
+			AnalyzerName: "structural",
+			RuleID:       block.ID,
+			Decision:     block.Decision,
+			Confidence:   block.Confidence,
+			Reason:       block.Reason,
+			TaxonomyRef:  block.Taxonomy,
+		}
+		if f.Confidence == 0 {
+			f.Confidence = 0.85 // as a structural rule
+		}
+		f.waits = waits
+		findings = append(findings, f)
 	}
 
 	return findings
@@ -437,7 +512,7 @@ func pipeToInterpreterFindings(parsed *ParsedCommand) []Finding {
 			_, hasInlineFlag = right.Flags["m"]
 		}
 
-		if isDownload && isPipe && isInterpreter && !hasInlineFlag {
+		if isDownload && isPipe && isInterpreter && !hasInlineFlag && parsed.RunsStdin(i+1) {
 			findings = append(findings, Finding{
 				AnalyzerName: "structural",
 				RuleID:       "st-block-pipe-to-interpreter",

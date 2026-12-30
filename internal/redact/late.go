@@ -47,6 +47,9 @@ import (
 // prescan of every stage 130.8 -> 161.8 ms, RedactArgs there 225 -> 271 ms.
 // Its rules do not each walk the text (see escapedRule.hide): walking it once
 // per rule cost 150 ms more on that last text.
+// stage5322b, best of nine in one run, main then branch, on 128 KiB: Redact on
+// Go source 35.4 -> 35.4 ms and on prose 11.1 -> 11.2 ms; on text that is
+// nothing but the shapes it reads, 17.8 -> 30.5 ms at worst.
 const lateMaxBytes = 256 << 10
 
 var rawLatePatterns = []*regexp.Regexp{
@@ -114,8 +117,9 @@ type lateStage func(string) string
 // shows the `-b monKEY=` main hid. As a later stage it can only replace text
 // #5294's stage left visible (TestLate5306_NeverShowsMoreThanMain). #5322's
 // rules (escaped JSON, := and ?=) are a stage of their own for the same
-// reason (TestLate5322_NeverShowsMoreThanMain).
-var lateStages = []lateStage{stage5294, stage5306, stage5322}
+// reason (TestLate5322_NeverShowsMoreThanMain), and so are the camelCase
+// *Token names and PowerShell's quotes (TestLate5322b_NeverShowsMoreThanMain).
+var lateStages = []lateStage{stage5294, stage5306, stage5322, stage5322b}
 
 // mainLateStages is the late stage as main ran it before #5306. Tests hold
 // the result to it.
@@ -218,12 +222,14 @@ func lateValue(st lateStage, key string, v interface{}) interface{} {
 // lateObject is the late stage for a decoded JSON object the early stage has
 // redacted. A {"name": "Authorization", "value": "<token>"} pair is judged by
 // its name, as the early stage judges such pairs. Then #5322's walk judges a
-// value named by a "key" sibling or by a key above it (lateNamed).
+// value named by a "key" sibling or by a key above it (lateNamed), and a second
+// walk does so for the names and field spellings the first does not read
+// (lateNamedTokens).
 func lateObject(args map[string]interface{}) map[string]interface{} {
 	if args == nil || stringBytes(args, 0) > lateMaxBytes {
 		return args
 	}
-	return lateNamed(lateObjectIn(lateStages, args), "")
+	return lateNamedTokens(lateNamed(lateObjectIn(lateStages, args), ""), "")
 }
 
 func lateObjectIn(stages []lateStage, args map[string]interface{}) map[string]interface{} {

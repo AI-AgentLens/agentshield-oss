@@ -107,8 +107,8 @@ func TestRaisedBlock_LeadsWithItsDecider_5304(t *testing.T) {
 		},
 		{
 			name: "Unicode fold: an audit-severity category before a block one",
-			cmd:  "echo " + "р" + "aste; echo hel" + "​" + "lo",
-			lead: "unicode-zero-width", leadReason: "Zero-width", leadNode: mustUnicodeNode(t, "unicode-zero-width"),
+			cmd:  "echo " + "р" + "aste; echo hel" + "\U000e0041" + "lo",
+			lead: "unicode-tag-char", leadReason: "tag character", // no taxonomy node yet
 			recorded: "unicode-homoglyph-cyrillic", recordedReason: "Cyrillic",
 		},
 	} {
@@ -128,7 +128,7 @@ func TestRaisedBlock_LeadsWithItsDecider_5304(t *testing.T) {
 				if len(r.Reasons) < 2 || !strings.Contains(r.Reasons[0], tc.leadReason) || !strings.Contains(r.Reasons[1], tc.recordedReason) {
 					t.Errorf("reasons %q; want the lead's (%q) first, then the recorded rule's (%q)", r.Reasons, tc.leadReason, tc.recordedReason)
 				}
-				if len(r.TaxonomyRefs) == 0 || r.TaxonomyRefs[0] != tc.leadNode {
+				if tc.leadNode != "" && (len(r.TaxonomyRefs) == 0 || r.TaxonomyRefs[0] != tc.leadNode) {
 					t.Errorf("taxonomy %v; want the lead's node %s first", r.TaxonomyRefs, tc.leadNode)
 				}
 				if tc.recordedNode != "" && !slices.Contains(r.TaxonomyRefs, tc.recordedNode) {
@@ -137,15 +137,6 @@ func TestRaisedBlock_LeadsWithItsDecider_5304(t *testing.T) {
 			})
 		}
 	}
-}
-
-func mustUnicodeNode(t *testing.T, id string) string {
-	t.Helper()
-	n, ok := unicodeTaxonomyRef(id)
-	if !ok {
-		t.Fatalf("no node for %s", id)
-	}
-	return n
 }
 
 // A BLOCK whose record is all deciders keeps main's order: a raise onto a

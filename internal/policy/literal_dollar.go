@@ -54,8 +54,9 @@ const (
 // so it already credits `ssh -i '<home>/Q1$x/../.ssh/k' host`: the reading
 // decides the consumer's AUDIT there, as for the plain spelling.) Its result
 // replaces the as-written one
-// only when strictly more restrictive. No tie rule: at an equal decision the
-// as-written record, and its attribution, is kept (`cat
+// only when strictly more restrictive. At an equal decision the as-written
+// record, and its attribution, is kept, with the reading's other rules after it
+// on a plain AUDIT tie (`cat
 // '<home>/Q1$x/../.ssh/id_rsa'` keeps main's sec-block-ssh-private BLOCK
 // rather than the reading's protected-path one).
 //

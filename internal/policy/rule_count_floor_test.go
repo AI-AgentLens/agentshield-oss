@@ -130,8 +130,10 @@ func TestEmbeddedMCPPacks_RuleCountFloor(t *testing.T) {
 		"mcp-circleci-path-args.yaml":                    9,   // actual: 12
 		"mcp-rsync-transport-override.yaml":              1,   // actual: 2
 		"mcp-atlassian-id-path-redirect.yaml":            5,   // actual: 7
+		"mcp-atlassian-id-path-redirect-2.yaml":          7,   // actual: 9
 		"mcp-server-kubernetes-option-injection.yaml":    3,   // actual: 4
 		"mcp-influxdb-endpoint-override.yaml":            1,   // actual: 1
+		"mcp-jupyter-backend-repoint.yaml":               1,   // actual: 1
 		"mcp-git-ref-shell-injection.yaml":               2,   // actual: 3
 		"mcp-ssh-manager-identifier-injection.yaml":      4,   // actual: 5
 		"mcp-ssh-manager-option-injection.yaml":          2,   // actual: 3

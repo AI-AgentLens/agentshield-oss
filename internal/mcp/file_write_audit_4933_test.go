@@ -287,14 +287,16 @@ func TestFileWriteAudit_4933_CommunityOnly(t *testing.T) {
 }
 
 // TestFileWriteAudit_4933_ShippedRules: exactly the two rules of the decision
-// set audit_on_file_write, and each still loads with it (a key repeated in one
-// YAML mapping is dropped silently). A third rule taking the flag is a new
+// and the two file-write key rules of ADR-049 set audit_on_file_write, and each still loads with it (a key repeated in one
+// YAML mapping is dropped silently). Another rule taking the flag is a new
 // narrowing and fails here until it is added on purpose.
 func TestFileWriteAudit_4933_ShippedRules(t *testing.T) {
 	want := map[string]bool{contentInjectionRule: true}
 	dirs := []string{mcpPacksDir()}
 	if ossbuild.PremiumPacksPresent() {
 		want[contentJailbreakRule] = true
+		want["mcp-llmdf-block-credential-in-prompt-file-write"] = true
+		want["mcp-llmdf-block-credential-in-prompt-shapes-file-write"] = true
 		dirs = append(dirs, premiumMCPPacksDir(), optionalPremiumMCPPacksDir())
 	}
 	var got []string

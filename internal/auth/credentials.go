@@ -1,10 +1,13 @@
 package auth
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/AI-AgentLens/agentshield/internal/logger"
 )
@@ -63,7 +66,11 @@ func Load() (*Credentials, error) {
 	return &creds, nil
 }
 
-// Save writes credentials to ~/.agentshield/credentials.json with 0600 permissions.
+// Save writes credentials to ~/.agentshield/credentials.json with 0600
+// permissions, atomically: a hook that loads them during a re-login reads the
+// old file or the new one. Between a truncate and a write it read none, and a
+// hook with no credentials does not queue its event at all (#5301). A symlink
+// is written through, as Load reads through one.
 func Save(creds *Credentials) error {
 	dir := configDir()
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -75,10 +82,64 @@ func Save(creds *Credentials) error {
 		return fmt.Errorf("marshal credentials: %w", err)
 	}
 
-	if err := os.WriteFile(CredentialsPath(), data, 0600); err != nil {
+	path := CredentialsPath()
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
+	}
+	if err := replaceFile(path, data); err != nil {
 		return fmt.Errorf("write credentials: %w", err)
 	}
 	return nil
+}
+
+// replaceFile writes data to a private temporary file beside path and renames
+// it over path. On any error path is as it was.
+func replaceFile(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), credentialsFile+".tmp-*") // 0600
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	// Windows refuses the rename while a hook has the file open to read it.
+	for try := 0; err == nil; try++ {
+		if err = os.Rename(tmp.Name(), path); err == nil {
+			return nil
+		}
+		if try < 20 {
+			err = nil
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	_ = os.Remove(tmp.Name())
+	return err
+}
+
+// TokenExpiry returns when the token says it expires, and false when it does
+// not say (an API token is not a JWT). It reads the token's own claims and does
+// not verify them, so it is for display only: whether a token still works is
+// the server's answer.
+func (c *Credentials) TokenExpiry() (time.Time, bool) {
+	parts := strings.Split(c.Token, ".")
+	if len(parts) != 3 {
+		return time.Time{}, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return time.Time{}, false
+	}
+	var claims struct {
+		Exp float64 `json:"exp"`
+	}
+	if json.Unmarshal(payload, &claims) != nil || claims.Exp <= 0 || claims.Exp > 1<<40 {
+		return time.Time{}, false
+	}
+	return time.Unix(int64(claims.Exp), 0), true
 }
 
 // Remove deletes the credentials file.

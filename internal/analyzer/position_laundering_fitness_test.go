@@ -59,6 +59,7 @@ func TestPositionExclusionCannotBeLaundered(t *testing.T) {
 	stripped.Rules = make([]policy.Rule, len(pol.Rules))
 	for i, r := range pol.Rules {
 		r.Match.CommandPositionExclude = nil
+		r.Match.ExcludeSearchNeedleOverLiteralInput = false // #5502: a position exclusion held in a key
 		stripped.Rules[i] = r
 	}
 	control, err := policy.NewEngineWithAnalyzers(&stripped, 2)
@@ -178,11 +179,11 @@ func TestPositionExclusionCannotBeLaundered(t *testing.T) {
 
 	rules, probes, skipped, laundered, notPosition, grepUnseen := 0, 0, 0, 0, 0, 0
 	for _, r := range pol.Rules {
-		if len(r.Match.CommandPositionExclude) == 0 || r.Tests == nil {
+		if len(r.Match.PositionLabels()) == 0 || r.Tests == nil {
 			continue
 		}
 		rules++
-		for _, l := range r.Match.CommandPositionExclude {
+		for _, l := range r.Match.PositionLabels() {
 			perLabel[l]++
 		}
 		for _, tp := range r.Tests.TP {

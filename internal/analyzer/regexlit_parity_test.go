@@ -25,6 +25,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/AI-AgentLens/agentshield/internal/analyzer"
 	"github.com/AI-AgentLens/agentshield/internal/analyzer/testdata"
 	"github.com/AI-AgentLens/agentshield/internal/regexlit"
 	"github.com/AI-AgentLens/agentshield/packs"
@@ -46,7 +47,37 @@ type regexLitProbeRule struct {
 	Match struct {
 		CommandRegex        string `yaml:"command_regex"`
 		CommandRegexExclude string `yaml:"command_regex_exclude"`
+		// Action is walked as YAML: the block keys that hold patterns are the
+		// only thing this gate needs from an action rule (ADR-033).
+		Action yaml.Node `yaml:"action"`
 	} `yaml:"match"`
+}
+
+// actionPatterns returns the regexps an action: value compiles to: every
+// args_regex and args_at pattern, as a whole-word pattern.
+func actionPatterns(n *yaml.Node) []string {
+	var out []string
+	if n.Kind != yaml.MappingNode {
+		for _, c := range n.Content {
+			out = append(out, actionPatterns(c)...)
+		}
+		return out
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		value, step := n.Content[i+1], 0
+		switch n.Content[i].Value {
+		case "args_regex":
+			step = 1
+		case "args_at":
+			step = 2 // position, pattern
+		default:
+			continue
+		}
+		for j := step - 1; j < len(value.Content); j += step {
+			out = append(out, analyzer.WholeWordPattern(value.Content[j].Value))
+		}
+	}
+	return out
 }
 
 type regexLitProbePack struct {
@@ -75,7 +106,7 @@ func shippedCommandPatterns(t *testing.T) map[string]string {
 			return
 		}
 		for _, r := range p.Rules {
-			for _, pat := range [...]string{r.Match.CommandRegex, r.Match.CommandRegexExclude} {
+			for _, pat := range append(actionPatterns(&r.Match.Action), r.Match.CommandRegex, r.Match.CommandRegexExclude) {
 				if pat == "" {
 					continue
 				}
@@ -180,6 +211,57 @@ func TestRegexLitParityAgainstCorpus(t *testing.T) {
 	assertProbeNotVacuous(t, "regexlit parity: patterns with a prescan", withPrescan, regexLitPrescanFloor)
 	t.Logf("regexlit parity: %d/%d shipped patterns prescanned (%.1f%%), %d pattern x input verdicts compared",
 		withPrescan, len(patterns), 100*float64(withPrescan)/float64(len(patterns)), compared)
+}
+
+// TestRegexLitParity_ReadsActionPatterns: no shipped rule has an action: block
+// yet, so the gate above says nothing about one. This is its control: the gate
+// must read the patterns of a block and of a list of blocks, and compare them
+// as they are compiled. The inputs are words, because a word is what these
+// patterns are matched against.
+func TestRegexLitParity_ReadsActionPatterns(t *testing.T) {
+	t.Parallel()
+	const pack = `
+rules:
+- id: one-block
+  match:
+    action:
+      executable: [tool]
+      args_regex: ['.*/logins\.json', '(?i)drop table.*']
+- id: a-list
+  match:
+    action:
+    - executable: tool
+      args_at: {1: mcp, 2: 'add(-.*)?'}
+    - {executable: tool, args_any: ['/not/a/pattern']}
+`
+	var p regexLitProbePack
+	if err := yaml.Unmarshal([]byte(pack), &p); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range p.Rules {
+		got = append(got, actionPatterns(&r.Match.Action)...)
+	}
+	want := []string{`\A(?s:.*/logins\.json)\z`, `\A(?s:(?i)drop table.*)\z`, `\A(?s:mcp)\z`, `\A(?s:add(-.*)?)\z`}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("patterns read:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	words := []string{"", "mcp", "xmcp", "add", "add-json", "madd", "DROP TABLE t", "drop table", "a/logins.json", "a/logins.json.bak", "x\n/logins.json"}
+	prescanned := 0
+	for _, pattern := range got {
+		re := regexp.MustCompile(pattern)
+		m := regexlit.NewFromRegexp(re)
+		if m.HasPrescan() {
+			prescanned++
+		}
+		if bad, w, g, ok := firstDivergence(m, re, append(words, corpusInputs(t)...)); !ok {
+			t.Errorf("%s on %q: regexp=%v prescan=%v", pattern, bad, w, g)
+		}
+	}
+	if prescanned != len(got) {
+		t.Errorf("%d of %d patterns have a prescan; the whole-word wrapper must not cost them theirs", prescanned, len(got))
+	}
 }
 
 // TestRegexLitParityGateDetectsUnsound is the negative control required by

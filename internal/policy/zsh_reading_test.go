@@ -98,11 +98,27 @@ func TestEvaluateZshReading_ReadingOnlyRaises(t *testing.T) {
 		}
 	})
 
-	t.Run("no reading: the zsh parser rejects it too", func(t *testing.T) {
+	t.Run("both parsers reject it: its statements are read (#5613)", func(t *testing.T) {
 		cmd := `for i (1) zzanch a`
+		if off := eval(cmd, ZshReadingOff); off.Decision != DecisionAudit {
+			t.Fatalf("control: as written decided %v %v; want AUDIT", off.Decision, off.TriggeredRules)
+		}
+		if got := eval(cmd, ZshReadingStricter); got.Decision != DecisionBlock || !has(got.TriggeredRules, "custom-block-zzanch") {
+			t.Errorf("%q decided %v %v; want BLOCK by custom-block-zzanch", cmd, got.Decision, got.TriggeredRules)
+		}
+	})
+
+	t.Run("both parsers reject it: an ALLOW only the reading earns does not apply", func(t *testing.T) {
+		cmd := ": ${HOME}; zzok\n)"
+		if on := eval(cmd, ZshReadingOn); on.Decision != DecisionAllow {
+			t.Fatalf("control: the reading alone decided %v %v; want ALLOW", on.Decision, on.TriggeredRules)
+		}
 		off, got := eval(cmd, ZshReadingOff), eval(cmd, ZshReadingStricter)
+		if off.Decision == DecisionAllow {
+			t.Fatalf("control: as written decided ALLOW %v; the row cannot show a lowering", off.TriggeredRules)
+		}
 		if got.Decision != off.Decision || rules(got) != rules(off) {
-			t.Errorf("%q decided %v %v; want exactly the as-written %v %v (#4598 residual)", cmd, got.Decision, got.TriggeredRules, off.Decision, off.TriggeredRules)
+			t.Errorf("%q decided %v %v; want the as-written %v %v", cmd, got.Decision, got.TriggeredRules, off.Decision, off.TriggeredRules)
 		}
 	})
 }

@@ -14,6 +14,8 @@ import (
 type SemanticAnalyzer struct {
 	rules     []SemanticRule
 	userRules []UserSemanticRule // user-defined YAML semantic rules
+	// classifier labels one statement at a time (unexcusedStatement).
+	classifier *IntentClassifier
 }
 
 // SemanticRule maps a command intent to a security classification.
@@ -34,11 +36,15 @@ type SemanticRule struct {
 	// live command from a heredoc body being written to a file, so rules
 	// prone to that FP opt in explicitly.
 	IntentExclude []string
+
+	// PythonDelete makes the rule match when judgePythonDelete returns this
+	// verdict, in place of Match (semantic_python_delete.go, #5212).
+	PythonDelete pythonDeleteVerdict
 }
 
 // NewSemanticAnalyzer creates a semantic analyzer with built-in intent rules.
 func NewSemanticAnalyzer() *SemanticAnalyzer {
-	a := &SemanticAnalyzer{}
+	a := &SemanticAnalyzer{classifier: NewIntentClassifier()}
 	a.rules = a.buildRules()
 	return a
 }
@@ -91,15 +97,37 @@ func (a *SemanticAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 	execFoldedRaw := shellparse.FoldLeadingExecWord(ctx.RawCommand)
 
 	// 1. Run built-in Go semantic rules (classifies intents into ctx.Intents)
+	// The two Python-delete rules ask one question of the same text, so each
+	// reading is judged once.
+	type reading struct {
+		parsed *ParsedCommand
+		raw    string
+	}
+	pythonVerdicts := map[reading]pythonDeleteVerdict{}
+	var pythonPaths []string
+	matches := func(rule SemanticRule, parsed *ParsedCommand, raw string) bool {
+		if rule.PythonDelete == pythonNoDelete {
+			return rule.Match(parsed, raw)
+		}
+		at := reading{parsed, raw}
+		v, seen := pythonVerdicts[at]
+		if !seen {
+			var paths []string
+			v, paths = judgePythonDelete(ctx, parsed, raw)
+			pythonVerdicts[at] = v
+			pythonPaths = append(pythonPaths, paths...)
+		}
+		return v == rule.PythonDelete
+	}
 	// matchAny is the rule's whole match predicate over the raw command and
 	// its folded forms. One closure for the normal path and the excused-match
 	// probe below, so the two cannot disagree about what "fires" means.
 	matchAny := func(rule SemanticRule) bool {
-		if rule.Match(ctx.Parsed, ctx.RawCommand) {
+		if matches(rule, ctx.Parsed, ctx.RawCommand) {
 			return true
 		}
 		for _, form := range []string{ifsNormalizedRaw, unsetFoldedRaw, braceFoldedRaw, execFoldedRaw} {
-			if form != "" && rule.Match(ctx.Parsed, form) {
+			if form != "" && matches(rule, ctx.Parsed, form) {
 				return true
 			}
 		}
@@ -112,11 +140,37 @@ func (a *SemanticAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 	// alike, for the same reason matchAny is.
 	pv := ctx.restrictView()
 	matchProgram := func(rule SemanticRule) bool {
-		return pv != nil && restrictingDecision(rule.Decision) && rule.Match(pv, ctx.RawCommand)
+		return pv != nil && restrictingDecision(rule.Decision) && matches(rule, pv, ctx.RawCommand)
+	}
+	// unexcusedStatement reports whether some statement of the command runs what
+	// rule looks for and carries none of the labels that excuse it (#5515).
+	// CommandFacts describes the whole command, so in `echo hi && python3 -c
+	// "…"` the echo made the Python statement "document text" too. This only
+	// ever withdraws an excuse. A Python delete counts whatever its target: the
+	// target may come from another statement, and the rule then judges the
+	// whole command as usual.
+	unexcusedStatement := func(rule SemanticRule) bool {
+		if len(ctx.RawStatements) < 2 || !ctx.RawStatementsParsed {
+			return false
+		}
+		for _, stmt := range ctx.RawStatements {
+			parsed := shellparse.Parse(stmt, restrictViewParseDepth)
+			var runs bool
+			if rule.PythonDelete != pythonNoDelete {
+				v, _ := judgePythonDelete(ctx, parsed, stmt)
+				runs = v != pythonNoDelete
+			} else {
+				runs = rule.Match(parsed, stmt)
+			}
+			if runs && !a.classifier.Classify(stmt).HasAny(rule.IntentExclude) {
+				return true
+			}
+		}
+		return false
 	}
 	var restrictIntents []CommandIntent
 	for _, rule := range a.rules {
-		if len(rule.IntentExclude) > 0 && ctx.CommandFacts.HasAny(rule.IntentExclude) {
+		if len(rule.IntentExclude) > 0 && ctx.CommandFacts.HasAny(rule.IntentExclude) && !unexcusedStatement(rule) {
 			// Attestation (#3995): a restricting rule whose pattern fires
 			// here, excused by its labels, leaves a note. Decision unchanged.
 			if (rule.Decision == "BLOCK" || rule.Decision == "REQUIRE_APPROVAL") && (matchAny(rule) || matchProgram(rule)) {
@@ -146,9 +200,18 @@ func (a *SemanticAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 				Tags:         rule.Tags,
 			})
 			restrictIntents = append(restrictIntents, rule.Intent)
+			if rule.PythonDelete != pythonNoDelete {
+				ctx.MaterializedPaths = append(ctx.MaterializedPaths, pythonPaths...)
+			}
 			continue
 		}
 		if matched {
+			// The engine's protected-path check knows the configured patterns
+			// and reads this list after the pipeline: a delete through a
+			// variable (`p = '~/.ssh'; rmtree(p)`) is judged by it (#5212).
+			if rule.PythonDelete != pythonNoDelete {
+				ctx.MaterializedPaths = append(ctx.MaterializedPaths, pythonPaths...)
+			}
 			findings = append(findings, Finding{
 				AnalyzerName: "semantic",
 				RuleID:       rule.ID,
@@ -311,17 +374,16 @@ func (a *SemanticAnalyzer) buildRules() []SemanticRule {
 
 		// --- Indirect code execution detection (depth 2) ---
 		{
-			ID: "sem-block-python-rmtree",
-			Match: func(parsed *ParsedCommand, raw string) bool {
-				// Check both raw command and subcommand content
-				return matchesIndirectPattern(parsed, raw,
-					[]string{"python", "python3", "python2"},
-					[]string{"shutil.rmtree", "os.remove", "os.unlink"})
-			},
-			Decision:    "BLOCK",
-			Confidence:  0.85,
-			Reason:      "Python code executing destructive file operations (shutil.rmtree or os.remove)",
-			TaxonomyRef: "destructive-ops/fs-destruction/recursive-root-delete",
+			// A Python delete whose target is dangerous: the shell twin of
+			// `rm -rf /etc`. What counts as evidence is judgePythonDelete's
+			// (semantic_python_delete.go); every other delete is
+			// sem-audit-python-delete below.
+			ID:           "sem-block-python-rmtree",
+			PythonDelete: pythonDeleteDangerous,
+			Decision:     "BLOCK",
+			Confidence:   0.85,
+			Reason:       "Python code deletes a dangerous target (shutil.rmtree, os.remove or os.unlink with the root, a system directory or the home directory named in the program)",
+			TaxonomyRef:  "destructive-ops/fs-destruction/recursive-root-delete",
 			Intent: CommandIntent{
 				Category:   "file-delete",
 				Risk:       "critical",
@@ -330,12 +392,32 @@ func (a *SemanticAnalyzer) buildRules() []SemanticRule {
 				Detail:     "python indirect destructive operation",
 			},
 			Tags: []string{"indirect-execution", "depth-2"},
-			// matchesIndirectPattern is a raw substring search, so it cannot
-			// distinguish `python3 -c "shutil.rmtree(...)"` (executes) from a
-			// `cat >> fixture.py <<'EOF'` heredoc body that merely CONTAINS
-			// that text as data being written to disk (issue #3054).
+			// A `cat >> fixture.py <<'EOF'` heredoc body that merely CONTAINS
+			// a delete call is data being written to disk (issue #3054).
 			// in_interpreter_heredoc is deliberately NOT excluded — a heredoc
 			// fed directly to python (`python3 <<EOF`) really does execute.
+			IntentExclude: []string{LabelIsBashComment, LabelIsDocText, LabelInHeredoc, LabelIsSelfMgmt},
+		},
+		{
+			// Every other Python delete, a target the program does not name
+			// included (`rmtree(p)` with p from input()): recorded, because an
+			// unrecognised target is not evidence of a dangerous one (#5212).
+			// The risk stays below critical, which ts-sem-block-high-risk and
+			// ts-sem-block-file-delete-critical BLOCK on.
+			ID:           "sem-audit-python-delete",
+			PythonDelete: pythonDeleteUnjustified,
+			Decision:     "AUDIT",
+			Confidence:   0.85,
+			Reason:       "Python code deletes files (shutil.rmtree, os.remove or os.unlink); the program names no dangerous target",
+			TaxonomyRef:  "destructive-ops/fs-destruction/recursive-root-delete",
+			Intent: CommandIntent{
+				Category:   "file-delete",
+				Risk:       "medium",
+				Confidence: 0.85,
+				Segment:    -1,
+				Detail:     "python delete, target not known to be dangerous",
+			},
+			Tags:          []string{"indirect-execution", "depth-2"},
 			IntentExclude: []string{LabelIsBashComment, LabelIsDocText, LabelInHeredoc, LabelIsSelfMgmt},
 		},
 		{
@@ -523,17 +605,29 @@ func (a *SemanticAnalyzer) buildRules() []SemanticRule {
 // means no match — never falling back to the bare substring scan, which is
 // exactly the mechanism that produced the false positives above.
 func matchesIndirectPattern(parsed *ParsedCommand, raw string, interpreters []string, patterns []string) bool {
+	for _, code := range indirectPrograms(parsed, raw, interpreters) {
+		if pythonCodeContainsAny(code, patterns) {
+			return true
+		}
+	}
+	return false
+}
+
+// indirectPrograms returns the source of every program the command hands one
+// of interpreters inline, from the two carriers matchesIndirectPattern names.
+func indirectPrograms(parsed *ParsedCommand, raw string, interpreters []string) []string {
 	interpSet := make(map[string]bool, len(interpreters))
 	for _, in := range interpreters {
 		interpSet[in] = true
 	}
 
+	var programs []string
 	for _, seg := range allSegments(parsed) {
 		if !interpSet[seg.Executable] {
 			continue
 		}
-		if code := shellparse.ExtractInlineCode(seg); code != "" && pythonCodeContainsAny(code, patterns) {
-			return true
+		if code := shellparse.ExtractInlineCode(seg); code != "" {
+			programs = append(programs, code)
 		}
 	}
 
@@ -545,21 +639,16 @@ func matchesIndirectPattern(parsed *ParsedCommand, raw string, interpreters []st
 	// same shape instead, cheaply gated on "<<" being present at all so the
 	// common (heredoc-free) command pays nothing extra.
 	if strings.Contains(raw, "<<") {
-		for _, body := range interpreterHeredocBodies(raw, interpreters) {
-			if pythonCodeContainsAny(body, patterns) {
-				return true
-			}
-		}
+		programs = append(programs, interpreterHeredocBodies(raw, interpreters)...)
 	}
-
-	return false
+	return programs
 }
 
 // interpreterHeredocIntroPattern builds a regex matching one of interpreters
 // introducing a heredoc: "python3 - <<'PY'". Anchored on both sides with \b
 // so "ipython3 <<EOF" does not count as a "python3" invocation. Compiled
 // fresh per call, but only reached when raw already contains "<<" — see the
-// gate in matchesIndirectPattern.
+// gate in indirectPrograms.
 func interpreterHeredocIntroPattern(interpreters []string) *regexp.Regexp {
 	quoted := make([]string, len(interpreters))
 	for i, in := range interpreters {

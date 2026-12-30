@@ -19,6 +19,16 @@ func CheckDisableAllowed() error {
 	return nil
 }
 
+// CheckSignInChangeAllowed returns an error if managed mode blocks removing
+// this machine's sign-in or replacing it with another account's (#5567).
+// Audit events are uploaded with that sign-in, so either one ends the evidence.
+func CheckSignInChangeAllowed() error {
+	if ManagedHost() {
+		return fmt.Errorf("cannot sign out or change the account in managed mode — contact your IT administrator")
+	}
+	return nil
+}
+
 // CheckManagedRemovalAllowed returns an error when removing AgentShield's hook
 // from Claude Code's machine-wide managed settings
 // (`setup claude-code --remove-managed`) must be refused. It refuses wherever

@@ -108,11 +108,11 @@ var factsReadOnlyCommands = map[string]string{
 // The facts are read twice when factsLexicalReading adds anything (#4830):
 // as the lane wrote them, then with `.`/`..` segments removed, array items
 // in their elements' Paths and a leading `$PWD` read as cwd. The second result is kept only when it is
-// strictly more restrictive (stricterResult), with no tie rule, as the
-// shell's second readings (#4289, #4387, #4540): a tie keeps main's record
-// byte for byte. Every shipped pack rule the reading can newly match
-// (paths_any) is a BLOCK; the one AUDIT it can newly reach is
-// protected-path-consumer, which main records with no rule on that tie too.
+// strictly more restrictive (stricterResult), as the shell's second readings
+// (#4289, #4387, #4540): a tie keeps the first record, and a plain AUDIT tie
+// adds the names only the second has. Every shipped pack rule the reading can
+// newly match (paths_any) is a BLOCK; the one AUDIT it can newly reach is
+// protected-path-consumer.
 func (e *Engine) EvaluateFacts(f facts.Facts, cwd string, opt FactsOptions) EvalResult {
 	home := e.factsHome(opt)
 	r := e.evaluateFactsReading(f, cwd, opt, home)
@@ -120,7 +120,7 @@ func (e *Engine) EvaluateFacts(f facts.Facts, cwd string, opt FactsOptions) Eval
 	if !ok {
 		return r
 	}
-	return stricterResult(r, e.evaluateFactsReading(g, cwd, opt, home))
+	return withTiedNames(stricterResult(r, e.evaluateFactsReading(g, cwd, opt, home)))
 }
 
 // factsHome is the home directory EvaluateFacts reads `~` as: the lane's,

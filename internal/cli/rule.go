@@ -1,12 +1,12 @@
 package cli
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/AI-AgentLens/agentshield/internal/config"
 	"github.com/AI-AgentLens/agentshield/internal/policy"
@@ -198,11 +198,30 @@ func ruleMutate(stdout, stderr io.Writer, ruleID string, op ruleOp) error {
 		_, _ = fmt.Fprintf(stdout, "enforced rule %q: in audit-only mode its BLOCK still blocks\n", ruleID)
 		if pol.IsRuleDisabled(ruleID) {
 			_, _ = fmt.Fprintf(stderr, "note: %q is also in disable_rules, so it never fires; run `agentshield rule allow %s` to switch it back on\n", ruleID, ruleID)
+		} else {
+			noteUselessEnforce(stderr, ruleID)
 		}
 	case ruleOpUnenforce:
 		_, _ = fmt.Fprintf(stdout, "unenforced rule %q: in audit-only mode its BLOCK is recorded as AUDIT\n", ruleID)
 	}
 	return nil
+}
+
+// noteUselessEnforce prints the config warning the policy gives for ruleID on
+// the enforce list, if any: an id no loaded rule has, or a rule that never
+// blocks. Every live surface prints it too, but on the hook's stderr, which
+// most agents hide on an allowed call; the person typing `rule enforce` is the
+// one who can act on it. A policy that does not load is the hook's to report.
+func noteUselessEnforce(stderr io.Writer, ruleID string) {
+	pol, _, err := loadCheckPolicy("")
+	if err != nil {
+		return
+	}
+	for _, w := range pol.ConfigWarnings() {
+		if strings.HasPrefix(w, fmt.Sprintf("enforce_rules lists %q,", ruleID)) {
+			_, _ = fmt.Fprintf(stderr, "note: %s\n", w)
+		}
+	}
 }
 
 func ruleList(stdout io.Writer) error {
@@ -279,13 +298,27 @@ func loadPolicyForEdit(path string) (*policy.Policy, bool, error) {
 	return &pol, hasYAMLComments(data), nil
 }
 
+// policyFileHeader is the comment savePolicyAtomically puts at the top of the
+// policy file, so a curious user opening it sees what generated it.
+const policyFileHeader = "# AgentShield local policy\n" +
+	"# Edit by hand to add custom rules; `agentshield rule disable/allow` updates `disable_rules:`,\n" +
+	"# `agentshield rule enforce/unenforce` updates `enforce_rules:`.\n"
+
+// oldPolicyFileHeader is the header written before enforce_rules existed
+// (#5302). Files that carry it are still on disk.
+const oldPolicyFileHeader = "# AgentShield local policy\n" +
+	"# Edit by hand to add custom rules; `agentshield rule disable/allow` updates `disable_rules:`.\n"
+
 // hasYAMLComments — naive but cheap: a line that, after leading whitespace,
 // starts with `#`. Misses inline comments (`key: val # foo`) but those are
 // preserved differently anyway and the warning is purely informational.
+// The CLI's own header does not count: a rewrite puts it back, so nothing the
+// user wrote is lost (#5348).
 func hasYAMLComments(data []byte) bool {
-	for _, line := range bytes.Split(data, []byte{'\n'}) {
-		trimmed := bytes.TrimLeft(line, " \t")
-		if len(trimmed) > 0 && trimmed[0] == '#' {
+	ours := strings.Split(policyFileHeader+oldPolicyFileHeader, "\n")
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.HasPrefix(strings.TrimLeft(line, " \t"), "#") && !slices.Contains(ours, line) {
 			return true
 		}
 	}
@@ -313,9 +346,7 @@ func savePolicyAtomically(path string, pol *policy.Policy) error {
 		_ = os.Remove(tmpPath) // no-op if Rename succeeded
 	}()
 
-	// Drop a header so a curious user opening this file sees what generated it.
-	header := []byte("# AgentShield local policy\n# Edit by hand to add custom rules; `agentshield rule disable/allow` updates `disable_rules:`,\n# `agentshield rule enforce/unenforce` updates `enforce_rules:`.\n\n")
-	if _, err := tmp.Write(header); err != nil {
+	if _, err := tmp.WriteString(policyFileHeader + "\n"); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("write tmp: %w", err)
 	}

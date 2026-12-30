@@ -145,6 +145,9 @@ func TestCarrierBody_WrappedReadBlocks_5258(t *testing.T) {
 			row{"an option after -c", `bash -c -x 'cat ` + s + `'`, pp, pp},
 			row{"-- after -c", `bash -c -- 'cat ` + s + `'`, pp, pp},
 			row{"a carrier nested with escaped double quotes", `bash -c "sh -c \"cat ` + s + `\""`, pp, pp},
+			// The body of a trap, since #5547.
+			row{"a trap", `trap 'cat ` + s + `' EXIT`, pp, pp},
+			row{"a trap on another signal", `trap "cat ` + s + `" TERM`, pp, pp},
 		)
 	}
 	for _, tc := range rows {
@@ -303,7 +306,6 @@ func TestCarrierBody_Gap_OtherCarriersAreNotRead_5258(t *testing.T) {
 	s := cb5258Secret
 	for _, cmd := range []string{
 		`bash <<< 'cat ` + s + `'`,
-		`trap 'cat ` + s + `' EXIT`,
 		`su - other -c 'cat ` + s + `'`,
 		`echo x | xargs sh -c 'cat ` + s + `'`,
 		`find . -name x -exec sh -c 'cat ` + s + `' \;`,

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/AI-AgentLens/agentshield/internal/analyzer"
 	"github.com/AI-AgentLens/agentshield/internal/analyzer/testdata"
 )
 
@@ -32,14 +33,14 @@ func TestGuardianExemptionsAreStatementScoped(t *testing.T) {
 	}
 	for _, tc := range cases {
 		control, ok := findingByRule(guardianFindings(t, tc.cmd), tc.signal)
-		if !ok || control.Decision != "BLOCK" {
-			t.Fatalf("%s: control: %s did not BLOCK %q", tc.name, tc.signal, tc.cmd)
+		if !ok || control.Decision != proseDecision(tc.signal) {
+			t.Fatalf("%s: control: %s did not decide %s on %q", tc.name, tc.signal, proseDecision(tc.signal), tc.cmd)
 		}
 		for _, p := range launderingPrefixes {
 			t.Run(tc.name+"/"+p.name, func(t *testing.T) {
 				probe := p.text + tc.cmd
-				if f, ok := findingByRule(guardianFindings(t, probe), tc.signal); !ok || f.Decision != "BLOCK" {
-					t.Errorf("%s lost its BLOCK behind %q: %q", tc.signal, p.text, probe)
+				if f, ok := findingByRule(guardianFindings(t, probe), tc.signal); !ok || f.Decision != control.Decision {
+					t.Errorf("%s (%s) lost behind %q: %q", tc.signal, control.Decision, p.text, probe)
 				}
 			})
 		}
@@ -111,15 +112,16 @@ func TestGuardianStatementScopeRefinesTheMatchedStatement(t *testing.T) {
 }
 
 // The ratchet the issue asked for: every corpus command on which a prose
-// signal BLOCKs keeps that BLOCK behind each laundering prefix.
+// signal fires keeps that finding, at the same decision, behind each
+// laundering prefix.
 func TestGuardianStatementScopeCorpusParity(t *testing.T) {
 	structural := shellStructuralIDs()
 	tested, leaked := 0, 0
 	for _, tc := range testdata.AllTestCases() {
-		var want []string
+		var want []analyzer.Finding
 		for _, f := range guardianFindings(t, tc.Command) {
-			if f.Decision == "BLOCK" && !structural[strings.TrimPrefix(f.RuleID, "guardian-")] {
-				want = append(want, f.RuleID)
+			if !structural[strings.TrimPrefix(f.RuleID, "guardian-")] {
+				want = append(want, f)
 			}
 		}
 		if len(want) == 0 {
@@ -128,10 +130,10 @@ func TestGuardianStatementScopeCorpusParity(t *testing.T) {
 		tested++
 		for _, p := range launderingPrefixes {
 			got := guardianFindings(t, p.text+tc.Command)
-			for _, id := range want {
-				if f, ok := findingByRule(got, id); !ok || f.Decision != "BLOCK" {
+			for _, w := range want {
+				if f, ok := findingByRule(got, w.RuleID); !ok || decisionRank(f.Decision) < decisionRank(w.Decision) {
 					leaked++
-					t.Errorf("%s: %s lost its BLOCK behind %q", tc.ID, id, p.text)
+					t.Errorf("%s: %s (%s) lost behind %q", tc.ID, w.RuleID, w.Decision, p.text)
 				}
 			}
 		}
@@ -140,7 +142,7 @@ func TestGuardianStatementScopeCorpusParity(t *testing.T) {
 	// corpus or a dead probe from passing as "0 leaked".
 	const minTested = 27
 	if tested < minTested {
-		t.Fatalf("only %d corpus commands carry a prose BLOCK; want >= %d (vacuous probe?)", tested, minTested)
+		t.Fatalf("only %d corpus commands carry a prose finding; want >= %d (vacuous probe?)", tested, minTested)
 	}
 	t.Logf("statement-scope parity: %d commands x %d prefixes, %d leaked", tested, len(launderingPrefixes), leaked)
 }

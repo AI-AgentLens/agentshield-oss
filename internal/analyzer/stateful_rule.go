@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/AI-AgentLens/agentshield/internal/seqmatch"
@@ -38,7 +39,9 @@ type ChainStepRule struct {
 	ExecutableAny []string // segment executable is one of these
 	FlagsAny      []string // segment has at least one of these flags
 	FlagsNone     []string // segment must NOT have any of these flags
+	RunsStdin     bool     // the segment is an interpreter whose program is its standard input
 	ArgsAny       []string // any positional arg matches glob
+	SubcommandAny []string // the segment's subcommand (`push` in `git push`) is one of these
 
 	// RedirectOpsAny: the segment carries a redirect whose operator is one of
 	// these, as Redirect.Op spells it ("<<<" is a here-string) (#5210).
@@ -58,12 +61,13 @@ type ChainStepRule struct {
 	Operator string // operator connecting to next step: "&&", "||", ";", "|"
 }
 
-// hasFileStepPredicate reports whether step uses one of the #5210 predicates.
+// hasFileStepPredicate reports whether step uses one of the #5210 predicates
+// or SubcommandAny (#5296).
 // Each of them constrains a segment, so a step carrying one is a segment step,
 // never an operator-only step. The checks that decide that keep their own
 // field lists for the older predicates, so no existing rule changes meaning.
 func (s ChainStepRule) hasFileStepPredicate() bool {
-	return len(s.RedirectOpsAny) > 0 || s.StdoutToFile || s.ArgsWrittenFile || s.ExecutableWrittenFile
+	return len(s.SubcommandAny) > 0 || len(s.RedirectOpsAny) > 0 || s.StdoutToFile || s.ArgsWrittenFile || s.ExecutableWrittenFile
 }
 
 // MatchStatefulRule evaluates a stateful rule against the parsed command's
@@ -131,7 +135,7 @@ func matchChain(parsed *ParsedCommand, chain []ChainStepRule, r quoteReading) bo
 			return seqmatch.StepSatisfied
 		}
 
-		if !matchChainStep(seg, step, r) {
+		if !matchChainStep(seg, step, r) || (step.RunsStdin && !parsed.RunsStdin(segIdx)) {
 			return seqmatch.Skip
 		}
 
@@ -188,6 +192,13 @@ func matchChainStep(seg CommandSegment, step ChainStepRule, r quoteReading) bool
 		if !stringInList(seg.Executable, step.ExecutableAny) {
 			return false
 		}
+	}
+
+	// --- SubcommandAny ---
+	if len(step.SubcommandAny) > 0 && !slices.ContainsFunc(step.SubcommandAny, func(want string) bool {
+		return strings.EqualFold(seg.SubCommand, want)
+	}) {
+		return false
 	}
 
 	// --- FlagsAny ---

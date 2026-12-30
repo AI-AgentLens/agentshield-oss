@@ -46,8 +46,10 @@ const (
 // The construction of #3991, #4194, #4289, #4387, #4540 and #4596: the
 // as-written evaluation is untouched, the bare reading is a second evaluation
 // of the rewritten text with its own argv paths and tree, and it replaces the
-// as-written result only when strictly more restrictive. No tie rule, so an
-// equal decision keeps main's record byte for byte.
+// as-written result only when strictly more restrictive. An equal decision
+// keeps the as-written record, and a plain AUDIT tie adds the bare reading's
+// other rules after it (withTiedRules): the word is the program, so the rule
+// it names is one the command earned.
 //
 // Adding the fold to the statement candidates instead was rejected: those
 // candidates also attribute a match to a statement for command_intent_exclude
@@ -94,9 +96,7 @@ const (
 // plain spelling put TestEmittedEscapeParity over budget (#4929); the fix is
 // to compose the fold with the escape-decoding reading, a separate change.
 // A quoted word spliced with `${IFS}` (`;${IFS}"cp" …`) is one multi-part
-// word and is not folded either. With no
-// tie rule, an AUDIT rule matched only by the bare reading is not added to an
-// AUDIT receipt (#4920 items 2 and 3).
+// word and is not folded either.
 //
 // # Cost
 //

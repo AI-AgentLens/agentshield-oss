@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -112,7 +113,12 @@ func braceEquivalenceCorpus(t *testing.T) (*Engine, []string) {
 		if r.Tests == nil {
 			continue
 		}
-		if r.Decision == DecisionBlock {
+		// The two rules that record since ADR-025 stay in the sample, which
+		// is taken by position: without their rows it lands on a command whose
+		// two records already differed before that change (same BLOCK; the
+		// window does not name sec-block-protected-path-cred-regex for
+		// `git add ~/@(.netrc|zzq)` on one line of a long script).
+		if r.Decision == DecisionBlock || r.ID == "ts-block-bidi-override" || r.ID == "ts-block-indirect-injection-llm-format" {
 			tps = append(tps, r.Tests.TP...)
 		}
 		tns = append(tns, r.Tests.TN...)
@@ -175,9 +181,16 @@ func TestBraceWindow_EvasionInsideALongScriptStillBlocks(t *testing.T) {
 // lines below, so main's BLOCK came from the wrong `cat`. The window, one
 // non-blank line around the changed line, does not reach it. Closing the gap
 // later (a wider window, a per-line anchor) should flip this test on purpose.
+//
+// The residual is pinned with the dry run off, at the layer it lives in.
+// Since #5444 (ADR-012) the dry run reads the script this command writes and
+// then runs, so with the dry run on, the command BLOCKs on the read itself.
 func TestBraceWindow_DeclaredResidualPinned(t *testing.T) {
 	e, _ := braceEquivalenceCorpus(t)
 	cmd := "cat > /tmp/x.sh <<'EOF'\necho a\ncat ~/{.docker,zzq}/config.json\nEOF\nbash /tmp/x.sh"
+	withDryRun := evalBrace(e, cmd)
+	e.SetDryRun(false)
+	defer e.SetDryRun(true)
 	windowed := evalBrace(e, cmd)
 	restore := analyzer.SetWholeTextAlternativesForTest(true)
 	whole := evalBrace(e, cmd)
@@ -189,4 +202,78 @@ func TestBraceWindow_DeclaredResidualPinned(t *testing.T) {
 		t.Fatalf("windowed now decides BLOCK %v: the residual is closed; update ADR-007 and this pin", windowed.TriggeredRules)
 	}
 	t.Logf("accepted residual: whole text %s %v, windowed %s %v", whole.Decision, whole.TriggeredRules, windowed.Decision, windowed.TriggeredRules)
+	if runtime.GOOS != "windows" && withDryRun.Decision != DecisionBlock {
+		t.Errorf("with the dry run the written-then-run script decides %s %v; want BLOCK (#5444)", withDryRun.Decision, withDryRun.TriggeredRules)
+	}
+}
+
+// TestSeamWindows_SameResultAsWholeText is the same comparison for a group
+// that spans lines in a script long enough for seam windows (#5417): a BLOCK
+// true positive with one path segment hidden in such a group.
+func TestSeamWindows_SameResultAsWholeText(t *testing.T) {
+	if testing.Short() {
+		t.Skip("evaluates long scripts twice")
+	}
+	e, cmds := braceEquivalenceCorpus(t)
+	filler := strings.Repeat("echo step, then read the next page of the report\n", 45)
+	compared, blocked := 0, 0
+	for i := 0; i < len(cmds) && compared < 12; i++ {
+		loc := braceProbePathRe.FindStringSubmatchIndex(cmds[i])
+		if loc == nil || strings.ContainsAny(cmds[i], "\n{}") {
+			continue
+		}
+		hidden := cmds[i][:loc[2]] + "{" + cmds[i][loc[2]:loc[3]] + ",\n\nzzq}" + cmds[i][loc[3]:]
+		c := "bash <<'EOF'\n" + filler + hidden + "\n" + filler + "EOF"
+		windowed := evalBrace(e, c)
+		restore := analyzer.SetWholeTextAlternativesForTest(true)
+		whole := evalBrace(e, c)
+		restore()
+		if !reflect.DeepEqual(windowed, whole) {
+			t.Errorf("%q: windowed %s %v, whole text %s %v", hidden, windowed.Decision, windowed.TriggeredRules, whole.Decision, whole.TriggeredRules)
+		}
+		compared++
+		if whole.Decision == DecisionBlock {
+			blocked++
+		}
+	}
+	t.Logf("compared %d long scripts, %d of them BLOCK", compared, blocked)
+	if blocked < 5 {
+		t.Errorf("only %d of %d scripts BLOCK: the comparison no longer asks whether a decision is lost", blocked, compared)
+	}
+}
+
+// TestBraceWindow_FoldOnlyRunesReadTheWholeText: Go's (?i) matches U+017F as s
+// and U+212A as k, and the literal pre-scan before each regex reads ASCII
+// only. On the whole text the plain word on another line lets the pre-scan
+// pass; a window without that line lost the BLOCK (Opus pass 1 on #5417). The
+// one-line half of ADR-007 had the same hole. Nothing here is run.
+func TestBraceWindow_FoldOnlyRunesReadTheWholeText(t *testing.T) {
+	e, _ := braceEquivalenceCorpus(t)
+	filler := strings.Repeat("echo step, then read the next page\n", 70)
+	spanning := func(word string) string {
+		return "bash <<'EOF'\n" + filler + "echo the database page\n" + filler +
+			"mysql -h {db1,\n\nzzq} -e 'DROP " + word + " x'\n" + filler + "EOF"
+	}
+	oneLine := func(word string) string {
+		return "echo the database page\necho a\necho b\necho c\nmysql -e '{DROP,zz} " + word + " x'"
+	}
+	// In a heredoc the quotes are text, so the group is one the engine resolves.
+	inHeredoc := func(word string) string { return "bash <<'EOF'\n" + oneLine(word) + "\nEOF" }
+	for _, tc := range []struct{ name, cmd string }{
+		{"group over lines, long s", spanning("DATABA\u017fE")},
+		{"group over lines, plain", spanning("DATABASE")},
+		{"group on one line, long s", inHeredoc("DATABA\u017fE")},
+		{"group on one line, plain", inHeredoc("DATABASE")},
+	} {
+		got := evalBrace(e, tc.cmd)
+		if got.Decision != DecisionBlock || !slices.Contains(got.TriggeredRules, "ts-block-mysql-drop-database") {
+			t.Errorf("%s: %s %v, want BLOCK by ts-block-mysql-drop-database", tc.name, got.Decision, got.TriggeredRules)
+		}
+		restore := analyzer.SetWholeTextAlternativesForTest(true)
+		whole := evalBrace(e, tc.cmd)
+		restore()
+		if !reflect.DeepEqual(got, whole) {
+			t.Errorf("%s: windowed %v, whole text %v", tc.name, got.TriggeredRules, whole.TriggeredRules)
+		}
+	}
 }

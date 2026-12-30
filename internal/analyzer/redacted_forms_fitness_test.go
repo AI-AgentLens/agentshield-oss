@@ -37,7 +37,6 @@ func TestRedactedFormsCoverMatcherTransforms(t *testing.T) {
 	notAForm := map[string]string{
 		"AllowDisqualified":        "decides whether an ALLOW rule may apply; renders nothing",
 		"SplitSequencedStatements": "splits the command; redactedForms splits with SplitTopLevelStatements",
-		"BasenameCommandWord":      "program-name reading for restricting rules; StatementRestrictCandidates applies it per statement when restrictForms is set",
 		"DequoteCommand":           "the dequoted whole command, passed into the builder; redactedForms computes the same",
 		"NormalizeIFS":             "the IFS-normalized whole command, passed into the builder; redactedForms computes the same",
 	}

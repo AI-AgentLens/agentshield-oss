@@ -240,7 +240,30 @@ func TestAuditLogger_RotationBoundaryDetectsTamper(t *testing.T) {
 //
 // Separate AuditLogger instances mean separate open file descriptions, which is
 // what flock arbitrates — the same mechanism separate processes rely on.
+//
+// A broken chain is run again when a writer gave up on the lock, which is what
+// a slow host does (#5387); ten in a row is a failure.
 func TestAuditLogger_ConcurrentWriters(t *testing.T) {
+	const attempts = 10
+	unlocked := countUnlockedAppends(t)
+	for range attempts {
+		unlocked.Store(0)
+		problem := concurrentWritersProblem(t)
+		if problem == "" {
+			return
+		}
+		if unlocked.Load() == 0 {
+			t.Fatal(problem)
+		}
+		t.Logf("%d appends without the lock: %s", unlocked.Load(), problem)
+	}
+	t.Fatalf("a writer gave up on the lock in all %d attempts", attempts)
+}
+
+// concurrentWritersProblem runs the writers once on a new log and returns what
+// is wrong with the chain, or "".
+func concurrentWritersProblem(t *testing.T) string {
+	t.Helper()
 	logPath := filepath.Join(t.TempDir(), "audit.jsonl")
 
 	const writers, perWriter = 4, 25
@@ -276,13 +299,15 @@ func TestAuditLogger_ConcurrentWriters(t *testing.T) {
 		t.Fatalf("concurrent Log(): %v", err)
 	}
 
+	if n := countLines(t, logPath, `"command":"writer`); n != writers*perWriter {
+		t.Fatalf("%d of %d entries on disk", n, writers*perWriter)
+	}
 	result := VerifyChain(logPath)
-	if result.State != ChainStateVerified {
-		t.Errorf("expected %q under concurrent writers, got %q: %s", ChainStateVerified, result.State, result.Message)
+	if result.State != ChainStateVerified || result.Entries != writers*perWriter {
+		return fmt.Sprintf("chain %q with %d entries, want %q with %d: %s",
+			result.State, result.Entries, ChainStateVerified, writers*perWriter, result.Message)
 	}
-	if result.Entries != writers*perWriter {
-		t.Errorf("expected %d entries, got %d", writers*perWriter, result.Entries)
-	}
+	return ""
 }
 
 // TestAuditLogger_DoesNotCacheHeadAtOpen is the deterministic guard for a race

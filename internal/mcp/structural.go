@@ -127,7 +127,8 @@ type ArgFieldMatch struct {
 	// that decides BLOCK or REQUIRE_APPROVAL decides AUDIT instead, under its
 	// own id, when every pattern_any match that counts (not excused by
 	// pattern_not_match) has a body that placeholder.Visible calls a visible
-	// placeholder, judged against that group's own minimum length. One match
+	// placeholder, judged against that group's own minimum length, or that is
+	// a whole quoted value and one plain variable reference (#5562). One match
 	// whose body is key material, or that the group does not take part in,
 	// keeps the rule's decision. pattern_all is read as before.
 	//
@@ -169,6 +170,11 @@ type StructuralExcludeClause struct {
 // matches reports whether every condition in the clause holds. A clause with no
 // conditions never matches, so it can never turn a rule into a no-op.
 func (c *StructuralExcludeClause) matches(toolName string, arguments map[string]interface{}) bool {
+	return c.matchesWith(toolName, arguments, nil)
+}
+
+// matchesWith is matches with evaluate's per-call regexMemo (nil: none).
+func (c *StructuralExcludeClause) matchesWith(toolName string, arguments map[string]interface{}, memo *regexMemo) bool {
 	hasCondition := false
 
 	if c.ToolNameRegex != "" {
@@ -189,7 +195,7 @@ func (c *StructuralExcludeClause) matches(toolName string, arguments map[string]
 	if len(c.ArgsMatch) > 0 {
 		hasCondition = true
 		for fieldName, fieldMatch := range c.ArgsMatch {
-			if !matchArgField(arguments, fieldName, fieldMatch) {
+			if !matchArgFieldKeys(arguments, fieldName, fieldMatch, false, memo) {
 				return false
 			}
 		}
@@ -204,8 +210,8 @@ func (c *StructuralExcludeClause) matches(toolName string, arguments map[string]
 // an exclude_when clause would. Same matcher, so the same guarantees: an empty
 // clause never excuses, and a non-ASCII wire name never satisfies its
 // tool_name_regex.
-func excusedAsHarnessTool(m MCPStructuralMatch, harnessTool bool, toolName string, arguments map[string]interface{}) bool {
-	return harnessTool && m.ExcludeWhenHarnessTool != nil && m.ExcludeWhenHarnessTool.matches(toolName, arguments)
+func excusedAsHarnessTool(m MCPStructuralMatch, harnessTool bool, toolName string, arguments map[string]interface{}, memo *regexMemo) bool {
+	return harnessTool && m.ExcludeWhenHarnessTool != nil && m.ExcludeWhenHarnessTool.matchesWith(toolName, arguments, memo)
 }
 
 // MCPStructuralRule is a complete structural rule including decision metadata.
@@ -306,7 +312,13 @@ func matchedArgValues(arguments map[string]interface{}, argsMatch map[string]Arg
 
 // matchStructural checks if a tool call matches a structural match definition.
 func matchStructural(toolName string, arguments map[string]interface{}, m MCPStructuralMatch) bool {
-	return matchStructuralKeys(toolName, arguments, m, false)
+	return matchStructuralWith(toolName, arguments, m, nil)
+}
+
+// matchStructuralWith is matchStructural with evaluate's per-call regexMemo
+// (nil: none). The memo changes no result; see regexMemo.
+func matchStructuralWith(toolName string, arguments map[string]interface{}, m MCPStructuralMatch, memo *regexMemo) bool {
+	return matchStructuralKeys(toolName, arguments, m, false, memo)
 }
 
 // hasPlaceholderCapture reports whether any args_match field of m names a
@@ -321,18 +333,19 @@ func hasPlaceholderCapture(m MCPStructuralMatch) bool {
 }
 
 // placeholderReasonSuffix is appended to a rule's reason when its BLOCK is
-// lowered to AUDIT because every value it matched is a visible placeholder.
-const placeholderReasonSuffix = " [AUDIT, not BLOCK: every credential-shaped value matched is visibly a placeholder (#4958)]"
+// lowered to AUDIT because every value it matched is a visible placeholder or
+// a plain variable reference.
+const placeholderReasonSuffix = " [AUDIT, not BLOCK: every credential-shaped value matched is visibly a placeholder (#4958) or a plain variable reference (#5562)]"
 
 // structuralRuleVerdict is the decision and reason of a structural rule that
 // fired (matchStructuralRule): its own, unless it names a placeholder_capture
 // group, restricts, and does not also fire when placeholder matches are left
 // out, in which case AUDIT (#4958).
-func structuralRuleVerdict(toolName string, arguments map[string]interface{}, rule MCPStructuralRule) (policy.Decision, string) {
+func structuralRuleVerdict(toolName string, arguments map[string]interface{}, rule MCPStructuralRule, memo *regexMemo) (policy.Decision, string) {
 	if (rule.Decision != policy.DecisionBlock && rule.Decision != policy.DecisionRequireApproval) || !hasPlaceholderCapture(rule.Match) {
 		return rule.Decision, rule.Reason
 	}
-	if matchStructuralKeys(toolName, arguments, rule.Match, true) {
+	if matchStructuralKeys(toolName, arguments, rule.Match, true, memo) {
 		return rule.Decision, rule.Reason
 	}
 	return policy.DecisionAudit, rule.Reason + placeholderReasonSuffix
@@ -341,13 +354,13 @@ func structuralRuleVerdict(toolName string, arguments map[string]interface{}, ru
 // matchStructuralKeys is matchStructural. With keyMaterialOnly set, a
 // pattern_any match of a field naming a placeholder_capture group counts only
 // when its body is key material; the exclusions read as without it.
-func matchStructuralKeys(toolName string, arguments map[string]interface{}, m MCPStructuralMatch, keyMaterialOnly bool) bool {
+func matchStructuralKeys(toolName string, arguments map[string]interface{}, m MCPStructuralMatch, keyMaterialOnly bool, memo *regexMemo) bool {
 	// exclude_when: conjunction carve-out checked first — if EVERY condition
 	// (tool name AND the path/arg predicates) holds, this rule never fires,
 	// regardless of the positive predicates below. Path-aware by construction:
 	// a variant path the sibling rule does not cover fails the ArgsMatch and so
 	// keeps this rule's fallback. Tool name matched on the WIRE form.
-	if m.ExcludeWhen != nil && m.ExcludeWhen.matches(toolName, arguments) {
+	if m.ExcludeWhen != nil && m.ExcludeWhen.matchesWith(toolName, arguments, memo) {
 		return false
 	}
 
@@ -417,7 +430,7 @@ func matchStructuralKeys(toolName string, arguments map[string]interface{}, m MC
 	// An exclude keyed on `path` also reads the call's file_path (#4747); the
 	// positive args_match below does not.
 	for fieldName, fieldMatch := range m.ExcludeArgsMatch {
-		if excludeArgFieldMatches(arguments, fieldName, fieldMatch) {
+		if excludeArgFieldMatchesWith(arguments, fieldName, fieldMatch, memo) {
 			return false
 		}
 	}
@@ -425,7 +438,7 @@ func matchStructuralKeys(toolName string, arguments map[string]interface{}, m MC
 	// Argument field matching — all specified fields must match
 	if len(m.ArgsMatch) > 0 {
 		for fieldName, fieldMatch := range m.ArgsMatch {
-			if !matchArgFieldKeys(arguments, fieldName, fieldMatch, keyMaterialOnly) {
+			if !matchArgFieldKeys(arguments, fieldName, fieldMatch, keyMaterialOnly, memo) {
 				return false
 			}
 		}
@@ -435,7 +448,7 @@ func matchStructuralKeys(toolName string, arguments map[string]interface{}, m MC
 	// doc comment (issue #3576). Shared implementation with matchRule so both
 	// evaluation paths give identical coverage.
 	if len(m.ArgumentValueRegexAny) > 0 {
-		if !matchAnyArgumentValueRegex(arguments, m.ArgumentValueRegexAny) {
+		if !matchAnyArgumentValueRegex(arguments, m.ArgumentValueRegexAny, memo) {
 			return false
 		}
 	}
@@ -571,8 +584,14 @@ const filePathArgName = "filepath"
 // basename beside a directory argument would pass an extension exclude like
 // `.*\.md$` wherever the directory points.
 func excludeArgFieldMatches(arguments map[string]interface{}, fieldName string, fm ArgFieldMatch) bool {
+	return excludeArgFieldMatchesWith(arguments, fieldName, fm, nil)
+}
+
+// excludeArgFieldMatchesWith is excludeArgFieldMatches with evaluate's
+// per-call regexMemo (nil: none).
+func excludeArgFieldMatchesWith(arguments map[string]interface{}, fieldName string, fm ArgFieldMatch, memo *regexMemo) bool {
 	if normalizeFieldName(fieldName) != "path" {
-		return matchArgField(arguments, fieldName, fm)
+		return matchArgFieldKeys(arguments, fieldName, fm, false, memo)
 	}
 	var filePaths []interface{}
 	for k, v := range arguments {
@@ -581,20 +600,20 @@ func excludeArgFieldMatches(arguments map[string]interface{}, fieldName string, 
 		}
 	}
 	if len(filePaths) == 0 {
-		return matchArgField(arguments, fieldName, fm)
+		return matchArgFieldKeys(arguments, fieldName, fm, false, memo)
 	}
-	if _, hasPath := resolveFieldValues(arguments, fieldName); hasPath && !matchArgField(arguments, fieldName, fm) {
+	if _, hasPath := resolveFieldValues(arguments, fieldName); hasPath && !matchArgFieldKeys(arguments, fieldName, fm, false, memo) {
 		return false
 	}
 	for _, v := range filePaths {
 		s, ok := v.(string)
-		if !ok || !filePathExcused(s, fm) {
+		if !ok || !filePathExcused(s, fm, memo) {
 			return false
 		}
 	}
 	nested, _ := resolveFieldValues(arguments, "file_path")
 	for _, s := range nested {
-		if !filePathExcused(s, fm) {
+		if !filePathExcused(s, fm, memo) {
 			return false
 		}
 	}
@@ -603,9 +622,9 @@ func excludeArgFieldMatches(arguments map[string]interface{}, fieldName string, 
 
 // filePathExcused reports whether fm excuses the file_path s on every
 // reading excludeArgFieldMatches requires.
-func filePathExcused(s string, fm ArgFieldMatch) bool {
+func filePathExcused(s string, fm ArgFieldMatch, memo *regexMemo) bool {
 	for _, reading := range []string{s, path.Clean(s), path.Clean(strings.ReplaceAll(s, `\`, "/"))} {
-		if !matchResolvedArg(reading, []string{reading}, true, fm) {
+		if !matchResolvedArgKeys(reading, []string{reading}, true, fm, false, memo) {
 			return false
 		}
 	}
@@ -615,14 +634,14 @@ func filePathExcused(s string, fm ArgFieldMatch) bool {
 // matchArgField checks if an argument field matches the given criteria.
 // Supports dot notation for nested fields (e.g., "config.path").
 func matchArgField(arguments map[string]interface{}, fieldName string, fm ArgFieldMatch) bool {
-	return matchArgFieldKeys(arguments, fieldName, fm, false)
+	return matchArgFieldKeys(arguments, fieldName, fm, false, nil)
 }
 
 // matchArgFieldKeys is matchArgField; keyMaterialOnly as in matchStructuralKeys.
-func matchArgFieldKeys(arguments map[string]interface{}, fieldName string, fm ArgFieldMatch, keyMaterialOnly bool) bool {
+func matchArgFieldKeys(arguments map[string]interface{}, fieldName string, fm ArgFieldMatch, keyMaterialOnly bool, memo *regexMemo) bool {
 	val, exists := resolveField(arguments, fieldName)
 	values, valuesExist := resolveFieldValues(arguments, fieldName)
-	return matchResolvedArgKeys(val, values, exists || valuesExist, fm, keyMaterialOnly)
+	return matchResolvedArgKeys(val, values, exists || valuesExist, fm, keyMaterialOnly, memo)
 }
 
 // matchResolvedArg is matchArgField's predicate step on an argument already
@@ -630,12 +649,12 @@ func matchArgFieldKeys(arguments map[string]interface{}, fieldName string, fm Ar
 // read it), values every candidate string the pattern predicates read, and
 // exists whether either lookup found the field.
 func matchResolvedArg(val interface{}, values []string, exists bool, fm ArgFieldMatch) bool {
-	return matchResolvedArgKeys(val, values, exists, fm, false)
+	return matchResolvedArgKeys(val, values, exists, fm, false, nil)
 }
 
 // matchResolvedArgKeys is matchResolvedArg; keyMaterialOnly as in
 // matchStructuralKeys.
-func matchResolvedArgKeys(val interface{}, values []string, exists bool, fm ArgFieldMatch, keyMaterialOnly bool) bool {
+func matchResolvedArgKeys(val interface{}, values []string, exists bool, fm ArgFieldMatch, keyMaterialOnly bool, memo *regexMemo) bool {
 	// Existence check
 	if fm.Exists != nil {
 		if *fm.Exists && !exists {
@@ -679,7 +698,7 @@ func matchResolvedArgKeys(val interface{}, values []string, exists bool, fm ArgF
 	// one argument (see resolveFieldValues) — the rule fires if ANY one of
 	// them, individually, satisfies every specified pattern predicate.
 	for _, valStr := range values {
-		if matchArgPatternsKeys(valStr, fm, keyMaterialOnly) {
+		if matchArgPatternsKeys(valStr, fm, keyMaterialOnly, memo) {
 			return true
 		}
 	}
@@ -691,14 +710,14 @@ func matchResolvedArgKeys(val interface{}, values []string, exists bool, fm ArgF
 // how an excused match is decided; with no PatternNotMatch, excused is empty
 // and every predicate below is main's.
 func matchArgPatterns(valStr string, fm ArgFieldMatch) bool {
-	return matchArgPatternsKeys(valStr, fm, false)
+	return matchArgPatternsKeys(valStr, fm, false, nil)
 }
 
 // matchArgPatternsKeys is matchArgPatterns. With keyMaterialOnly set and a
 // placeholder_capture group named, a pattern_any match counts only when its
 // body is key material (ArgFieldMatch.PlaceholderCapture, #4958).
-func matchArgPatternsKeys(valStr string, fm ArgFieldMatch, keyMaterialOnly bool) bool {
-	excused := excusedSpans(valStr, fm.PatternNotMatch)
+func matchArgPatternsKeys(valStr string, fm ArgFieldMatch, keyMaterialOnly bool, memo *regexMemo) bool {
+	excused := excusedSpans(valStr, fm.PatternNotMatch, memo)
 	keysOnly := keyMaterialOnly && fm.PlaceholderCapture != ""
 
 	// PatternAny: at least one pattern must match
@@ -710,13 +729,13 @@ func matchArgPatternsKeys(valStr string, fm ArgFieldMatch, keyMaterialOnly bool)
 				continue
 			}
 			if keysOnly {
-				if hasKeyMaterialMatch(p, fm.PlaceholderCapture, valStr, excused) {
+				if hasKeyMaterialMatch(p, fm.PlaceholderCapture, valStr, excused, memo) {
 					anyMatch = true
 					break
 				}
 				continue
 			}
-			if hasCountingMatch(re, valStr, excused) {
+			if hasCountingMatch(re, valStr, excused, memo) {
 				anyMatch = true
 				break
 			}
@@ -730,7 +749,7 @@ func matchArgPatternsKeys(valStr string, fm ArgFieldMatch, keyMaterialOnly bool)
 	if len(fm.PatternAll) > 0 {
 		for _, p := range fm.PatternAll {
 			re, err := regexp.Compile(p)
-			if err != nil || !hasCountingMatch(re, valStr, excused) {
+			if err != nil || !hasCountingMatch(re, valStr, excused, memo) {
 				return false
 			}
 		}
@@ -745,7 +764,7 @@ func matchArgPatternsKeys(valStr string, fm ArgFieldMatch, keyMaterialOnly bool)
 				continue
 			}
 			re, err := regexp.Compile(p)
-			if err == nil && re.MatchString(valStr) {
+			if err == nil && memo.matchString(re, valStr) {
 				return false
 			}
 		}
@@ -757,14 +776,14 @@ func matchArgPatternsKeys(valStr string, fm ArgFieldMatch, keyMaterialOnly bool)
 // excusedSpans is every match of every pattern_not_match pattern in valStr,
 // sorted by start. A pattern that does not compile excuses nothing, as a
 // pattern_not that does not compile excludes nothing.
-func excusedSpans(valStr string, patterns []string) [][]int {
+func excusedSpans(valStr string, patterns []string, memo *regexMemo) [][]int {
 	var spans [][]int
 	for _, p := range patterns {
 		re, err := cachedRegexp(p)
 		if err != nil {
 			continue
 		}
-		spans = append(spans, re.FindAllStringIndex(valStr, -1)...)
+		spans = append(spans, memo.findAllStringIndex(re, valStr)...)
 	}
 	sort.Slice(spans, func(i, j int) bool { return spans[i][0] < spans[j][0] })
 	return spans
@@ -772,11 +791,11 @@ func excusedSpans(valStr string, patterns []string) [][]int {
 
 // hasCountingMatch reports whether re has a match in valStr that no excused
 // span lies inside. With nothing excused it is re.MatchString.
-func hasCountingMatch(re *regexp.Regexp, valStr string, excused [][]int) bool {
+func hasCountingMatch(re *regexp.Regexp, valStr string, excused [][]int, memo *regexMemo) bool {
 	if len(excused) == 0 {
-		return re.MatchString(valStr)
+		return memo.matchString(re, valStr)
 	}
-	for _, m := range re.FindAllStringIndex(valStr, -1) {
+	for _, m := range memo.findAllStringIndex(re, valStr) {
 		if !spanExcused(m[0], m[1], excused) {
 			return true
 		}
@@ -788,11 +807,11 @@ func hasCountingMatch(re *regexp.Regexp, valStr string, excused [][]int) bool {
 // not excused (as hasCountingMatch) and whose `group` body is key material
 // (placeholder.Capture.Classify). A pattern that does not define the group
 // judges every counting match key material, as hasCountingMatch does.
-func hasKeyMaterialMatch(pattern, group, valStr string, excused [][]int) bool {
+func hasKeyMaterialMatch(pattern, group, valStr string, excused [][]int, memo *regexMemo) bool {
 	c := cachedCapture(pattern, group)
 	if c == nil {
 		re, err := cachedRegexp(pattern)
-		return err == nil && hasCountingMatch(re, valStr, excused)
+		return err == nil && hasCountingMatch(re, valStr, excused, memo)
 	}
 	var skip func(start, end int) bool
 	if len(excused) > 0 {
@@ -1222,7 +1241,7 @@ func collectAllArgValues(arguments map[string]interface{}) []string {
 // out wiring a new match field to only one of the two evaluation paths as
 // this repo's most-repeated latent trap, so both call the same function
 // rather than each carrying its own copy that could drift.
-func matchAnyArgumentValueRegex(arguments map[string]interface{}, patterns []string) bool {
+func matchAnyArgumentValueRegex(arguments map[string]interface{}, patterns []string, memo *regexMemo) bool {
 	values := collectAllArgValues(arguments)
 	if len(values) == 0 {
 		return false
@@ -1233,7 +1252,7 @@ func matchAnyArgumentValueRegex(arguments map[string]interface{}, patterns []str
 			continue
 		}
 		for _, v := range values {
-			if re.MatchString(v) {
+			if memo.matchString(re, v) {
 				return true
 			}
 		}

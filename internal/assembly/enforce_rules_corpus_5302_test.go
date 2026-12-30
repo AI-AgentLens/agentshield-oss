@@ -181,8 +181,10 @@ func TestShellEngine_EnforceRules_CorpusProperties_5302(t *testing.T) {
 				lead++
 			}
 			refs := h.TaxonomyRefs
-			for len(refs) > 0 && lead > 0 && !slices.Contains(e.TaxonomyRefs, refs[0]) {
-				refs = refs[1:]
+			if lead > 0 {
+				// The leading rules' nodes come first, and enforce mode's can
+				// be among them: keep enforce mode's, in their order.
+				refs = slices.DeleteFunc(slices.Clone(refs), func(ref string) bool { return !slices.Contains(e.TaxonomyRefs, ref) })
 			}
 			beneath := n >= 0 && (n < len(h.TriggeredRules)-1 || len(refs) > len(e.TaxonomyRefs))
 			if n < 1 || n >= len(h.Reasons) || !reflect.DeepEqual(h.TriggeredRules[lead:n], e.TriggeredRules) ||

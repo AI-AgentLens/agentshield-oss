@@ -18,8 +18,7 @@
 #   - nothing in the cask deletes ~/.agentshield (the audit log is evidence);
 #   - no uninstall stanza or uninstall flight block runs setup;
 #   - the caveats tell the user about --zap;
-#   - the cask names agentcompliance only when every archive has it, so a
-#     failed companion build ships an installable shield-only cask;
+#   - the cask declares agentshield as its only binary;
 #   - the output parses as Ruby (when ruby is installed).
 # What it does not prove: that Homebrew runs the zap stanza as described. That
 # is the clean-install test in AI-AgentLens/homebrew-tap, against the published
@@ -44,21 +43,11 @@ has() { # <desc> <file> <fixed string>
 AGENTS="claude-code gemini-cli codex copilot-cli windsurf cursor openclaw mcp"
 
 # --- generate ---------------------------------------------------------------
-# Real archives, laid out as goreleaser lays them out: the generator lists them
-# to decide whether the cask names agentcompliance.
-ARCHS="darwin_amd64 darwin_arm64 linux_amd64 linux_arm64"
-make_dist() { # <dir> <archs that get agentcompliance>
-  local dir="$1" with=" $2 " a files
-  mkdir -p "$dir" "$TMP/payload"
-  echo bin > "$TMP/payload/agentshield"; echo bin > "$TMP/payload/agentcompliance"
-  for a in $ARCHS; do
-    files="agentshield"
-    case "$with" in *" $a "*) files="agentshield agentcompliance" ;; esac
-    # shellcheck disable=SC2086 # word-split on purpose
-    tar -czf "$dir/agentshield_9.9.9_${a}.tar.gz" -C "$TMP/payload" $files
-  done
-}
-make_dist "$TMP/dist" "$ARCHS"
+mkdir -p "$TMP/dist" "$TMP/payload"
+echo bin > "$TMP/payload/agentshield"
+for a in darwin_amd64 darwin_arm64 linux_amd64 linux_arm64; do
+  tar -czf "$TMP/dist/agentshield_9.9.9_${a}.tar.gz" -C "$TMP/payload" agentshield
+done
 CASK="$TMP/agentshield.rb"
 if ! bash "$GEN" v9.9.9 "$TMP/dist" "$CASK" > "$TMP/gen.out" 2>&1; then
   bad "generate-cask.sh exited non-zero: $(cat "$TMP/gen.out")"
@@ -133,42 +122,17 @@ has "plist guard is home-based" "$TMP/preflight.rb" \
 has "plist removal is home-based" "$TMP/preflight.rb" \
   'remove "Library/LaunchAgents/com.aiagentlens.agentshield.plist", base: :home'
 if grep -q '~/' "$TMP/preflight.rb"; then bad "preflight_steps names a ~ path"; else ok "preflight_steps names no ~ path"; fi
-for b in agentshield agentcompliance; do
-  has "postflight clears quarantine on $b via the staged_path token" "$CASK" "\"{{staged_path}}/$b\"]"
-done
+has "postflight clears quarantine on agentshield via the staged_path token" "$CASK" '"{{staged_path}}/agentshield"]'
 
-echo "companion present: the cask names it"
-has "binary agentcompliance declared" "$CASK" 'binary "agentcompliance"'
-has "caveats list both tools" "$CASK" "Two tools installed:"
-
-# --- the companion build failed ---------------------------------------------------
-# The release builds agentcompliance with continue-on-error. When that step
-# fails, the archives hold agentshield alone, and a cask that still declares
-# `binary "agentcompliance"` cannot be installed: brew stops at "symlink source
-# ... is not there" (v0.2.2773, .2775 and .2777). The cask must then name
-# agentshield only. A partial set (one arch missing it) degrades the same way.
-for case in "none:" "one missing:darwin_arm64 linux_amd64 linux_arm64"; do
-  name="${case%%:*}"; with="${case#*:}"
-  echo "companion missing ($name)"
-  rm -rf "$TMP/dist-$$"; make_dist "$TMP/dist-$$" "$with"
-  NOC="$TMP/noc.rb"
-  if bash "$GEN" v9.9.9 "$TMP/dist-$$" "$NOC" > "$TMP/noc.out" 2>&1; then
-    ok "generator exits 0 (the release stays shield-only, it does not fail)"
-  else
-    bad "generator exited non-zero: $(cat "$TMP/noc.out")"; continue
-  fi
-  if grep -q 'agentcompliance' "$NOC"; then
-    bad "cask still names agentcompliance: $(grep -n agentcompliance "$NOC" | head -3)"
-  else
-    ok "cask does not name agentcompliance"
-  fi
-  has "binary agentshield still declared" "$NOC" 'binary "agentshield"'
-  has "postflight still clears quarantine on agentshield" "$NOC" '"{{staged_path}}/agentshield"]'
-  has "the release log says why" "$TMP/noc.out" "has no agentcompliance"
-  if command -v ruby > /dev/null 2>&1; then
-    if ruby -c "$NOC" > /dev/null 2>&1; then ok "ruby -c"; else bad "ruby -c failed on the shield-only cask"; fi
-  fi
-done
+# The Comply scanner left the cask on 2026-12-29 (aiagentlens#490). The archives
+# hold agentshield alone, and a cask that declares a binary the archive lacks
+# cannot be installed at all: brew stops at "symlink source ... is not there"
+# (v0.2.2773, .2775 and .2777).
+echo "one binary"
+if [ "$(grep -E '^  binary ' "$CASK")" = '  binary "agentshield"' ]; then ok "the cask declares agentshield and nothing else"
+else bad "binaries declared: $(grep -E '^  binary ' "$CASK")"; fi
+if grep -q agentcompliance "$CASK"; then bad "cask names agentcompliance: $(grep -n agentcompliance "$CASK" | head -3)"
+else ok "cask does not name agentcompliance"; fi
 
 # --- run the zap script against a fake binary --------------------------------
 # The script body is the Ruby heredoc between <<~'SH' and SH. A single-quoted

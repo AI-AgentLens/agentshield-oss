@@ -397,11 +397,20 @@ func (s *Server) evaluateShell(req evaluateRequest) evaluateResponse {
 // function: a request with no route key, the POSIX lane of a routed one, and
 // the PowerShell lane's nested bash texts and native-command bridge.
 func (s *Server) readShell(command, cwd string) policy.EvalResult {
+	return readShellOn(s.engine, command, cwd)
+}
+
+// readShellOn is readShell on a given engine: the PowerShell lane reads its
+// bridges' texts on one without the is_self_mgmt label (#5640).
+func readShellOn(engine *policy.Engine, command, cwd string) policy.EvalResult {
 	var result policy.EvalResult
 	if chain := shellparse.GuardChainBound(command, func() {
 		normalized := normalize.NormalizeCommand(command, cwd)
-		result = s.engine.EvaluateWithParsedCwd(command, normalized.Paths, normalized.Parsed, cwd)
+		result = engine.EvaluateWithParsedCwd(command, normalized.Paths, normalized.Parsed, cwd)
 	}); chain != nil {
+		if chain.Nesting != "" {
+			return engine.EvaluatePastNesting(command, chain)
+		}
 		return pastChainBound(chain)
 	}
 	return result

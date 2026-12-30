@@ -61,6 +61,13 @@ type Engine struct {
 	// on the shared engine, so nothing outlives an evaluation.
 	readingsUsed  int
 	readingsAllOn bool
+	// recoveredText is set on the copy that judges a dry run's recovered texts
+	// (dryRunReadings): analyzer.AnalysisContext.Recovered.
+	recoveredText bool
+	// optionNames are the long option names the rules read, for the
+	// long-option-prefix reading (#5275, long_option_names.go). Built by
+	// NewEngine, filled on first use, shared by every copy of the engine.
+	optionNames *ruleOptionNames
 }
 
 // SelfProtectionKeep is the audit-only keep rule's signature (#4337 review
@@ -87,6 +94,7 @@ func NewEngine(p *Policy) (*Engine, error) {
 		regexCache:       make(map[string]*regexlit.Matcher),
 		intentClassifier: analyzer.NewIntentClassifier(),
 		trustedSource:    trustedSource(p),
+		optionNames:      newRuleOptionNames(p.Rules),
 	}
 	// A powershell rule that cannot load fails the engine, as an unknown
 	// intent label fails the pipeline: a silently dropped rule decides
@@ -261,6 +269,24 @@ func (e *Engine) withoutTrustedSource() *Engine {
 	return &c
 }
 
+// WithoutSelfMgmt is e with the is_self_mgmt label withheld on both
+// evaluation paths, the registry's and the regex-only fallback's. It shares
+// e's compiled rules; e is unchanged.
+//
+// The label says "this statement calls our own tool", and only the text the
+// harness sent can show that. The PowerShell lane's bridge judges a text it
+// rebuilt from argument lists, in which a script that first gave the name
+// agentshield to something else reads as a plain call (#5640, ADR-063), so it
+// reads that text with this engine. The label only excuses or lowers a rule,
+// and no ALLOW rule carries it (TestSelfMgmtLabel_NoAllowRuleCarriesIt), so
+// this engine never decides lower than e.
+func (e *Engine) WithoutSelfMgmt() *Engine {
+	c := *e
+	c.intentClassifier = e.intentClassifier.WithoutSelfMgmt()
+	c.registry = e.registry.WithoutSelfMgmt()
+	return &c
+}
+
 func (e *Engine) Evaluate(command string, paths []string) EvalResult {
 	return e.EvaluateWithParsed(command, paths, nil)
 }
@@ -280,17 +306,20 @@ func (e *Engine) EvaluateWithParsed(command string, paths []string, parsed *anal
 // `scan` and shield-server all arrive here, which is why #3991's safety
 // guarantee lives here — see EvaluateProgramPaths — and #4194's too, see
 // EvaluateCaseFold, #4289's, see EvaluateQuotedFlags, #4873's, see
-// EvaluateQuotedCommandWords, #4387's, see EvaluatePrivateAlias, #4540's, see
+// EvaluateQuotedCommandWords, #5433's, see EvaluateGroupWordList, #5584's,
+// see EvaluateEnvAssignment, #4387's,
+// see EvaluatePrivateAlias, #4540's, see
 // EvaluateANSICNUL, #4610's, see EvaluateStderrRedirect, #4598's, see
 // EvaluateZshReading, #5093's, see EvaluateLiteralDollar, #5339's, see
-// EvaluateLeadingComment, and #3798's, see EvaluateDryRun, the outermost.
+// EvaluateLeadingComment, #3798's, see EvaluateDryRun, and #5638's, see
+// EvaluateCommentEnd, the outermost.
 //
 // The rules beneath a protected-path BLOCK are appended here, to the result
 // the outermost reading layer returned, and nowhere below (#5329, see
-// withRulesBeneath): the record EvaluateDryRun returns is a prefix of this
+// withRulesBeneath): the record EvaluateCommentEnd returns is a prefix of this
 // one, and the decision is the same.
 func (e *Engine) EvaluateWithParsedCwd(command string, paths []string, parsed *analyzer.ParsedCommand, cwd string) EvalResult {
-	return withRulesBeneath(e.EvaluateDryRun(command, paths, parsed, cwd, e.dryRunMode()))
+	return withRulesBeneath(e.EvaluateCommentEnd(command, paths, parsed, cwd))
 }
 
 // PrivateAliasMode selects how an evaluation treats the macOS `/private`
@@ -338,8 +367,9 @@ const (
 // short reading runs as a second, independent evaluation, and its result
 // replaces the as-written one only when strictly more restrictive
 // (stricterResult). The returned decision is never below the as-written one.
-// No tie rule: at an equal decision the as-written record is kept, so a rule
-// that matched the `/private` text keeps its attribution.
+// At an equal decision the as-written record is kept, so a rule that matched
+// the `/private` text keeps its attribution; on a plain AUDIT tie the short
+// reading's other rules follow it (withTiedRules).
 //
 // The short reading rewrites the command text, the argv paths normalize
 // extracted (protected_paths compares them: the shipped policy template
@@ -459,8 +489,8 @@ const (
 // untouched, the bare reading runs as a second, independent evaluation, and
 // its result replaces the as-written one only when strictly more restrictive
 // (stricterResult). The returned decision is never below the as-written one,
-// and never below the bare twin's. Unlike #4194 there is no tie rule: at an
-// equal decision the as-written record is kept. The bare reading can name a
+// and never below the bare twin's. Unlike the other readings it adds no name
+// on a tie either (EvalResult.unearned). The bare reading can name a
 // rule the quoted token does not earn (`git commit -m "--no-verify"` is a
 // message, yet bare it reads as the flag), and a receipt should not gain a
 // rule that no decision needed.
@@ -468,7 +498,7 @@ const (
 // What the record carries: when the as-written result is returned, exactly
 // the pre-#4289 decision, rules, reasons and taxonomy refs. When the bare
 // result is returned, its own, which is the evidence for the stricter
-// verdict. The two are never merged.
+// verdict. The bare reading adds nothing on a tie; the others here do.
 //
 // What it leaves: where main decides the quoted form MORE strictly than its
 // bare twin, it still does (`ssh "-i" <key> host` BLOCKs while `ssh -i <key>
@@ -494,7 +524,11 @@ func (e *Engine) EvaluateQuotedFlags(command string, paths []string, parsed *ana
 	// paths stay the as-written argv paths: the rewrites touch no path word,
 	// and these readings can only raise the result.
 	if bare := shellparse.UnquoteFlagWords(command); bare != "" {
-		readings = append(readings, func(r *Engine) EvalResult { return r.EvaluateCaseFold(bare, paths, nil, cwd, CaseFoldStricter) })
+		readings = append(readings, func(r *Engine) EvalResult {
+			res := r.EvaluateCaseFold(bare, paths, nil, cwd, CaseFoldStricter)
+			res.unearned = true
+			return res
+		})
 	}
 	// #5382: a shell's `+c` is its `-c` (`bash +c 'TEXT'` runs TEXT), but the
 	// parser files the `+` word as an operand, so the text decided as data.
@@ -504,6 +538,15 @@ func (e *Engine) EvaluateQuotedFlags(command string, paths []string, parsed *ana
 	// a layer of its own (reading_cost_fitness_test.go).
 	if dash := shellparse.RespellShellPlusC(command); dash != "" {
 		readings = append(readings, func(r *Engine) EvalResult { return r.EvaluateCaseFold(dash, paths, nil, cwd, CaseFoldStricter) })
+	}
+	// #5275: a unique prefix of a long option is that option to git
+	// (parse-options), getopt_long tools and bsdtar: `git reset --har` runs
+	// `git reset --hard`. The same stricter-of-two construction, on the text
+	// with each such prefix written in full (shellparse.ExpandLongOptionPrefixes:
+	// closed program list, the tool's own option table decides ambiguity, and
+	// only names a rule reads). Another flag spelling, so a sibling here.
+	if full := shellparse.ExpandLongOptionPrefixes(command, e.optionNames.has); full != "" {
+		readings = append(readings, func(r *Engine) EvalResult { return r.EvaluateCaseFold(full, paths, nil, cwd, CaseFoldStricter) })
 	}
 	// #4623: git's `-C <dir>` / `-c k=v` put a separate word before the
 	// subcommand, so `git -C /repo commit -n` read as subcommand "/repo". The
@@ -562,7 +605,9 @@ const (
 	// whose path spans change under pathnorm.FoldPathCase, again on the folded
 	// reading; keep the folded result only when STRICTLY more restrictive, or
 	// at an equal decision when its record strictly extends the as-written one
-	// (caseFoldResult).
+	// (caseFoldResult). A command whose program words change under
+	// shellparse.FoldCommandWordCase is read that way too, as one more
+	// reading kept only when strictly more restrictive (#5379).
 	CaseFoldStricter CaseFoldMode = iota
 	// CaseFoldOff evaluates as written only — byte-for-byte pre-#4194.
 	CaseFoldOff
@@ -606,6 +651,24 @@ const (
 // purpose (`ssh -i <key>` is a designated consumer, recorded and not blocked;
 // its variant stays AUDIT, never a new BLOCK).
 //
+// # The program word (#5379)
+//
+// The same filesystems resolve the program: the shell opens `<dir>/<word>`
+// for each $PATH entry, so `RM -rf /` runs /bin/rm and `| SH` runs /bin/sh,
+// and every layer that reads the program name compared it as written (1,660
+// of 2,489 BLOCKing corpus commands decided AUDIT with the first word
+// upper-cased). shellparse.FoldCommandWordCase lowers each static command
+// word, and that text is a reading of its own: evaluated through the path
+// logic below (so `CAT ~/.SSH/ID_RSA` reads both folds, and
+// `CAT ~/.azure/accessTokens.json` the word fold alone), and kept only when
+// strictly more restrictive (stricterOf). It is never folded
+// into main's path reading,
+// whose text stays exactly main's: `SSH -i ~/.SSH/<key> host` BLOCKs there
+// (a protected path in no consumer's slot) and reads as the designated
+// consumer once the program word is lowered, so one combined text decided
+// below main. Gate: TestCaseFoldProgramWordParity (against a `command <cmd>`
+// control), TestCaseFoldProgramWordIssueRows_5379 (hook, grader, regex-only).
+//
 // # On every OS
 //
 // The fold is not gated on the filesystem. On a case-sensitive volume the
@@ -622,16 +685,71 @@ const (
 // byte scan. Measured 2026-10-05: one developer's macOS audit log, 2,536 of
 // 5,386 commands (47%, mostly project directories with capitals); for those
 // the evaluation roughly doubles (~0.5 ms to ~1.0 ms on the embedded packs).
+// The program-word reading (#5379) runs only when FoldCommandWordCase changes
+// the text: a command with no capital letter pays one byte scan, one with a
+// capital anywhere pays a parse, and only a capitalised command word pays the
+// evaluation (two when a path also folds; none when the text as written
+// already BLOCKs).
 //
 // What the record carries: when the as-written result is returned, exactly the
 // pre-#4194 decision, rules, reasons and taxonomy refs. When the folded result
 // is returned, its own — the rules that fired once the path was read the way
 // the filesystem reads it, which is the evidence for the stricter (or, at a
-// tie, strictly richer: see caseFoldResult) verdict. The two are never merged.
+// tie, strictly richer: see caseFoldResult) verdict. The two are merged only on
+// a plain AUDIT tie, and only by adding rule names (withTiedRules).
 func (e *Engine) EvaluateCaseFold(command string, paths []string, parsed *analyzer.ParsedCommand, cwd string, mode CaseFoldMode) EvalResult {
 	if mode == CaseFoldOff {
 		return e.evaluateProgramPaths(command, paths, parsed, cwd, ProgramPathsStricter, false)
 	}
+	words, builtin := shellparse.FoldCommandWordCaseBuiltins(command)
+	if words == "" {
+		return e.evaluatePathCaseFold(command, paths, parsed, cwd, mode)
+	}
+	if mode == CaseFoldOn {
+		return e.evaluatePathCaseFold(words, paths, nil, cwd, CaseFoldOn)
+	}
+	// #5379: the program-word reading. It is a reading of its own beside
+	// the path reading, never folded into it: the path reading of the text
+	// as written is exactly main's (evaluatePathCaseFold, below), and this
+	// result can only raise it. Reading the words through the same path
+	// logic gives both spellings of the paths: `CAT ~/.SSH/ID_RSA` needs the
+	// words and the paths folded, `CAT ~/.azure/accessTokens.json` the words
+	// alone (the path fold lowers a vendor's own capitals).
+	//
+	// Replacing main's folded text with the words-and-paths one lowered
+	// decisions below main: `SSH -i ~/.SSH/<key> host` BLOCKs on main
+	// (the path reading sees a protected path in no consumer's slot) and
+	// would read as the designated consumer, AUDIT.
+	//
+	// Combined by stricterOf: at an equal decision the record as written is
+	// kept, and on a plain AUDIT tie the lower-case spelling's other rules
+	// follow its own (withTiedRules). A rule whose pattern is too wide for that
+	// spelling is then named too: `Set-Content` read as `set-content` earned
+	// sec-audit-env-dump's `set` while that rule was a bare prefix (ADR-042). A
+	// BLOCK that stands as written skips the reading (ADR-004).
+	//
+	// A builtin is one in lower case only: `SET` prints no variables. A reading
+	// that lowered one still raises the decision, as it always has, and gives
+	// the record no name (EvalResult.unearned).
+	reading := func(r *Engine) EvalResult {
+		res := r.evaluatePathCaseFold(words, paths, nil, cwd, mode)
+		res.unearned = res.unearned || builtin
+		return res
+	}
+	result := e.evaluatePathCaseFold(command, paths, parsed, cwd, mode)
+	if e.readingsAllOn {
+		return stricterOf(result, func() EvalResult { return reading(e) })
+	}
+	// The program-word reading spends one rewrite of the path's budget
+	// (ADR-005, withReading), and its own path reading spends another.
+	return e.withReading(result, reading)
+}
+
+// evaluatePathCaseFold is the #4194 path reading: command as written and,
+// when pathnorm.FoldPathCase changes it, the folded text, combined by
+// caseFoldResult. EvaluateCaseFold calls it on the command as written (this
+// is main's evaluation, byte for byte) and on the program-word reading.
+func (e *Engine) evaluatePathCaseFold(command string, paths []string, parsed *analyzer.ParsedCommand, cwd string, mode CaseFoldMode) EvalResult {
 	folded := pathnorm.FoldPathCase(command)
 	// The all-rewrites pass (ADR-005) keeps both spellings here. Folding is
 	// the rewrite that can break a match the other rewrites made: rules that
@@ -645,7 +763,7 @@ func (e *Engine) EvaluateCaseFold(command string, paths []string, parsed *analyz
 		if folded == "" {
 			return asWritten
 		}
-		return caseFoldResult(asWritten, e.evaluateProgramPaths(folded, paths, nil, cwd, ProgramPathsStricter, true))
+		return caseFoldResult(asWritten, e.evaluateFoldedPaths(command, folded, paths, cwd))
 	}
 	if mode == CaseFoldOn {
 		if folded == "" {
@@ -671,14 +789,24 @@ func (e *Engine) EvaluateCaseFold(command string, paths []string, parsed *analyz
 	}
 	child := *e
 	child.readingsUsed++
-	return caseFoldResult(asWritten, child.evaluateProgramPaths(folded, paths, nil, cwd, ProgramPathsStricter, true))
+	return caseFoldResult(asWritten, child.evaluateFoldedPaths(command, folded, paths, cwd))
+}
+
+// evaluateFoldedPaths evaluates folded, command with its paths in lower case.
+// A program that is a builtin's name behind a path (`~/bin/SET`) is a file in
+// either case, so this reading gives the record no name (EvalResult.unearned).
+func (e *Engine) evaluateFoldedPaths(command, folded string, paths []string, cwd string) EvalResult {
+	r := e.evaluateProgramPaths(folded, paths, nil, cwd, ProgramPathsStricter, true)
+	r.unearned = r.unearned || shellparse.PathNamesShellBuiltin(command)
+	return r
 }
 
 // caseFoldResult picks between the as-written and the folded evaluation. The
 // folded one wins when stricterResult says it is strictly more restrictive —
 // the whole safety argument — and, at an EQUAL decision, when its record is a
 // strict superset of the as-written one: every rule and note the as-written
-// evaluation carries, plus more.
+// evaluation carries, plus more. On a plain AUDIT tie the rules only the
+// dropped evaluation names follow the kept one's own (withTiedRules).
 //
 // The tie case exists for the consumer table. `ssh -i <key>` with the key
 // path in a different case decides AUDIT either way, but only the folded
@@ -687,7 +815,7 @@ func (e *Engine) EvaluateCaseFold(command string, paths []string, parsed *analyz
 // is identical by construction, so this can only add evidence to a receipt,
 // never change a verdict or drop a rule the as-written evaluation named.
 func caseFoldResult(asWritten, folded EvalResult) EvalResult {
-	r := pickCaseFold(asWritten, folded)
+	r := withTiedRules(withTiedRules(pickCaseFold(asWritten, folded), folded), asWritten)
 	r.readingsCut = asWritten.readingsCut || folded.readingsCut
 	return r
 }
@@ -790,7 +918,8 @@ const (
 // What the record carries: when OFF is returned (almost always), exactly the
 // pre-#3991 decision, rules, reasons and taxonomy refs. When ON is returned, ON's
 // — the rules that fired once the program name was read, which is the evidence
-// for the stricter verdict. The two are never merged.
+// for the stricter verdict. The two are merged only on a plain AUDIT tie, and
+// only by adding rule names (withTiedRules).
 func (e *Engine) EvaluateProgramPaths(command string, paths []string, parsed *analyzer.ParsedCommand, cwd string, mode ProgramPathMode) EvalResult {
 	return e.evaluateProgramPaths(command, paths, parsed, cwd, mode, false)
 }
@@ -811,7 +940,7 @@ func (e *Engine) evaluateProgramPaths(command string, paths []string, parsed *an
 	case ProgramPathsOff:
 		return e.evaluate(command, paths, parsed, cwd, false, foldCase)
 	case ProgramPathsOn:
-		return e.evaluate(command, paths, parsed, cwd, true, foldCase)
+		return e.evaluateNamedPrograms(command, paths, parsed, cwd, foldCase)
 	}
 	off := e.evaluate(command, paths, parsed, cwd, false, foldCase)
 	// The regex-only fallback (no registry) reads no program names, so ON
@@ -819,18 +948,28 @@ func (e *Engine) evaluateProgramPaths(command string, paths []string, parsed *an
 	if e.registry == nil || !mayHaveProgramPaths(command, parsed) {
 		return off
 	}
-	return e.withReading(off, func(r *Engine) EvalResult { return r.evaluate(command, paths, parsed, cwd, true, foldCase) })
+	return e.withReading(off, func(r *Engine) EvalResult { return r.evaluateNamedPrograms(command, paths, parsed, cwd, foldCase) })
+}
+
+// evaluateNamedPrograms is the ON evaluation. A path runs a file, and a shell
+// never finds a builtin by one: when the evaluation read such a path as a builtin
+// (`/opt/x/bin/set`), in the command or in anything it carries, it raises a
+// decision as it always has and gives the record no name (EvalResult.unearned).
+// The pipeline says so itself (evaluateFrom, AnalysisContext.ReadsPathAsBuiltin):
+// a second parse here missed `/bin/bash -c '/opt/x/bin/set'` and `xargs`.
+func (e *Engine) evaluateNamedPrograms(command string, paths []string, parsed *analyzer.ParsedCommand, cwd string, foldCase bool) EvalResult {
+	return e.evaluate(command, paths, parsed, cwd, true, foldCase)
 }
 
 // stricterResult returns on when its decision is STRICTLY more restrictive than
 // off's, and off otherwise — ties, and anything outside the order, keep off
-// (in audit-only mode off may come back as BLOCK, see keptOnTie). This is the
+// (in audit-only mode off may come back as BLOCK, see keptOnTie; on a plain
+// AUDIT tie on's other rules follow off's own, see withTiedRules). This is the
 // max() #3991's safety rests on (see EvaluateProgramPaths).
 //
 // The order is local and total — ALLOW < AUDIT < REQUIRE_APPROVAL < BLOCK — and
-// deliberately NOT the combiner's decisionToSeverity, which has no
-// REQUIRE_APPROVAL case and ranks it below ALLOW (#3298). Using that here would
-// let an ON result at AUDIT replace an OFF REQUIRE_APPROVAL.
+// deliberately NOT decisionSeverity, which gives an unknown decision a rank
+// (0) instead of keeping off.
 //
 // Both results have already been through applyModeDowngrade, so under
 // audit-only a BLOCK arrives as AUDIT with OriginalDecision=BLOCK. Ranking on
@@ -841,7 +980,7 @@ func (e *Engine) evaluateProgramPaths(command string, paths []string, parsed *an
 // because the downgrade is monotone, the returned Decision still never falls
 // below OFF's.
 func stricterResult(off, on EvalResult) EvalResult {
-	r := pickStricter(off, on)
+	r := withTiedRules(pickStricter(off, on), on)
 	r.readingsCut = off.readingsCut || on.readingsCut
 	return r
 }
@@ -862,7 +1001,8 @@ func pickStricter(off, on EvalResult) EvalResult {
 // so no decision and no record changes. For such an off, preDowngradeRank is
 // 3, the top of the order, so stricterResult can never pick on (rn <= ro) and
 // returns keptOnTie(off, on). keptOnTie returns picked unchanged unless
-// picked.OriginalDecision is BLOCK, and off's is empty. That holds in every
+// picked.OriginalDecision is BLOCK, and off's is empty; withTiedRules adds
+// nothing to a BLOCK. That holds in every
 // mode: in enforce mode nothing carries an OriginalDecision, and in
 // audit-only a BLOCK with none is one the keep or enforce_rules already let
 // stand. An audit-only BLOCK that was lowered arrives as AUDIT with
@@ -929,7 +1069,17 @@ func (e *Engine) withReading(asWritten EvalResult, rewritten func(*Engine) EvalR
 // result. A text whose paths all stay within the bound is evaluated exactly
 // as before ADR-005. The dry run calls it for the command and for each text
 // it recovers.
+//
+// The result is then held at the default decision when it is an ALLOW and env
+// runs something no reading covers (#5587, floorUnreadEnv).
 func (e *Engine) evaluateReadings(command string, paths []string, parsed *analyzer.ParsedCommand, cwd string) EvalResult {
+	return e.floorUnreadEnv(command, e.EvaluateEnvAssignment(command, paths, parsed, cwd, EnvAssignmentStricter))
+}
+
+// evaluateReadingTree is evaluateReadings without the two readings beside the
+// tree, #5584's (EvaluateEnvAssignment) and #5433's (EvaluateGroupWordList):
+// the bounded tree, then the all-rewrites pass.
+func (e *Engine) evaluateReadingTree(command string, paths []string, parsed *analyzer.ParsedCommand, cwd string) EvalResult {
 	r := e.EvaluateLeadingComment(command, paths, parsed, cwd, LeadingCommentSkip)
 	if !r.readingsCut {
 		return r
@@ -937,6 +1087,7 @@ func (e *Engine) evaluateReadings(command string, paths []string, parsed *analyz
 	r.readingsCut = false
 	return stricterOf(r, func() EvalResult {
 		all := *e
+		all.readingsUsed = 0
 		all.readingsAllOn = true
 		a := all.EvaluateLeadingComment(command, paths, parsed, cwd, LeadingCommentSkip)
 		a.readingsCut = false
@@ -1271,6 +1422,22 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 		}
 		return ok
 	}
+	// A command that only lists ~/.ssh or reads its public files is recorded,
+	// not blocked (#5291, ssh_public_read.go). found is the list whose match
+	// would otherwise block. Text the dry run recovered is never lowered: it is
+	// judged without the pipe, redirect or assignment that stood around it.
+	sshPublic, sshConfigRead := false, false
+	sshPublicRead := func(found []string) bool {
+		if e.recoveredText {
+			return false
+		}
+		allowed, ok := e.sshPublicOnly(command, cwd, foldCase)
+		sshPublic = ok && e.onlySSHPublic(allowed, found, cwd, foldCase)
+		for p, read := range allowed {
+			sshConfigRead = sshConfigRead || read && sshTaxonomy(p) == sshConfigNode.TaxonomyRef
+		}
+		return sshPublic
+	}
 	// envConsumerNote is the assignment half of the same idea (#3630) and is
 	// kept in a SEPARATE variable on purpose: consumerOnly() suppresses a
 	// BLOCK, and an assignment must never be able to do that. `ssh -i key
@@ -1312,8 +1479,16 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 		// Only the block-severity categories decide a Unicode BLOCK
 		// (uniBlockRules, #5302): the audit-severity ones are recorded under
 		// it.
+		//
+		// A REQUIRE_APPROVAL (the default of configs/default_policy.yaml)
+		// outranks a finding that only records, and it names it (ADR-025):
+		// the person asked to approve sees why, and the event keeps the rule.
 		if len(uniRules) > 0 {
 			switch {
+			case uniDecision == DecisionAudit && r.Decision == DecisionRequireApproval:
+				r.TriggeredRules = append(r.TriggeredRules, uniRules...)
+				r.Reasons = append(r.Reasons, uniReasons...)
+				r.TaxonomyRefs = addUnicodeTaxonomy(r.TaxonomyRefs, uniRules)
 			case decisionSeverity(uniDecision) > decisionSeverity(r.Decision):
 				r.Decision = uniDecision
 				r.TriggeredRules = append([]string{}, uniRules...)
@@ -1415,6 +1590,23 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 				r.Decision = DecisionAudit
 			}
 		}
+		if sshPublic && !blocking {
+			// The first rule of a record is the one credited with it. Over an
+			// ALLOW that is this check, which made the AUDIT.
+			if r.Decision == DecisionAllow {
+				r.Decision = DecisionAudit
+				r.TriggeredRules = append([]string{ProtectedPathPublicRuleID}, r.TriggeredRules...)
+				r.Reasons = append([]string{sshPublicNote}, r.Reasons...)
+			} else {
+				r.TriggeredRules = append(r.TriggeredRules, ProtectedPathPublicRuleID)
+				r.Reasons = append(r.Reasons, sshPublicNote)
+			}
+			// The folder's own node says a private key was read. Only a read of
+			// config has a node that is true here.
+			if sshConfigRead {
+				r.TaxonomyRefs = analyzer.NormalizeTaxonomyRefs(append(r.TaxonomyRefs, sshConfigNode.TaxonomyRef))
+			}
+		}
 		r.Explanation = buildExplanation(r)
 		return r
 	}
@@ -1440,7 +1632,7 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 		for _, threat := range uniScan.Threats {
 			uniRules = append(uniRules, "unicode-"+threat.Category)
 			uniReasons = append(uniReasons, threat.Description)
-			if threat.Severity == "block" {
+			if threat.Severity == "block" && !unicodeRecordsOnly[threat.Category] {
 				hasBlockLevel = true
 				uniBlockRules = append(uniBlockRules, "unicode-"+threat.Category)
 			}
@@ -1453,7 +1645,7 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 	}
 
 	if protectedFirst {
-		if blocked, rule := e.checkProtectedPaths(paths, cwd, foldCase); blocked && !consumerOnly() {
+		if blocked, rule := e.checkProtectedPaths(paths, cwd, foldCase); blocked && !consumerOnly() && !sshPublicRead(paths) {
 			// The receipt names a read the command's consumer slots do not
 			// account for, not the slot's own file (#5021 P-c, pass 2):
 			// `kubectl --kubeconfig ~/.kube/config create secret generic x
@@ -1490,6 +1682,7 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 			Home:                e.homeDir,
 			ExecContext:         e.execContext,
 			ResolveProgramPaths: resolve,
+			Recovered:           e.recoveredText,
 		}
 		combined := e.registry.RunAll(ctx, string(e.policy.Defaults.Decision))
 		result.Decision = Decision(combined.Decision)
@@ -1514,6 +1707,7 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 		// #3995: the notes the stages left on the context ride out with the
 		// verdict. Read after RunAll; nothing decides on them.
 		result.Notes = ctx.Notes
+		result.unearned = ctx.ReadsPathAsBuiltin()
 
 		// Layer 2.5 post-pass: re-run protected-path matching against any
 		// paths the substitution analyzer reconstructed from `Name=value`
@@ -1531,7 +1725,7 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 		// on a path materialized from its text with the slots taken out
 		// (slotFreeMaterialized), and the receipt names that path, not the
 		// slot's. It can only raise.
-		if blocked, rule := e.checkProtectedPaths(ctx.MaterializedPaths, cwd, foldCase); blocked {
+		if blocked, rule := e.checkProtectedPaths(ctx.MaterializedPaths, cwd, foldCase); blocked && !sshPublicRead(ctx.MaterializedPaths) {
 			on := ctx.MaterializedPaths
 			if consumerOnly() {
 				on = e.slotFreeMaterialized(command, cwd, foldCase)
@@ -1690,6 +1884,11 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 		if e.policy.IsRuleDisabled(rule.ID) {
 			continue
 		}
+		// An action rule is a parsed match, which this path does not evaluate,
+		// and one with a text matcher beside it is off (ADR-033).
+		if rule.Match.Action != nil {
+			continue
+		}
 		// CI-context gate (issue #3291), mirroring RegexAnalyzer.Analyze on the
 		// pipeline path: a rule carrying match.context only applies when the
 		// runtime execution context matches. Checked before any matching so a
@@ -1749,7 +1948,7 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 						stmts, _ := analyzer.AttributionStatements(form)
 						notes = analyzer.AppendNote(notes, analyzer.Note{Kind: analyzer.NoteExcused, Rule: rule.ID, Detail: "intent:" + strings.Join(analyzer.MatchedIntentLabels(e.intentClassifier, form, stmts, rule.Match.CommandIntentExclude), ",")})
 					case e.positionExcluded(form, rule):
-						notes = analyzer.AppendNote(notes, analyzer.Note{Kind: analyzer.NoteExcused, Rule: rule.ID, Detail: "position:" + strings.Join(analyzer.MatchedPositions(form, rule.Match.CommandPositionExclude, analyzer.NewStatementFoldContext(form), func(s string) bool { return e.matchRulePattern(s, rule) }), ",")})
+						notes = analyzer.AppendNote(notes, analyzer.Note{Kind: analyzer.NoteExcused, Rule: rule.ID, Detail: "position:" + strings.Join(analyzer.MatchedPositions(form, rule.Match.PositionLabels(), analyzer.NewStatementFoldContext(form), func(s string) bool { return e.matchRulePattern(s, rule) }), ",")})
 					}
 					break
 				}
@@ -1932,11 +2131,12 @@ func (e *Engine) matchRule(command string, rule Rule) bool {
 // itself, so it runs last: only a rule that already matched and survived its
 // intent labels pays for it.
 func (e *Engine) positionExcluded(command string, rule Rule) bool {
-	if len(rule.Match.CommandPositionExclude) == 0 {
+	labels := rule.Match.PositionLabels()
+	if len(labels) == 0 {
 		return false
 	}
 	foldCtx := analyzer.NewStatementFoldContext(command)
-	return analyzer.PositionExcluded(command, rule.Match.CommandPositionExclude, foldCtx, func(s string) bool {
+	return analyzer.PositionExcluded(command, labels, foldCtx, func(s string) bool {
 		return e.matchRulePattern(s, rule)
 	})
 }

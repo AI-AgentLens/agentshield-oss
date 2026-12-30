@@ -7,8 +7,21 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
+
+// countUnlockedAppends counts the appends made without the lock, which a
+// writer does once its wait for the lock runs out. On a host slow enough for
+// that, a chain break is the documented outcome and says nothing about the
+// lock (#5387), so a test that expects an unbroken chain has to know.
+func countUnlockedAppends(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	n := new(atomic.Int32)
+	afterDegradedFollow = func() { n.Add(1) }
+	t.Cleanup(func() { afterDegradedFollow = nil })
+	return n
+}
 
 // TestAuditLogger_ConcurrentRotationLosesNoEntries is the regression test for
 // the concurrent half of #4042: a lock tied to the data file's own descriptor
@@ -33,12 +46,19 @@ import (
 // first Log() calls race for the same rotation, and it counts every entry
 // each writer sent — across both the live file and the rotated file — to
 // catch loss the chain state alone would miss.
+//
+// A writer that waited out the lock appends without it, so a chain broken in
+// that trial is by design and the trial is not judged on its chain. No trial
+// may lose an entry, and most of them have to be judged: a lock nobody can
+// take would otherwise excuse every trial.
 func TestAuditLogger_ConcurrentRotationLosesNoEntries(t *testing.T) {
 	const trials, writers = 100, 6
 	original := maxLogBytes
 	t.Cleanup(func() { maxLogBytes = original })
+	unlocked, excused := countUnlockedAppends(t), 0
 
 	for trial := 0; trial < trials; trial++ {
+		unlocked.Store(0)
 		logPath := filepath.Join(t.TempDir(), "audit.jsonl")
 		maxLogBytes = 1 << 30
 		seedLogAtThreshold(t, logPath, 5) // log is now sitting exactly at the (lowered) threshold
@@ -88,8 +108,16 @@ func TestAuditLogger_ConcurrentRotationLosesNoEntries(t *testing.T) {
 				trial, missing, writers, logPath)
 		}
 		if r := VerifyChain(logPath); r.State != ChainStateVerified {
+			if n := unlocked.Load(); n > 0 {
+				excused++
+				t.Logf("trial %d: chain %q after %d appends without the lock: %s", trial, r.State, n, r.Message)
+				continue
+			}
 			t.Errorf("trial %d: chain %q: %s", trial, r.State, r.Message)
 		}
+	}
+	if excused > trials/2 {
+		t.Errorf("%d of %d trials broke the chain after a writer gave up on the lock", excused, trials)
 	}
 }
 

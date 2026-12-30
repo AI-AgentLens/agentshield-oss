@@ -184,6 +184,23 @@ type Match struct {
 	// for?". Valid labels are defined in internal/analyzer/position.go;
 	// unknown labels fail policy load.
 	CommandPositionExclude []string `yaml:"command_position_exclude,omitempty"`
+	// ExcludeSearchNeedleOverLiteralInput applies the `search_needle`
+	// position exclusion only to searches whose input is literal: files named
+	// as plain words, or another plain search piped in (#5502, ADR-020). A
+	// search reading a process or command substitution, an expanded file
+	// operand, an expanding here-string or heredoc, a pipe from any other
+	// command, or /proc/<pid>/environ keeps the rule's match. For a rule whose
+	// pattern spans a data flow, where a needle spelling the whole flow could
+	// stand in for a source the pattern cannot read.
+	//
+	// The WHOLE exemption lives in this key, never beside `search_needle` in
+	// command_position_exclude: premium packs reach older binaries through
+	// /api/packs, an older binary ignores an unknown key, and so it reads the
+	// rule exactly as main does (no exemption, the safe direction). Listing
+	// `search_needle` too would give older binaries the exemption without the
+	// withdrawal. TestExcludeSearchNeedleOverLiteralInputStandsAlone checks
+	// the shipped packs; a load error would fail the whole policy instead.
+	ExcludeSearchNeedleOverLiteralInput bool `yaml:"exclude_search_needle_over_literal_input,omitempty"`
 	// CommandFoldSeparators makes the rule ALSO match the command with
 	// Unicode separators (U+00A0 and the other Zs/Zl/Zp characters) folded to a
 	// space (#4310). For rules whose pattern matches PROSE an LLM later reads
@@ -221,13 +238,21 @@ type Match struct {
 	Dataflow           *DataflowMatch   `yaml:"dataflow,omitempty"`
 	Semantic           *SemanticMatch   `yaml:"semantic,omitempty"`
 	Stateful           *StatefulMatch   `yaml:"stateful,omitempty"`
+	// Action is a structural match that can also name an argument by pattern
+	// and by position, in one block or a list of blocks (ADR-033,
+	// action_match.go). A rule that carries it carries no other matcher and
+	// never allows; one that does, or whose block does not read whole, is off
+	// with a config warning. Only the pipeline evaluates it, as it alone
+	// evaluates Structural.
+	Action *ActionMatch `yaml:"action,omitempty"`
 	// Context gates a rule on the runtime execution environment (issue #3291).
 	// It is a precondition, not a matcher: it decides whether the rule APPLIES,
 	// not what text it matches, so it must be combined with a command_regex /
 	// command_prefix / command_exact predicate. Currently only supported on
 	// such regex-family rules — BuildAnalyzerPipeline rejects a context gate on
 	// a structural/dataflow/semantic/stateful rule at load time rather than
-	// letting it silently no-op (the recurring "inert match field" trap).
+	// letting it silently no-op (the recurring "inert match field" trap), and
+	// an action rule that carries one is off, with a warning.
 	Context *ContextMatch `yaml:"context,omitempty"`
 	// PowerShell matches what the PowerShell lane read (ADR-001 step 5,
 	// facts_rules.go). Only Engine.EvaluateFacts reads it: the shell pipeline
@@ -429,7 +454,8 @@ type StructuralMatch struct {
 	HasPipe         *bool    `yaml:"has_pipe,omitempty"`           // command contains a pipe operator
 	PipeTo          []string `yaml:"pipe_to,omitempty"`            // RHS of pipe is one of these executables
 	PipeToFlagsNone []string `yaml:"pipe_to_flags_none,omitempty"` // don't match if pipe_to segment has any of these flags
-	PipeFrom        []string `yaml:"pipe_from,omitempty"`          // LHS of pipe is one of these executables
+	PipeToRunsStdin bool     `yaml:"pipe_to_runs_stdin,omitempty"` // the pipe_to segment's program is its stdin, not a script file it names
+	PipeFrom        []string `yaml:"pipe_from,omitempty"`          // LHS of pipe is one of these executables, upstream of pipe_to
 
 	// Modifiers
 	Negate bool `yaml:"negate,omitempty"` // invert match (for ALLOW overrides)
@@ -475,7 +501,9 @@ type ChainStep struct {
 	ExecutableAny []string `yaml:"executable_any,omitempty"` // segment executable is one of these
 	FlagsAny      []string `yaml:"flags_any,omitempty"`      // segment has at least one of these flags
 	FlagsNone     []string `yaml:"flags_none,omitempty"`     // segment must NOT have any of these flags
+	RunsStdin     bool     `yaml:"runs_stdin,omitempty"`     // the segment's program is its stdin, not a script file it names
 	ArgsAny       []string `yaml:"args_any,omitempty"`       // any positional arg matches glob
+	SubcommandAny []string `yaml:"subcommand_any,omitempty"` // the segment's subcommand (`push` in `git push`) is one of these
 	// RedirectOpsAny: the segment carries a redirect whose operator is one
 	// of these, spelled as the parser spells it ("<<<" is a here-string).
 	// Unknown spellings fail policy load (#5210).
@@ -575,6 +603,32 @@ type EvalResult struct {
 	// layers' tie rule (keptFor, #5089). Unexported: it is never serialized,
 	// never reaches the audit event and never decides anything.
 	kept keptFor
+	// recovered counts the rules at the end of TriggeredRules that a plain
+	// AUDIT tie added from a text the dry run recovered (withRecoveredRules,
+	// ADR-034) or from a reading it dropped (withTiedNames, ADR-043);
+	// RulesBeforeRecovered reads it. Unexported: never serialized, never in
+	// the record, and it decides nothing.
+	recovered int
+	// unreadEnv says floorUnreadEnv made this result: the default decision in
+	// the place of an ALLOW (#5587). The dry run reads it, because it drops a
+	// recovered text's result when no rule decided it. Unexported: never
+	// serialized, never in the record.
+	unreadEnv bool
+	// tied are the rules a plain AUDIT tie between two readings adds to this
+	// record (withTiedRules, ADR-043). They wait beside it until the outermost
+	// layer appends them (withTiedNames), so no layer sees them. Unexported:
+	// never serialized.
+	tied tiedRules
+	// unearned says this result reads the command as something it is not: a
+	// quoted word as a flag (`git commit -m "--no-verify"`), the text of a
+	// comment line as code, a builtin in capitals (`SET`) or a
+	// file behind a path (`/opt/x/bin/set`) as the builtin. It may still raise a
+	// decision, but a tie takes no name from it (withTiedRules). Set by the layer that made the reading, and kept by the
+	// combine steps when they keep this result, so no layer further out takes
+	// the name either. The dry run's own names (withRecoveredRules) do not
+	// ask it: a recovered text is a command of its own, with the record it gets
+	// when typed. Unexported: never serialized.
+	unearned bool
 	// deciders are the ids of the findings that decided this result's BLOCK
 	// (#5302), set at every place a BLOCK is decided or raised
 	// (blockDecidedBy): the combiner's and the regex fallback's winning rules,

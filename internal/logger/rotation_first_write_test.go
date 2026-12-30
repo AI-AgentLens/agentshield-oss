@@ -451,6 +451,9 @@ func TestAuditLogger_ReopenRereadsHeadRegardlessOfSize(t *testing.T) {
 // verify. Kills the "skip the re-lock after reopen" mutant in Log, which
 // nothing else in the package exercises (the reviewer measured 198 of 200
 // trials broken with it).
+//
+// A trial whose chain broke after a writer waited out the lock is not judged,
+// as in the rotation test (#5387); most trials have to be.
 func TestAuditLogger_StaleReopenersConcurrent(t *testing.T) {
 	const trials, writers, writes = 200, 8, 3
 	original := maxLogBytes
@@ -458,6 +461,7 @@ func TestAuditLogger_StaleReopenersConcurrent(t *testing.T) {
 
 	broken := 0
 	firstMsg := ""
+	unlocked, excused := countUnlockedAppends(t), 0
 	for trial := 0; trial < trials; trial++ {
 		logPath := filepath.Join(t.TempDir(), "audit.jsonl")
 		maxLogBytes = 1 << 30
@@ -489,6 +493,7 @@ func TestAuditLogger_StaleReopenersConcurrent(t *testing.T) {
 			t.Fatalf("trial %d: the rotator did not rotate the log, so no writer holds a stale descriptor: %v", trial, err)
 		}
 
+		unlocked.Store(0)
 		var wg sync.WaitGroup
 		start := make(chan struct{})
 		for i := range stale {
@@ -506,6 +511,11 @@ func TestAuditLogger_StaleReopenersConcurrent(t *testing.T) {
 		wg.Wait()
 
 		if r := VerifyChain(logPath); r.State != ChainStateVerified {
+			if n := unlocked.Load(); n > 0 {
+				excused++
+				t.Logf("trial %d: chain %q after %d appends without the lock: %s", trial, r.State, n, r.Message)
+				continue
+			}
 			broken++
 			if firstMsg == "" {
 				firstMsg = string(r.State) + ": " + r.Message
@@ -515,6 +525,9 @@ func TestAuditLogger_StaleReopenersConcurrent(t *testing.T) {
 	t.Logf("trials=%d writers=%d writes/trial=%d: chains not verified in %d trials", trials, writers, writers*writes, broken)
 	if broken != 0 {
 		t.Errorf("%d of %d trials left the chain unverified (first: %s)", broken, trials, firstMsg)
+	}
+	if excused > trials/2 {
+		t.Errorf("%d of %d trials broke the chain after a writer gave up on the lock", excused, trials)
 	}
 }
 

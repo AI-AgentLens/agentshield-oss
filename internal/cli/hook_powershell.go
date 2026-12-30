@@ -130,14 +130,18 @@ type psLane struct {
 
 // lane is the shared lane this call reads with.
 func (l *psLane) lane() *assembly.PowerShellLane {
+	// The bridges' rebuilt texts earn no is_self_mgmt label (#5640).
+	bridge := *l
+	bridge.engine = l.engine.WithoutSelfMgmt()
 	return &assembly.PowerShellLane{
-		Engine:   l.engine,
-		Env:      l.env,
-		Opts:     l.opts,
-		Cwd:      l.cwd,
-		MaxDepth: l.maxDepth,
-		POSIX:    l.readPOSIX,
-		Reader:   psRead,
+		Engine:      l.engine,
+		Env:         l.env,
+		Opts:        l.opts,
+		Cwd:         l.cwd,
+		MaxDepth:    l.maxDepth,
+		POSIX:       l.readPOSIX,
+		BridgePOSIX: bridge.readPOSIX,
+		Reader:      psRead,
 		// The native-command bridge (#4768) on every row the lane is on
 		// (Kai, 2026-11-04). On the Copilot rows POSIX also reads the raw
 		// text, but it misses a native program written the Windows way:
@@ -151,7 +155,7 @@ func (l *psLane) lane() *assembly.PowerShellLane {
 		// Copy-Item, Get-Content, Set-Content … and `> file` read as their
 		// POSIX twins, a second POSIX text beside the bridge's (raise-only).
 		CmdletBridge: cmdletBridge,
-		TwinPOSIX:    l.readTwin,
+		TwinPOSIX:    bridge.readTwin,
 	}
 }
 
@@ -214,7 +218,9 @@ func (l *psLane) readPOSIX(text string) policy.EvalResult {
 		// self-protection rules (middlewareBlockPastChainBound).
 		if blocked, ok := middlewareBlockPastChainBound(text, l.cwd, l.source); ok {
 			r := *blocked
-			r.Notes = append(r.Notes, chainTooLongNote(chain))
+			if chain.Nesting == "" {
+				r.Notes = append(r.Notes, chainTooLongNote(chain))
+			}
 			return r
 		}
 		return pastChainBoundResult(chain, l.cfg)

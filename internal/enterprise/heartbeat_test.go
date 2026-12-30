@@ -229,3 +229,65 @@ func TestSendHeartbeat_RulesLoadedIsNotAFileCount(t *testing.T) {
 		t.Fatalf("rules_loaded = %d, want 5 — nine YAML files on disk must not become the count", got.RulesLoaded)
 	}
 }
+
+// #5604: a revoked heartbeat ends the loop only when the caller says what to do.
+// A managed host passes nil, so its heartbeat keeps trying and the watchdog and
+// policy sync in the same process live on.
+func TestHeartbeatLoop_Revoked(t *testing.T) {
+	run := func(answers []bool, onRevoked func()) (sent int) {
+		ticks := make(chan time.Time, len(answers))
+		for range answers[1:] {
+			ticks <- time.Time{}
+		}
+		close(ticks)
+		heartbeatLoop(ticks, func() bool { sent++; return answers[sent-1] }, onRevoked)
+		return sent
+	}
+	if n := run([]bool{true, true, false}, nil); n != 3 {
+		t.Errorf("managed host: %d heartbeats sent, want 3 (it must keep trying after a revocation)", n)
+	}
+	revoked := 0
+	if n := run([]bool{false, true, false}, func() { revoked++ }); n != 2 || revoked != 1 {
+		t.Errorf("login install: %d heartbeats and %d revocations handled, want 2 and 1", n, revoked)
+	}
+}
+
+func TestForgetSignInAndExit(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, ".agentshield")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"credentials.json", "last_heartbeat", "agentshield.yaml"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code := -1
+	exitProcess = func(c int) { code = c }
+	t.Cleanup(func() { exitProcess = os.Exit })
+	ForgetSignInAndExit()
+	left, _ := os.ReadDir(dir)
+	if code != 0 || len(left) != 1 || left[0].Name() != "agentshield.yaml" {
+		t.Errorf("exit code %d, files left %v; want 0 and only agentshield.yaml", code, left)
+	}
+}
+
+// RunHeartbeat hands onRevoked to the loop: a login install ends on the first
+// revoked answer.
+func TestRunHeartbeat_RevokedEndsALoginInstall(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"reason": "agent_revoked"}`))
+	}))
+	defer server.Close()
+	revoked := make(chan struct{})
+	go RunHeartbeat(&HeartbeatConf{URL: server.URL, Token: "tok"}, t.TempDir(), func() { close(revoked) })
+	select {
+	case <-revoked:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the server revoked this agent and onRevoked was not called")
+	}
+}

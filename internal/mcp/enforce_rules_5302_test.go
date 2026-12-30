@@ -133,7 +133,9 @@ func TestApplyToolCallMode_EnforceRules_EnforceModeUnchanged_5302(t *testing.T) 
 // A tie inside the evaluator (the case-folded reading, #4194) keeps the
 // as-written record; a listed rule that BLOCKs only in the folded reading
 // still decided the call's BLOCK (tiedBlock), as the shell's keptOnTie
-// keeps a BLOCK only another reading's listed rule made.
+// keeps a BLOCK only another reading's listed rule made. The kept record
+// leads with that listed rule and the reason it had in the folded reading,
+// then the as-written record (#5349).
 func TestStricterMCPResult_FoldedReadingsListedRuleCounts_5302(t *testing.T) {
 	pol := &MCPPolicy{
 		Defaults: MCPDefaults{Decision: policy.DecisionAudit},
@@ -153,9 +155,10 @@ func TestStricterMCPResult_FoldedReadingsListedRuleCounts_5302(t *testing.T) {
 	ev := NewPolicyEvaluator(pol)
 	ev.EnforceRules([]string{"zz5302-lower-path"})
 	got := ev.ApplyModeKeepingSelfProtection(ev.EvaluateToolCall("zz5302_read", args), "audit-only", "zz5302_read", args)
-	if n := len(got.TriggeredRules); got.Decision != policy.DecisionBlock || n < 2 || got.TriggeredRules[n-1] != policy.EnforceRulesRuleID ||
-		!slices.Equal(got.TriggeredRules[:n-1], enf.TriggeredRules) {
-		t.Errorf("%s (original %q) %v; want BLOCK, the as-written record, then %s", got.Decision, got.OriginalDecision, got.TriggeredRules, policy.EnforceRulesRuleID)
+	if n := len(got.TriggeredRules); got.Decision != policy.DecisionBlock || n < 3 || got.TriggeredRules[0] != "zz5302-lower-path" ||
+		got.TriggeredRules[n-1] != policy.EnforceRulesRuleID || !slices.Equal(got.TriggeredRules[1:n-1], enf.TriggeredRules) ||
+		len(got.Reasons) == 0 || got.Reasons[0] != "held path" {
+		t.Errorf("%s (original %q) %v %q; want BLOCK, the listed rule and its reason, the as-written record, then %s", got.Decision, got.OriginalDecision, got.TriggeredRules, got.Reasons, policy.EnforceRulesRuleID)
 	}
 	ev.EnforceRules([]string{"zz5302-unrelated"})
 	if got := ev.ApplyModeKeepingSelfProtection(ev.EvaluateToolCall("zz5302_read", args), "audit-only", "zz5302_read", args); got.Decision != policy.DecisionAudit {

@@ -830,7 +830,11 @@ func (b *hookBudget) withholdIfTooSlow(e *logger.AuditEvent, elapsed time.Durati
 	if !slow {
 		return e
 	}
-	w := e.WithAgentTextWithheld(logger.Withheld{Detail: why, KeepFailureText: true})
+	w := e.WithAgentTextWithheld(logger.Withheld{
+		Detail:          why,
+		KeepFailureText: true,
+		Fingerprint:     commandFingerprint(e.Command, fingerprintHashLimit),
+	})
 	return &w
 }
 
@@ -875,7 +879,7 @@ func (b *hookBudget) answerFailSafe() {
 	}
 	// Gary, 2026-11-06: withheld instead of scrubbed when scrubbing would
 	// land the answer past the harness timeout.
-	f.labels = b.scrubOrWithhold(f.labels, len(c.command), time.Since(hookProcessStart))
+	f.labels = b.scrubOrWithhold(f.labels, len(c.command), time.Since(hookProcessStart)).withFingerprint(c.command)
 	result, event, write := failSafeReading(f, c.command, cwd, c.source, c.sessionID)
 	write(event)
 	if auditLog != nil {

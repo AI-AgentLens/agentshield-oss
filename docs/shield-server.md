@@ -372,7 +372,9 @@ to #4248 (most credential rules match only MCP tool names).
   `chain_too_long` note (the server has no managed host, so the hook's
   managed BLOCK past the bound does not apply), on every shell reading (`readShell`: a request with
   no key, a routed POSIX lane, the PowerShell lane's nested bash texts and
-  native-command bridge).
+  native-command bridge). A shell text nested deeper than 64 levels is
+  different: it is a BLOCK, `shell-nesting-too-deep` (#4784, ADR-067), so it is
+  stopped before a client gives up waiting.
 - Command text is sensitive: deploy in the customer's VPC when the commands
   themselves must not leave the org.
 

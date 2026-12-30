@@ -355,4 +355,6 @@ agentshield mcp-http-proxy --upstream <url> --port <port>  # HTTP MCP proxy
 agentshield version                  # Check version
 agentshield log                      # View audit log
 agentshield log --decision BLOCK     # View blocked commands only
+agentshield log --would-block        # Audit-only mode: what enforce mode would have blocked
+agentshield log --summary            # Totals, and would-be blocks per rule
 ```

@@ -14,9 +14,9 @@ import (
 )
 
 // #4560 at the agentless surface: /v1/evaluate and the server's own audit log
-// carry the approved node for a built-in unicode-zero-width BLOCK, as the
+// carry the approved node for a built-in unicode-zero-width finding, as the
 // local hook does.
-func TestEvaluateShellZeroWidthBlockCarriesInvisibleUnicodeNode(t *testing.T) {
+func TestEvaluateShellZeroWidthCarriesInvisibleUnicodeNode(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "audit.jsonl")
 	srv, err := NewServer(Options{Version: "test", LogPath: logPath, Mode: "enforce"})
 	if err != nil {
@@ -32,8 +32,8 @@ func TestEvaluateShellZeroWidthBlockCarriesInvisibleUnicodeNode(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", code)
 	}
-	if resp.Decision != "BLOCK" {
-		t.Fatalf("decision = %q, want BLOCK (rules=%v)", resp.Decision, resp.Rules)
+	if resp.Decision != "AUDIT" { // ADR-025: recorded, not stopped
+		t.Fatalf("decision = %q, want AUDIT (rules=%v)", resp.Decision, resp.Rules)
 	}
 	found := false
 	for _, r := range resp.Rules {
@@ -56,7 +56,7 @@ func TestEvaluateShellZeroWidthBlockCarriesInvisibleUnicodeNode(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &ev); err != nil {
 		t.Fatalf("decode audit line: %v", err)
 	}
-	if ev.Decision != "BLOCK" || !reflect.DeepEqual(ev.TaxonomyRefs, want) {
-		t.Errorf("logged event = {decision:%s taxonomy:%v}, want {BLOCK %v}", ev.Decision, ev.TaxonomyRefs, want)
+	if ev.Decision != "AUDIT" || !reflect.DeepEqual(ev.TaxonomyRefs, want) {
+		t.Errorf("logged event = {decision:%s taxonomy:%v}, want {AUDIT %v}", ev.Decision, ev.TaxonomyRefs, want)
 	}
 }

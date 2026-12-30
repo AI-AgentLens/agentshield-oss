@@ -42,7 +42,7 @@ func spReceiptRows(home string) []spReceiptRow {
 		{"binary replace", "sp-block-binary-replace", "cp /tmp/x /usr/local/bin/" + as, []string{spNodeTampering}},
 
 		// sp-block-delete-config, split by target. A log is exactly what the
-		// community rule ts-block-agentshield-log-delete protects (#4603 pass 1,
+		// community rule ts-block-agentshield-log-delete names (#4603 pass 1,
 		// finding 1: these cited tampering).
 		{"delete the audit log", "sp-block-delete-config", "r" + "m " + dir + "/audit.jsonl", []string{spNodeAuditTrail}},
 		{"delete the logs directory", "sp-block-delete-config", "r" + "m -rf " + dir + "/logs/", []string{spNodeAuditTrail}},

@@ -213,10 +213,13 @@ func (e *Engine) applyMode(r EvalResult) EvalResult {
 }
 
 // enforceRulesWarnings reports enforce_rules entries that keep nothing,
-// through ConfigWarnings. Two kinds:
+// through ConfigWarnings. Three kinds:
 //
 //   - an id disable_rules also lists: the rule never fires, so it never
 //     decides a BLOCK;
+//   - an id whose loaded rules only record or ask: there is no BLOCK to keep.
+//     A release can move a listed rule from BLOCK to AUDIT (ADR-021), and the
+//     list then stops doing what its owner thinks it does;
 //   - an id this policy can check and has no rule for. The shell policy knows
 //     its own rules (the policy file, the embedded and disk shell packs). An
 //     id is checked when its first dash-separated word is the first word of
@@ -236,9 +239,13 @@ func enforceRulesWarnings(p *Policy) []string {
 		return nil
 	}
 	known := make(map[string]bool, len(p.Rules))
+	blocks := map[string]bool{}
 	families := map[string]bool{}
 	for _, r := range p.Rules {
 		known[r.ID] = true
+		if r.Decision == DecisionBlock {
+			blocks[r.ID] = true
+		}
 		if f, _, ok := strings.Cut(r.ID, "-"); ok && f != "" {
 			families[f] = true
 		}
@@ -250,6 +257,8 @@ func enforceRulesWarnings(p *Policy) []string {
 			out = append(out, "enforce_rules has an empty entry — it keeps nothing")
 		case p.IsRuleDisabled(id):
 			out = append(out, fmt.Sprintf("enforce_rules lists %q, which disable_rules switches off — it never fires, so audit-only mode keeps nothing for it", id))
+		case known[id] && !blocks[id]:
+			out = append(out, fmt.Sprintf("enforce_rules lists %q, which never blocks (its decision is not BLOCK) — there is no BLOCK for audit-only mode to keep", id))
 		case known[id] || id == analyzer.EgressAllowlistRuleID:
 		default:
 			if f, _, ok := strings.Cut(id, "-"); ok && families[f] {

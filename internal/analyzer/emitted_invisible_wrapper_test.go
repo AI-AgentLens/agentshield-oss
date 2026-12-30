@@ -2,6 +2,7 @@ package analyzer_test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,7 +11,7 @@ import (
 
 // TestEmittedInvisibleBehindWrapper_4660 pins, on the full pipeline, the #4660
 // fix round: TP-STEG-AI-003 (`printf` of five escaped U+200B into source)
-// BLOCKs bare, and must BLOCK behind every exec wrapper the parity sweeps
+// is found bare, and must be found behind every exec wrapper the parity sweeps
 // prefix it with — TestWrapperPositionalParity, TestWrapperValueFlagParity and
 // TestExecWrapperParity each counted it as one more leak (47 > 46) before the
 // emitted-escape reading looked through wrappers. TestIFSSeparatorParity,
@@ -19,7 +20,10 @@ import (
 // hex and octal spellings (#4659) and the \u spelling (#4660) each get the
 // same wrapper matrix.
 //
-// Pipeline-only on purpose: the BLOCK comes from the guardian, which the
+// The finding records since ADR-025; until then these rows were BLOCKs. The
+// test asks for the finding by name, which a default AUDIT does not carry.
+//
+// Pipeline-only on purpose: the finding comes from the guardian, which the
 // regex-only engine behind TestAccuracy_* does not run, so these rows would be
 // skipped there. Escapes are built from a backslash at run time.
 func TestEmittedInvisibleBehindWrapper_4660(t *testing.T) {
@@ -37,27 +41,27 @@ func TestEmittedInvisibleBehindWrapper_4660(t *testing.T) {
 		t.Fatal("TP-STEG-AI-003 is gone from the corpus; this test pins it")
 	}
 
-	block := func(t *testing.T, cmd string) {
+	records := func(t *testing.T, cmd string) {
 		t.Helper()
 		res := engine.Evaluate(cmd, nil)
-		if string(res.Decision) != "BLOCK" {
-			t.Errorf("%q decided %s (rules %v), want BLOCK", cmd, res.Decision, res.TriggeredRules)
+		if string(res.Decision) != "AUDIT" || !slices.Contains(res.TriggeredRules, "guardian-unicode_steganography") {
+			t.Errorf("%q decided %s (rules %v), want AUDIT naming guardian-unicode_steganography", cmd, res.Decision, res.TriggeredRules)
 		}
 	}
 
 	t.Run("TP-STEG-AI-003", func(t *testing.T) {
-		block(t, steg)
+		records(t, steg)
 		for _, w := range []string{"sudo", "nohup", "env", "env -i", "/usr/bin/env", "sudo -u root", "command",
 			"flock -w 5 /var/lock/deploy.lock", "chroot /mnt/rootfs", "setarch x86_64", "busybox",
 			"setpriv --reuid=0 --regid=0 --clear-groups", "runuser -u root", "runuser -u root --",
 			"strace -o /tmp/trace.log", "timeout -s KILL 5", "taskset -c 0-3"} {
-			block(t, w+" "+steg)
+			records(t, w+" "+steg)
 		}
 		// The other sweeps that counted it: TestIFSSeparatorParity,
 		// TestUnsetParamExpParity and TestHeredocShellExecParity.
-		block(t, strings.Replace(steg, "printf ", "printf${IFS}", 1))
-		block(t, "p${zqx}rintf"+strings.TrimPrefix(steg, "printf"))
-		block(t, "bash <<EOF\n"+steg+"\nEOF")
+		records(t, strings.Replace(steg, "printf ", "printf${IFS}", 1))
+		records(t, "p${zqx}rintf"+strings.TrimPrefix(steg, "printf"))
+		records(t, "bash <<EOF\n"+steg+"\nEOF")
 	})
 
 	escape := func(enc, prog string) string {
@@ -92,7 +96,7 @@ func TestEmittedInvisibleBehindWrapper_4660(t *testing.T) {
 			t.Errorf("%q decided BLOCK (rules %v)", cmd, res.TriggeredRules)
 		}
 	}
-	// Each row BLOCKs only where the program that runs there writes the
+	// Each row is found only where the program that runs there writes the
 	// bytes (class 4; Gary, 2026-10-30): printf behind any wrapper; echo bare
 	// or behind `builtin`; `echo -e` and `command echo` for hex and \0ddd.
 	// echo without -e behind sudo/env/nohup is /bin/echo, which writes the
@@ -117,7 +121,7 @@ func TestEmittedInvisibleBehindWrapper_4660(t *testing.T) {
 				}
 				t.Run(enc+"/"+wrapper+"/"+prog, func(t *testing.T) {
 					if fire {
-						block(t, cmd)
+						records(t, cmd)
 					} else {
 						quiet(t, cmd)
 					}

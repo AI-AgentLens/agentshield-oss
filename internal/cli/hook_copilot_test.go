@@ -6,9 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/AI-AgentLens/agentshield/internal/hookentry"
 	"github.com/AI-AgentLens/agentshield/internal/testhome"
 )
 
@@ -349,6 +351,7 @@ func TestSetupCopilotCLI_WritesOwnedHookFile(t *testing.T) {
 		Hooks   map[string][]struct {
 			Type       string            `json:"type"`
 			Bash       string            `json:"bash"`
+			PowerShell string            `json:"powershell"`
 			Env        map[string]string `json:"env"`
 			TimeoutSec int               `json:"timeoutSec"`
 		} `json:"hooks"`
@@ -363,7 +366,12 @@ func TestSetupCopilotCLI_WritesOwnedHookFile(t *testing.T) {
 	e := entries[0]
 	// The binary path is wherever resolveAgentShieldPath finds one: the
 	// installed agentshield on a dev machine, the test binary on CI.
-	if e.Type != "command" || !strings.HasSuffix(e.Bash, " hook") || e.Env["AGENTSHIELD_AGENT_ID"] != "copilot-cli" || e.TimeoutSec != 30 {
+	// setup_copilot_powershell_5067_test.go pins the whole file per OS.
+	runs := strings.HasSuffix(e.Bash, " hook")
+	if runtime.GOOS == "windows" {
+		_, runs = hookentry.PowerShellProgram(e.PowerShell)
+	}
+	if e.Type != "command" || !runs || e.Env["AGENTSHIELD_AGENT_ID"] != "copilot-cli" || e.TimeoutSec != 30 {
 		t.Errorf("hook entry = %+v", e)
 	}
 	if ours, _ := isAgentShieldCopilotHookFile(path); !ours {

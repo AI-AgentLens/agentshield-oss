@@ -212,6 +212,66 @@ rules: []
 	}
 }
 
+// The file's only comments are the header the CLI wrote itself, which every
+// rewrite puts back: nothing is lost, so there is nothing to warn about
+// (#5348). One comment of the user's own is still a loss.
+func TestRule_OwnHeaderIsNoComment(t *testing.T) {
+	home := withFakeHomeForRule(t)
+	policyFile := filepath.Join(home, ".agentshield", "policy.yaml")
+	run := func(id string, op ruleOp) string {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		if err := ruleMutate(&out, &errBuf, id, op); err != nil {
+			t.Fatal(err)
+		}
+		return errBuf.String()
+	}
+	rewrite := func(edit func(string) string) {
+		t.Helper()
+		data, err := os.ReadFile(policyFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(policyFile, []byte(edit(string(data))), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const note = "comments in policy.yaml will be lost"
+
+	for i, step := range []struct {
+		id string
+		op ruleOp
+	}{{"a", ruleOpEnforce}, {"b", ruleOpEnforce}, {"a", ruleOpUnenforce}, {"c", ruleOpDisable}, {"c", ruleOpAllow}} {
+		if got := run(step.id, step.op); strings.Contains(got, note) {
+			t.Errorf("call %d warns about the CLI's own header: %s", i+1, got)
+		}
+	}
+	// A file saved by an editor that writes CRLF, and one an older version
+	// wrote, whose header had no enforce line.
+	rewrite(func(s string) string { return strings.ReplaceAll(s, "\n", "\r\n") })
+	if got := run("d", ruleOpDisable); strings.Contains(got, note) {
+		t.Errorf("CRLF header: %s", got)
+	}
+	rewrite(func(string) string {
+		return "# AgentShield local policy\n# Edit by hand to add custom rules; `agentshield rule disable/allow` updates `disable_rules:`.\n\nversion: \"0.1\"\n"
+	})
+	if got := run("d", ruleOpDisable); strings.Contains(got, note) {
+		t.Errorf("older header: %s", got)
+	}
+
+	for name, edit := range map[string]func(string) string{
+		"below the header":   func(s string) string { return s + "# keep this rule: ticket 12\n" },
+		"inside the header":  func(s string) string { return strings.Replace(s, "\n", "\n# mine\n", 1) },
+		"header line edited": func(s string) string { return strings.Replace(s, "local policy", "local policy (ours)", 1) },
+		"indented":           func(s string) string { return s + "  # mine\n" },
+	} {
+		rewrite(edit)
+		if got := run("x-"+name, ruleOpDisable); !strings.Contains(got, note) {
+			t.Errorf("%s: a user's comment is lost without the note; stderr %q", name, got)
+		}
+	}
+}
+
 // TestRule_List_PrintsDisabledRules — list reflects disabled state.
 func TestRule_List_PrintsDisabledRules(t *testing.T) {
 	withFakeHomeForRule(t)

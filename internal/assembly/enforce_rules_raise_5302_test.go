@@ -14,7 +14,7 @@ import (
 // post-pass appends protected-path-via-substitution to an AUDIT record (ia1:
 // sec-block-etc-shadow, lowered by its doc-text label; p8:
 // sec-audit-config-files), and the Unicode fold records the audit-severity
-// homoglyph category under the zero-width BLOCK (u1). The second pass added
+// homoglyph category under the tag-character BLOCK (u1). The second pass added
 // p7: the carrier-body raise appends protected-path to the AUDIT record of
 // sec-audit-docker-inspect-env, for a customer's own protected folder that
 // no pack rule names (~/acme-secrets/**). Listing the rule that
@@ -37,8 +37,8 @@ func er5302RaiseProbes() []er5302Probe {
 			"D=" + home + "; c" + "at $D/.a" + "ws/credentials",
 			"sec-audit-config-files", "protected-path-via-substitution"},
 		{"u1 Unicode fold",
-			"echo hel" + "\u200b" + "lo; echo " + "\u0440" + "aste",
-			"unicode-homoglyph-cyrillic", "unicode-zero-width"},
+			"echo hel" + "\U000e0041" + "lo; echo " + "\u0440" + "aste",
+			"unicode-homoglyph-cyrillic", "unicode-tag-char"},
 		{"p7 carrier-body raise onto an AUDIT rule",
 			`docker inspect web; bash -c "c` + `at ~/acme-secrets/db-password.txt"`,
 			"sec-audit-docker-inspect-env", "protected-path"},

@@ -152,6 +152,39 @@ func (g *GuardianAnalyzer) Analyze(ctx *analyzer.AnalysisContext) []analyzer.Fin
 		}
 	}
 
+	// Invisible characters written literally (#5481): one U+00AD SOFT HYPHEN,
+	// U+FE0F or U+115F inside a word, or U+3164/U+2800 standing in for the
+	// spaces, renders as the plain directive and dropped every prose BLOCK.
+	// The shell unicode-* checks leave these characters alone on purpose
+	// (internal/unicode/scanner.go: they have legitimate uses in prose) and
+	// rely on the rendered-text fold the MCP surfaces run (#4298); the shell
+	// guardian never ran it. RecoverInvisibleText removes what renders as
+	// nothing and folds what renders as a blank cell to a space, and leaves
+	// every visible letter alone, so a reading matches exactly what main
+	// would match if the invisible characters were absent. Prose-only, and
+	// every form above is read (the raw text, the shell-normalized ones and
+	// the decoded ones), so the axes combine: SHY plus NBSP, or SHY plus a
+	// `\x20` escape. The fold is a no-op without a non-ASCII byte, which is
+	// where an all-ASCII command stops.
+	seenRendered := make(map[string]bool, len(forms)+len(proseForms))
+	for _, form := range forms {
+		seenRendered[form] = true
+	}
+	for _, form := range proseForms {
+		seenRendered[form] = true
+	}
+	var renderedForms []string
+	for _, group := range [][]string{forms, proseForms} {
+		for _, form := range group {
+			abandon.Checkpoint()
+			if rendered, changed := pkgunicode.RecoverInvisibleText(form); changed && !seenRendered[rendered] {
+				seenRendered[rendered] = true
+				renderedForms = append(renderedForms, rendered)
+			}
+		}
+	}
+	proseForms = append(proseForms, renderedForms...)
+
 	var findings []analyzer.Finding
 	seen := make(map[string]int) // signal ID -> index into findings
 	type candidate struct {

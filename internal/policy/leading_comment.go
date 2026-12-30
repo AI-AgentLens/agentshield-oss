@@ -154,6 +154,9 @@ func (e *Engine) EvaluateLeadingComment(command string, paths []string, parsed *
 	if preDowngradeRank(below) < 0 {
 		return asWritten
 	}
+	// On a tie the record is the command's own: a rule only the comment lines
+	// match is not one the command earned.
+	asWritten.unearned = true
 	return stricterResult(below, asWritten)
 }
 

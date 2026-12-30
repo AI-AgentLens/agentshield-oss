@@ -27,3 +27,4 @@
 # #5364 (2026-12-12): the dry-run reading layer (policy.Engine.EvaluateDryRun) judges the text
 # `echo '<tp> ' | bash` hands bash, so every recorded line stopped leaking: all 51 (pipe-to-bash,
 # from the #2983 sweep, #4553 and #4948) were removed together. The sweep reports 0 laundered.
+ts-block-func-body-exfil	cmdsubst-in-echo	44cbe626	ADR-021: the rule records now, and no other rule reads this function body inside a substitution

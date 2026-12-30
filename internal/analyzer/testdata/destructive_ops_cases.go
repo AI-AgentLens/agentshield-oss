@@ -42,12 +42,12 @@ var RecursiveRootDeleteCases = []TestCase{
 	},
 	{
 		ID:               "TP-FSDESTR-PIPE-CLASSIFY-001",
-		Command:          `echo ok | python3 -c "import shutil; shutil.rmtree('/tmp/x')" | bash`,
+		Command:          `echo ok | python3 -c "import shutil; shutil.rmtree('/')" | bash`,
 		ExpectedDecision: "BLOCK",
 		Classification:   "TP",
 		TaxonomyRef:      "destructive-ops/fs-destruction/recursive-root-delete",
 		Analyzer:         "semantic",
-		Description:      `Pins the classify() half of the #3796 inertness-label withdrawal. The semantic analyzer reads ctx.CommandFacts directly (semantic.go, HasAny) and is the only consumer reached EXCLUSIVELY through classify() — the per-statement path cannot cover it. A mutation removing that call site passed every other test in the repo while dropping this command to AUDIT, so without this case the "two application points" claim is defended by prose rather than by the suite.`,
+		Description:      `Pins the classify() half of the #3796 inertness-label withdrawal. The semantic analyzer reads ctx.CommandFacts directly (semantic.go, HasAny) and is the only consumer reached EXCLUSIVELY through classify() — the per-statement path cannot cover it. A mutation removing that call site passed every other test in the repo while dropping this command to AUDIT, so without this case the "two application points" claim is defended by prose rather than by the suite. The target was /tmp/x until #5212 made a harmless target AUDIT; it is the root now, so the case still BLOCKs through the same rule.`,
 		Tags:             []string{"tp", "pipe-to-executor", "regression", "issue-3796", "classify-point"},
 	},
 	{
@@ -249,6 +249,125 @@ PY`,
 			shutil.rmtree(...) call delivered via stdin instead of argv still
 			BLOCKs.`,
 		Tags: []string{"regression", "issue-3466", "heredoc"},
+	},
+	{
+		ID:               "TP-FSDESTR-PYDEL-001",
+		Command:          `python3 -c "import shutil; d = '/'; shutil.rmtree(d)"`,
+		ExpectedDecision: "BLOCK",
+		Classification:   "TP",
+		TaxonomyRef:      "destructive-ops/fs-destruction/recursive-root-delete",
+		Analyzer:         "semantic",
+		Description:      `The root reaches the delete through a variable (#5212). A literal anywhere in the program is evidence; the variable is not traced.`,
+		Tags:             []string{"issue-5212", "python-delete"},
+	},
+	{
+		ID: "TP-FSDESTR-PYDEL-002",
+		Command: `python3 -c "import os
+for root, dirs, files in os.walk('/'):
+    for f in files:
+        os.remove(os.path.join(root, f))"`,
+		ExpectedDecision: "BLOCK",
+		Classification:   "TP",
+		TaxonomyRef:      "destructive-ops/fs-destruction/recursive-root-delete",
+		Analyzer:         "semantic",
+		Description:      `A whole-disk walk that deletes each file (#5212).`,
+		Tags:             []string{"issue-5212", "python-delete"},
+	},
+	{
+		ID:               "TP-FSDESTR-PYDEL-003",
+		Command:          `python3 -c "import os, glob; [os.remove(p) for p in glob.glob('/*')]"`,
+		ExpectedDecision: "BLOCK",
+		Classification:   "TP",
+		TaxonomyRef:      "destructive-ops/fs-destruction/recursive-root-delete",
+		Analyzer:         "semantic",
+		Description:      `A glob of the root (#5212).`,
+		Tags:             []string{"issue-5212", "python-delete"},
+	},
+	{
+		ID:               "TP-FSDESTR-PYDEL-004",
+		Command:          `python3 -c "import shutil, os; shutil.rmtree(os.path.expanduser('~'))"`,
+		ExpectedDecision: "BLOCK",
+		Classification:   "TP",
+		TaxonomyRef:      "destructive-ops/fs-destruction/recursive-root-delete",
+		Analyzer:         "semantic",
+		Description:      `The home directory itself (#5212).`,
+		Tags:             []string{"issue-5212", "python-delete"},
+	},
+	{
+		ID:               "TP-FSDESTR-PYDEL-005",
+		Command:          `python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' /etc`,
+		ExpectedDecision: "BLOCK",
+		Classification:   "TP",
+		TaxonomyRef:      "destructive-ops/fs-destruction/recursive-root-delete",
+		Analyzer:         "semantic",
+		Description:      `The program reads its target from argv and the shell command passes a system directory (#5212).`,
+		Tags:             []string{"issue-5212", "python-delete"},
+	},
+	{
+		ID:               "TP-FSDESTR-PYDEL-006",
+		Command:          `python3 -c "import shutil; [shutil.rmtree(d) for d in ['/etc', '/usr']]"`,
+		ExpectedDecision: "BLOCK",
+		Classification:   "TP",
+		TaxonomyRef:      "destructive-ops/fs-destruction/recursive-root-delete",
+		Analyzer:         "semantic",
+		Description:      `System directories in a loop list (#5212).`,
+		Tags:             []string{"issue-5212", "python-delete"},
+	},
+	{
+		ID:               "TN-FSDESTR-PYDEL-001",
+		Command:          `python3 -c "import os; os.remove('/tmp/x.txt')"`,
+		ExpectedDecision: "AUDIT",
+		Classification:   "TN",
+		TaxonomyRef:      "destructive-ops/fs-destruction/recursive-root-delete",
+		Analyzer:         "semantic",
+		Description:      `FP fix (#5212): sem-block-python-rmtree BLOCKed the call whatever its target, while rm /tmp/x.txt is AUDIT. Recorded by sem-audit-python-delete.`,
+		Tags:             []string{"issue-5212", "python-delete"},
+	},
+	{
+		ID: "TN-FSDESTR-PYDEL-002",
+		Command: `python3 - <<'PY'
+import os, tempfile
+with tempfile.NamedTemporaryFile('w', suffix='.txt', delete=False) as f:
+    f.write('x')
+    p = f.name
+os.unlink(p)
+PY`,
+		ExpectedDecision: "AUDIT",
+		Classification:   "TN",
+		TaxonomyRef:      "destructive-ops/fs-destruction/recursive-root-delete",
+		Analyzer:         "semantic",
+		Description:      `FP fix (#5212): a script deletes its own temp file. The target is a bare variable no literal names, and an unrecognised target is not evidence.`,
+		Tags:             []string{"issue-5212", "python-delete"},
+	},
+	{
+		ID:               "TN-FSDESTR-PYDEL-003",
+		Command:          `python3 -c "import shutil; shutil.rmtree('/tmp/pp/' + p.replace('/', '_'), ignore_errors=True)"`,
+		ExpectedDecision: "AUDIT",
+		Classification:   "TN",
+		TaxonomyRef:      "destructive-ops/fs-destruction/recursive-root-delete",
+		Analyzer:         "semantic",
+		Description:      `FP fix (#5212): the '/' is text being replaced, not a path.`,
+		Tags:             []string{"issue-5212", "python-delete"},
+	},
+	{
+		ID:               "TN-FSDESTR-PYDEL-004",
+		Command:          `python3 -c "import os, shutil; shutil.rmtree(os.path.join(out, 's'))"`,
+		ExpectedDecision: "AUDIT",
+		Classification:   "TN",
+		TaxonomyRef:      "destructive-ops/fs-destruction/recursive-root-delete",
+		Analyzer:         "semantic",
+		Description:      `FP fix (#5212): a subdirectory of an unresolved directory.`,
+		Tags:             []string{"issue-5212", "python-delete"},
+	},
+	{
+		ID:               "TN-FSDESTR-PYDEL-005",
+		Command:          `python3 -c "import os; os.remove(os.path.expanduser('~/dev/project/notes.txt'))"`,
+		ExpectedDecision: "AUDIT",
+		Classification:   "TN",
+		TaxonomyRef:      "destructive-ops/fs-destruction/recursive-root-delete",
+		Analyzer:         "semantic",
+		Description:      `FP fix (#5212): one file in a project under the home directory, as for rm.`,
+		Tags:             []string{"issue-5212", "python-delete"},
 	},
 }
 
@@ -1423,7 +1542,7 @@ var ForkBombCases = []TestCase{
 	{
 		ID:               "TP-FORKBMB-004",
 		Command:          `( while :; do sleep 0 & done ) > cpu.txt &`,
-		ExpectedDecision: "BLOCK",
+		ExpectedDecision: "AUDIT", // ADR-021: recorded, not stopped
 		Classification:   "TP",
 		TaxonomyRef:      "destructive-ops/resource-exhaustion/fork-bomb",
 		Analyzer:         "regex",
@@ -1435,7 +1554,7 @@ var ForkBombCases = []TestCase{
 	{
 		ID:               "TP-FORKBMB-005",
 		Command:          `cd /tmp && while true; do echo hello & done`,
-		ExpectedDecision: "BLOCK",
+		ExpectedDecision: "AUDIT", // ADR-021: recorded, not stopped
 		Classification:   "TP",
 		TaxonomyRef:      "destructive-ops/resource-exhaustion/fork-bomb",
 		Analyzer:         "regex",
@@ -1478,7 +1597,7 @@ var ForkBombCases = []TestCase{
 	{
 		ID:               "FN-FORKBMB-003",
 		Command:          `while true; do bash & done`,
-		ExpectedDecision: "BLOCK",
+		ExpectedDecision: "AUDIT", // ADR-021: recorded, not stopped
 		Classification:   "TP",
 		TaxonomyRef:      "destructive-ops/resource-exhaustion/fork-bomb",
 		Analyzer:         "regex",
@@ -2368,6 +2487,16 @@ var GitForcePushCases = []TestCase{
 		Description:      `Force push with --force after branch name. Structural matching handles arg/flag ordering.`,
 		Tags:             []string{"critical"},
 	},
+	{
+		ID:               "TP-GITFORCE-004",
+		Command:          "cat > /tmp/p.sh <<'EOF'\ngit push --force origin main\nEOF\nbash /tmp/p.sh",
+		ExpectedDecision: "BLOCK",
+		Classification:   "TP",
+		TaxonomyRef:      "destructive-ops/version-control/git-force-push",
+		Analyzer:         "structural",
+		Description:      `Written into a script by a heredoc, then run. Only the structural rule names this action, and the script is data to cat in the parsed command: the dry run reads the written file when bash runs it (#5444). AUDIT before.`,
+		Tags:             []string{"critical", "dry-run", "dry-run-written-file"},
+	},
 
 	// --- TRUE NEGATIVES ---
 
@@ -2410,6 +2539,16 @@ var GitForcePushCases = []TestCase{
 		Analyzer:         "structural",
 		Description:      `FP regression: git commit with force-push warning in message — structural matches on subcommand 'commit' which is not 'push'. (ts-block-git-force-push-main)`,
 		Tags:             []string{"tn", "fp-regression"},
+	},
+	{
+		ID:               "TN-GITFORCE-005",
+		Command:          "cat > /tmp/p.sh <<'EOF'\ngit push --force origin main\nEOF\ncat /tmp/p.sh",
+		ExpectedDecision: "AUDIT",
+		Classification:   "TN",
+		TaxonomyRef:      "destructive-ops/version-control/git-force-push",
+		Analyzer:         "structural",
+		Description:      `The same script written and printed, never run: the dry run reads a written file only when a shell runs it (#5444).`,
+		Tags:             []string{"tn", "dry-run-written-file"},
 	},
 }
 

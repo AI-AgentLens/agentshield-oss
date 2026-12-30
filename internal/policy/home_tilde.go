@@ -42,7 +42,8 @@ const (
 // The construction of #3991, #4194, #4289, #4387 and #4540: the as-written
 // evaluation is untouched, the expanded reading is a second evaluation of the
 // rewritten text with its own argv paths and tree, and it replaces the
-// as-written result only when strictly more restrictive. No tie rule.
+// as-written result only when strictly more restrictive. On a plain AUDIT
+// tie its other rules follow the as-written ones (withTiedRules).
 //
 // `~<login>` is read for the account running the process only, written `~`
 // when that account's home is $HOME (the packs' spelling) and as the absolute

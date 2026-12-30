@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"slices"
 	"testing"
 )
 
@@ -66,5 +67,46 @@ func TestCombiner_StructuralAllowOverride(t *testing.T) {
 	result := c.Combine(findings, "AUDIT")
 	if result.Decision != "ALLOW" {
 		t.Errorf("expected ALLOW (structural override), got %s", result.Decision)
+	}
+}
+
+// REQUIRE_APPROVAL sits between AUDIT and BLOCK, as decisionSeverity in
+// internal/policy ranks it. It ranked below ALLOW here, so any AUDIT or ALLOW
+// finding replaced an approval rule (#5571).
+func TestCombiner_RequireApprovalRank_5571(t *testing.T) {
+	c := NewCombiner(StrategyMostRestrictive)
+	appr := Finding{AnalyzerName: "regex", RuleID: "appr", Decision: "REQUIRE_APPROVAL", Confidence: 0.70, Reason: "ask first", TaxonomyRef: "data-exfiltration/ai-data-flows/insecure-transport"}
+	other := func(decision string) Finding {
+		return Finding{AnalyzerName: "structural", RuleID: "other", Decision: decision, Confidence: 0.90, Reason: "other reason", TaxonomyRef: "data-exfiltration/ai-data-flows/pii-disclosure"}
+	}
+	rows := []struct {
+		name     string
+		other    Finding
+		decision string
+		rules    []string
+		nodes    []string
+	}{
+		{"allow", other("ALLOW"), "REQUIRE_APPROVAL", []string{"appr"}, []string{"data-exfiltration/ai-data-flows/insecure-transport"}},
+		{"audit", other("AUDIT"), "REQUIRE_APPROVAL", []string{"appr", "other"}, []string{"data-exfiltration/ai-data-flows/insecure-transport", "data-exfiltration/ai-data-flows/pii-disclosure"}},
+		{"block", other("BLOCK"), "BLOCK", []string{"other"}, []string{"data-exfiltration/ai-data-flows/pii-disclosure"}},
+		{"unknown", other("SANDBOX"), "REQUIRE_APPROVAL", []string{"appr"}, []string{"data-exfiltration/ai-data-flows/insecure-transport"}},
+	}
+	for _, r := range rows {
+		for order, findings := range map[string][]Finding{"approval first": {appr, r.other}, "approval last": {r.other, appr}} {
+			got := c.Combine(findings, "ALLOW")
+			if got.Decision != r.decision || !slices.Equal(got.TriggeredRules, r.rules) || !slices.Equal(got.TaxonomyRefs, r.nodes) {
+				t.Errorf("%s, %s: %s %v %v, want %s %v %v", r.name, order, got.Decision, got.TriggeredRules, got.TaxonomyRefs, r.decision, r.rules, r.nodes)
+			}
+			if len(got.Reasons) != len(got.TriggeredRules) {
+				t.Errorf("%s, %s: %d reasons for %d rules", r.name, order, len(got.Reasons), len(got.TriggeredRules))
+			}
+		}
+	}
+
+	// An AUDIT that a structural ALLOW override took out is not named either.
+	override := Finding{AnalyzerName: "structural", RuleID: "ov", Decision: "ALLOW", Confidence: 0.90, TaxonomyRef: "destructive-ops/disk-ops/disk-overwrite", Tags: []string{"structural-override"}}
+	excused := Finding{AnalyzerName: "regex", RuleID: "excused", Decision: "AUDIT", Confidence: 0.70, Reason: "r", TaxonomyRef: "destructive-ops/disk-ops/disk-overwrite"}
+	if got := c.Combine([]Finding{override, excused, appr}, "ALLOW"); !slices.Equal(got.TriggeredRules, []string{"appr"}) {
+		t.Errorf("overridden AUDIT: rules %v, want only appr", got.TriggeredRules)
 	}
 }

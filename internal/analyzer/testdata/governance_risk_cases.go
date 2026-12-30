@@ -354,11 +354,11 @@ var AIModelPublishCases = []TestCase{
 	{
 		ID:               "TN-TS-AUDIT-AIMP-001",
 		Command:          `huggingface-cli download meta-llama/Llama-2-7b`,
-		ExpectedDecision: "BLOCK",
+		ExpectedDecision: "AUDIT", // ADR-029: recorded, not stopped
 		Classification:   "TP",
 		TaxonomyRef:      "supply-chain/model-poisoning/checkpoint-substitution",
 		Analyzer:         "regex",
-		Description:      "huggingface-cli download — blocked by sc-block-hf-cli-download (pickle-exploit risk in untrusted model repos).",
+		Description:      "huggingface-cli download — recorded by sc-block-hf-cli-download (pickle-exploit risk in untrusted model repos).",
 		Tags:             []string{"tp", "supply-chain", "model-download"},
 	},
 	{

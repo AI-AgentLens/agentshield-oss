@@ -174,6 +174,30 @@ func normalizeReading(args []string, rawCommand string, cwd string, read wordVal
 	nc.Paths = append(nc.Paths, subPaths...)
 	nc.Domains = append(nc.Domains, subDomains...)
 
+	// The fallback tokenizer reads everything after a heredoc or here-string
+	// marker as data, including the statements after it on the marker's own
+	// line (#5351). Add the paths of the statements the parser sees that
+	// main's list lacks, after it: main's list is kept as it was, in its
+	// order, so the first protected match, and the receipt it names, stay
+	// main's wherever main had one.
+	//
+	// So does a command with no segment, for its redirects: the tokenizer
+	// misses the file of `<f`, written without a space (#5255).
+	if nc.Parsed == nil || len(nc.Parsed.Segments) == 0 {
+		if extra := heredocCodePaths(substParsed, cwd, homeDir, keepDots, read); len(extra) > 0 {
+			seen := make(map[string]bool, len(nc.Paths)+len(extra))
+			for _, p := range nc.Paths {
+				seen[p] = true
+			}
+			for _, p := range extra {
+				if !seen[p] {
+					seen[p] = true
+					nc.Paths = append(nc.Paths, p)
+				}
+			}
+		}
+	}
+
 	// Handle git clone specially for SSH URLs
 	if nc.Executable == "git" && len(args) > 2 && args[1] == "clone" {
 		repoURL := args[2]
@@ -1004,9 +1028,8 @@ func findNestedShellCodeStart(args []string) int {
 // top-level one is not (agentshield-oss#9).
 //
 // One deliberate difference from the top-level walk: a here-string's word
-// and a heredoc's delimiter are skipped (skipData, and isDataRedirect on the
-// bare redirects). They are data on stdin. Main extracted one from a
-// substitution only when its top-level walk saw it — an unspaced or
+// and a heredoc's delimiter are skipped (skipData). They are data on stdin.
+// Main extracted one from a substitution only when its top-level walk saw it — an unspaced or
 // fd-prefixed word in a command that parses to segments (`echo "$(cat<<<'f')"`,
 // `echo "$(cat 0<<<'f')"`), which still BLOCKs through that walk. A spaced
 // `<<<` sent main's whole command to the fallback tokenizer, which never
@@ -1040,27 +1063,19 @@ func extractSubstitutionPaths(parsed *shellparse.ParsedCommand, cwd, homeDir str
 	}
 	var paths, domains []string
 	for _, s := range parsed.Substitutions {
-		switch {
-		case s.Parsed != nil && len(s.Parsed.Segments) > 0:
-			p, d := astAwareExtractRedirs(s.Parsed, cwd, homeDir, true, keepDots, read)
-			paths = append(paths, p...)
-			domains = append(domains, d...)
-		default:
+		if len(s.Parsed.Segments) == 0 {
 			if bodyArgs := strings.Fields(s.Body); len(bodyArgs) > 0 {
 				p, d := fallbackExtract(bodyArgs, cwd, homeDir, keepDots, read)
 				paths = append(paths, p...)
 				domains = append(domains, d...)
 			}
 		}
-		// `$(<file)`: a command-less statement whose redirect reads the file.
-		// The segment walk never sees it, and the fallback tokenizer misses
-		// it when no space follows the `<` (the idiomatic spelling).
-		for _, r := range s.BareRedirects {
-			if isDataRedirect(r.Op) {
-				continue
-			}
-			paths = append(paths, redirectTargetPaths(r.Op, read.of(r.Path), cwd, homeDir, keepDots)...)
-		}
+		// Also for a body with no segment: `$(<file)` is a command-less
+		// statement whose redirect reads the file, and the fallback tokenizer
+		// misses it when no space follows the `<` (the idiomatic spelling).
+		p, d := astAwareExtractRedirs(s.Parsed, cwd, homeDir, true, keepDots, read)
+		paths = append(paths, p...)
+		domains = append(domains, d...)
 	}
 	return paths, domains
 }

@@ -170,10 +170,32 @@ func hasPositionalAnchor(pat string) bool {
 // NewRegexAnalyzer creates a regex analyzer from RegexRule definitions.
 // Pre-compiles all regexes at initialization for O(1) lookup during evaluation.
 func NewRegexAnalyzer(rules []RegexRule) *RegexAnalyzer {
+	return NewRegexAnalyzerWithMatchers(rules, nil)
+}
+
+// NewRegexAnalyzerWithMatchers is NewRegexAnalyzer for a caller that has
+// already compiled some of the rules' patterns: compiled maps a pattern to its
+// matcher, and the analyzer uses that matcher in place of compiling the
+// pattern again. policy.NewEngineWithAnalyzers passes the engine's own cache,
+// which holds every rule's command_regex and command_regex_exclude, so an
+// engine build compiles each pattern once and not twice (#5389: the second
+// compile was a third of what a build allocates).
+//
+// A matcher is immutable and safe to share. One whose source is not the
+// pattern it is filed under is not used: a wrong matcher would switch a rule
+// off without a sound, so the pattern is compiled here as before.
+func NewRegexAnalyzerWithMatchers(rules []RegexRule, compiled map[string]*regexlit.Matcher) *RegexAnalyzer {
 	cache := make(map[string]*regexlit.Matcher, len(rules)*2)
 	for _, r := range rules {
 		for _, pat := range [...]string{r.Regex, r.RegexExclude} {
 			if pat == "" {
+				continue
+			}
+			if _, done := cache[pat]; done {
+				continue
+			}
+			if m := compiled[pat]; m != nil && m.String() == pat {
+				cache[pat] = m
 				continue
 			}
 			if m, err := regexlit.Compile(pat); err == nil {
@@ -197,6 +219,11 @@ func NewRegexAnalyzer(rules []RegexRule) *RegexAnalyzer {
 }
 
 func (a *RegexAnalyzer) Name() string { return "regex" }
+
+// Matcher returns the matcher the analyzer holds for pattern, or nil when it
+// holds none. Read-only; for a test that checks what an engine build compiled
+// (policy.TestNewEngineWithAnalyzers_CompilesEachPatternOnce).
+func (a *RegexAnalyzer) Matcher(pattern string) *regexlit.Matcher { return a.regexCache[pattern] }
 
 // Analyze evaluates the raw command against all regex/prefix/exact rules.
 // Returns one Finding per matching rule.
@@ -232,11 +259,18 @@ func (a *RegexAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 	// ADR-007: for each brace or glob alternative, the lines where it differs
 	// from its base, and which base. A line-bounded rule whose regex does not
 	// match the base can match the alternative only on those lines.
+	// An alternative with a different line count carries its seams instead.
 	type formWindow struct {
 		ok    bool
 		base  string
 		lines []string
+		seams *seamForm
 	}
+	type indexedLines struct {
+		lines []string
+		at    map[string][]int
+	}
+	baseLines := map[string]indexedLines{}
 	windows := make([]formWindow, len(wholeCommandForms))
 	for i, form := range wholeCommandForms {
 		base, ok := formBases[form]
@@ -245,6 +279,19 @@ func (a *RegexAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 		}
 		if lines, same := changedWindows(form, base); same {
 			windows[i] = formWindow{ok: true, base: base, lines: lines}
+			continue
+		}
+		if len(form) < minSeamText {
+			continue
+		}
+		b, ok := baseLines[base]
+		if !ok {
+			b.lines = strings.Split(base, "\n")
+			b.at = lineIndex(b.lines)
+			baseLines[base] = b
+		}
+		if seams := newSeamForm(form, b.lines, b.at); seams != nil {
+			windows[i] = formWindow{ok: true, base: base, seams: seams}
 		}
 	}
 	// baseMatch[base][rule]: 0 not asked yet, 1 the rule's regex does not
@@ -260,24 +307,47 @@ func (a *RegexAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 			return v == 2
 		}
 		re := a.regexCache[rule.Regex]
-		matched := re == nil || re.MatchString(base)
+		matched := re == nil || re.MatchStringExact(base)
 		m[ruleIdx] = 1
 		if matched {
 			m[ruleIdx] = 2
 		}
 		return matched
 	}
+	// reachOfRule[rule] is lineReach of the rule's regex plus 2 (0: not asked
+	// yet). Asked only for an alternative with seams, so a command without one
+	// parses no pattern again.
+	var reachOfRule []int
+	ruleReach := func(ruleIdx int) int {
+		if reachOfRule == nil {
+			reachOfRule = make([]int, len(a.rules))
+		}
+		if reachOfRule[ruleIdx] == 0 {
+			reachOfRule[ruleIdx] = lineReach(a.rules[ruleIdx].Regex) + 2
+		}
+		return reachOfRule[ruleIdx] - 2
+	}
 	// cannotFire reports whether the window shows form i cannot fire for a
 	// window-eligible rule: the regex misses the form's base and every window
-	// around its changed lines (ADR-007, line_window.go).
+	// around its changed lines (ADR-007, line_window.go). Both ask
+	// MatchStringExact: MatchString may miss a match in a part of the form
+	// that it finds in the whole.
 	cannotFire := func(ruleIdx int, rule RegexRule, i int) bool {
 		w := windows[i]
 		if wholeTextAlternatives || !w.ok || !a.windowEligible[ruleIdx] || regexMatchesBase(ruleIdx, rule, w.base) {
 			return false
 		}
+		lines := w.lines
+		if w.seams != nil {
+			reach := ruleReach(ruleIdx)
+			if reach == unboundedReach {
+				return false
+			}
+			lines = w.seams.around(reach)
+		}
 		re := a.regexCache[rule.Regex]
-		for _, line := range w.lines {
-			if re.MatchString(line) {
+		for _, line := range lines {
+			if re.MatchStringExact(line) {
 				return false
 			}
 		}
@@ -314,7 +384,7 @@ func (a *RegexAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 		if f, ok := restrictForms[s]; ok {
 			return f
 		}
-		f := restrictCandidatesFrom(s, statementCandidates(s), statementCandidates)
+		f := restrictCandidatesFrom(s, statementCandidates(s), statementCandidates, ctx.resolvePrograms)
 		restrictForms[s] = f
 		return f
 	}
@@ -327,6 +397,7 @@ func (a *RegexAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 	restrictFoldCtx := foldCtx.withGroupForms()
 	if ctx.ResolveProgramPaths {
 		restrictFoldCtx = restrictFoldCtx.withRestrictForms()
+		restrictFoldCtx.resolvePrograms = ctx.resolvePrograms
 	}
 
 	// statementMatcher builds the per-statement predicate that
@@ -456,7 +527,7 @@ func (a *RegexAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 				programForms = append(programForms, f)
 			}
 		}
-		if whole := shellparse.BasenameCommandWord(ctx.RawCommand); whole != "" {
+		if whole := ctx.resolvePrograms(ctx.RawCommand); whole != "" {
 			add(whole)
 			add(shellparse.DequoteCommand(whole))
 		}
@@ -621,6 +692,9 @@ func (a *RegexAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 			abandon.Checkpoint()
 			if cannotFire(ruleIdx, rule, i) {
 				continue
+			}
+			if onWholeAlternative != nil && formBases[form] != "" {
+				onWholeAlternative()
 			}
 			if fires(form, rule) {
 				return true

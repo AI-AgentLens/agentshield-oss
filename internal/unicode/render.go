@@ -86,13 +86,37 @@ func RecoverRenderedText(s string) (recovered string, changed bool) {
 	// all-ASCII input is already its own rendering.
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
-			return recoverRenderedSlow(s)
+			return recoverRenderedSlow(s, true)
 		}
 	}
 	return s, false
 }
 
-func recoverRenderedSlow(s string) (string, bool) {
+// RecoverInvisibleText is RecoverRenderedText without the letter folds: it
+// removes every zero-advance-width character and folds the blank-rendering
+// fillers and the Unicode separators to an ASCII space, and it leaves every
+// visible letter as written (no compatibility or confusable fold).
+//
+// It exists for a surface whose contract is "the same bytes the reader would
+// see if the invisible characters were absent", and no more: the shell
+// guardian's prose readings (#5481). There a fullwidth or Cyrillic letter is
+// a visible, different character that the unicode-homoglyph-* presence checks
+// already record, so folding it would be a new detection rather than the old
+// one seen through an invisible splice. The character sets are the ones
+// RecoverRenderedText uses, by construction: both call the same predicates.
+func RecoverInvisibleText(s string) (recovered string, changed bool) {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return recoverRenderedSlow(s, false)
+		}
+	}
+	return s, false
+}
+
+// recoverRenderedSlow undoes the codepoint-level disguises in s. foldLetters
+// adds the compatibility and confusable letter folds (RecoverRenderedText);
+// without it only invisible and blank characters change (RecoverInvisibleText).
+func recoverRenderedSlow(s string, foldLetters bool) (string, bool) {
 	var b strings.Builder
 	b.Grow(len(s))
 	changed := false
@@ -111,6 +135,10 @@ func recoverRenderedSlow(s string) (string, bool) {
 		}
 		if isZeroAdvanceWidth(r) {
 			changed = true
+			continue
+		}
+		if !foldLetters {
+			b.WriteRune(r)
 			continue
 		}
 		if folded, ok := foldCompatRune(r); ok && folded != r {

@@ -2,6 +2,7 @@ package assembly
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/AI-AgentLens/agentshield/internal/abandon"
@@ -128,12 +129,20 @@ func RouteNotes(ns []analyzer.Note) []route.Note {
 // ShellVerdict adapts the POSIX lane's result (ADR-001 D9). notes are the
 // reading's notes as its record carries them. None is marked uncertain: the
 // POSIX lane's notes keep today's meaning (D4).
+//
+// Rules are the result's rules before a tie inside the lane added any
+// (ADR-034): they alone say which lane's record is kept, so an added name
+// never takes a record from a lane that names its own rule. Added are those
+// names; they only follow the kept record's own (ADR-065). The lane_readings
+// note names a lane's first rule from Rules.
 func ShellVerdict(lane route.Lane, r *policy.EvalResult, notes []route.Note) route.Verdict {
 	return route.Verdict{
 		Lane:             lane,
 		Decision:         string(r.Decision),
 		OriginalDecision: string(r.OriginalDecision),
-		Rules:            r.TriggeredRules,
+		Rules:            r.RulesBeforeRecovered(),
+		Added:            r.TriggeredRules[len(r.RulesBeforeRecovered()):],
+		Unearned:         r.NamesUnearned(),
 		Reasons:          r.Reasons,
 		TaxonomyRefs:     r.TaxonomyRefs,
 		Notes:            notes,
@@ -158,6 +167,8 @@ func ToolCallVerdict(r mcp.MCPEvalResult, notes []route.Note) route.Verdict {
 // reading's notes as its record carries them; nil takes the result's own.
 // Unlike the POSIX lane's notes, its uncertainty notes are marked
 // (UncertainNote), so the combiner puts the AUDIT floor under the call (D4).
+// Rules are as ShellVerdict's: a native command's reading goes through the
+// dry run too.
 func FactsVerdict(lane route.Lane, r *policy.EvalResult, notes []route.Note) route.Verdict {
 	ns := notes
 	if ns == nil {
@@ -172,11 +183,21 @@ func FactsVerdict(lane route.Lane, r *policy.EvalResult, notes []route.Note) rou
 		Lane:             lane,
 		Decision:         string(r.Decision),
 		OriginalDecision: string(r.OriginalDecision),
-		Rules:            r.TriggeredRules,
+		Rules:            r.RulesBeforeRecovered(),
+		Added:            r.TriggeredRules[len(r.RulesBeforeRecovered()):],
+		Unearned:         r.NamesUnearned() || misread(r.Notes),
 		Reasons:          r.Reasons,
 		TaxonomyRefs:     r.TaxonomyRefs,
 		Notes:            ns,
 	}
+}
+
+// misread reports a text its reader could not follow (parse_error): a bash
+// heredoc given to the PowerShell tool, for one, whose lines then look like
+// commands. PowerShell runs no such text. What the reader found in it still
+// decides, but gives another record no name (ADR-065).
+func misread(notes []analyzer.Note) bool {
+	return slices.ContainsFunc(notes, func(n analyzer.Note) bool { return n.Kind == string(facts.NoteParseError) })
 }
 
 // uncertainNotes are the note kinds that say the PowerShell lane did not read
@@ -234,6 +255,11 @@ type PowerShellLane struct {
 	// POSIX is the surface's POSIX reading of a nested bash or sh text: what
 	// its POSIX lane decides for a command, on this lane's engine.
 	POSIX func(text string) policy.EvalResult
+	// BridgePOSIX is POSIX for a text the bridges rebuilt: the same reading
+	// on Engine.WithoutSelfMgmt, because the rebuilt text cannot show that
+	// the name agentshield still means Shield (#5640, ADR-063). Both surfaces
+	// set it; nil reads the text with POSIX.
+	BridgePOSIX func(text string) policy.EvalResult
 	// Reader reads a text; nil is psreader.Read. A field only so a test can
 	// make the lane fail.
 	Reader func(string, psreader.Env) facts.Facts
@@ -267,10 +293,10 @@ type PowerShellLane struct {
 	// TwinPOSIX is the surface's POSIX reading of the cmdlet bridge's text
 	// for a call that is a known read (policy.FactsKnownRead: one plain
 	// read-only command and nothing else); nil, or any other call, reads it
-	// with POSIX. The hook reads such a twin that is one plain read as the
-	// Bash tool reads that command on a managed host (psLane.readTwin in
-	// internal/cli). Any other call keeps POSIX's reading even when its twin
-	// text alone is a plain read: a statement with no twin (`Get-Content
+	// with BridgePOSIX. The hook reads such a twin that is one plain read as
+	// the Bash tool reads that command on a managed host (psLane.readTwin in
+	// internal/cli). Any other call keeps BridgePOSIX's reading even when its
+	// twin text alone is a plain read: a statement with no twin (`Get-Content
 	// <cfg>; Clear-Content <cfg>`) leaves only the read's `cat` in it, and
 	// the lane's own reading misses some spellings of the config path
 	// (#4841, Codex pass 1). A reading of it is never cached with POSIX's:
@@ -349,6 +375,7 @@ const ServerNestedPOSIXBound = 1024
 // readState is what one call's reading shares across its nesting levels.
 type readState struct {
 	posix   map[string]policy.EvalResult // nested POSIX readings, by text
+	bridged map[string]policy.EvalResult // bridge readings, by text: BridgePOSIX decides them, so they are never a nested text's
 	bounded bool                         // a text past NestedPOSIXBound was dropped
 	native  []facts.NativeStatement      // every level's native programs, for the bridge
 	// twins are every level's native programs with each file cmdlet's twin
@@ -370,7 +397,7 @@ func (l *PowerShellLane) Read(text string) (result policy.EvalResult, err error)
 			result, err = policy.EvalResult{}, fmt.Errorf("the PowerShell lane panicked: %v", p)
 		}
 	}()
-	st := &readState{posix: map[string]policy.EvalResult{}}
+	st := &readState{posix: map[string]policy.EvalResult{}, bridged: map[string]policy.EvalResult{}}
 	result = l.read(text, 0, st)
 	if !l.NativeBridge {
 		return result, nil
@@ -395,22 +422,21 @@ func (l *PowerShellLane) Read(text string) (result policy.EvalResult, err error)
 	return result, nil
 }
 
-// bridge reads the call's native programs (every level's) with POSIX, as
-// command lines NativePOSIXText rebuilds from their argument vectors, in one
-// reading on the call's engine and cwd (l.POSIX), and combines it with the
-// call's reading as a nested reading is combined: stricter wins, the
-// PowerShell reading on a tie, so a BLOCK the bridge decides carries the
-// bash rule's id, reasons and taxonomy. On an AUDIT tie where the
-// PowerShell reading names no rule and the bridge's does (`cmdkey /list`,
-// #4779), the bridge's record is kept, so the AUDIT carries the bash
-// rule's id and node. limit bounds the rebuilt text; a
-// line past it is not read, and a pipeline or chain longer than
+// bridge reads the call's native programs (every level's) with BridgePOSIX,
+// as command lines NativePOSIXText rebuilds from their argument vectors, in
+// one reading in the call's cwd, and combines it with the call's reading as
+// a nested reading is combined: stricter wins, the PowerShell reading on a
+// tie, so a BLOCK the bridge decides carries the bash rule's id, reasons and
+// taxonomy. On an AUDIT tie where the PowerShell reading names no rule and
+// the bridge's does (`cmdkey /list`, #4779), the bridge's record is kept, so
+// the AUDIT carries the bash rule's id and node. limit bounds the rebuilt
+// text; a line past it is not read, and a pipeline or chain longer than
 // BridgeWindow is read in windows. Either writes a parse_error note (the
 // AUDIT floor), because some of what the programs do was not read.
 //
 // The cmdlet bridge's text (CmdletBridge) is read the same way, as one more
 // nested reading of what this returns; name labels each note. read, when
-// set, reads the text in place of POSIX, uncached (TwinPOSIX).
+// set, reads the text in place of BridgePOSIX, uncached (TwinPOSIX).
 func (l *PowerShellLane) bridge(own policy.EvalResult, st *readState, stmts []facts.NativeStatement, limit int, name string, read func(string) policy.EvalResult) policy.EvalResult {
 	bt := NativePOSIXText(stmts, limit)
 	text := bt.Text
@@ -428,10 +454,14 @@ func (l *PowerShellLane) bridge(own policy.EvalResult, st *readState, stmts []fa
 	if text != "" && read != nil {
 		results = append(results, read(text))
 	} else if text != "" {
-		r, done := st.posix[text]
+		r, done := st.bridged[text]
 		if !done {
-			r = l.POSIX(text)
-			st.posix[text] = r
+			posix := l.BridgePOSIX
+			if posix == nil {
+				posix = l.POSIX
+			}
+			r = posix(text)
+			st.bridged[text] = r
 		}
 		results = append(results, r)
 	}
@@ -720,30 +750,36 @@ func asciiLowerString(s string) string {
 // that in audit-only mode a BLOCK that was not downgraded wins a tie with a
 // downgraded one, and a rule-less AUDIT gives its record to a tied AUDIT
 // that names a rule, #4779; the AUDIT floor when anything was not read). The
-// result is the kept reading's record, so its rules are the ones that
-// decided, with the combined decision. It carries the text's own notes, the
-// notes on what was not read, every nested reading's uncertainty notes, the
-// kept nested reading's notes, and, when the AUDIT tie rule moved the record
-// off a nested reading, that reading's notes.
+// result is the kept reading's record with the combined decision, and after
+// its own rules those of the readings that tie it below BLOCK (ADR-065). It
+// carries the text's own notes, the notes on what was not read, every nested
+// reading's uncertainty notes and its notes on a rule it gave, the kept
+// nested reading's notes, and, when the AUDIT tie rule moved the record off a
+// nested reading, that reading's notes.
 func combineNested(results []policy.EvalResult, unread []analyzer.Note) policy.EvalResult {
 	verdicts := make([]route.Verdict, len(results))
 	for i := range results {
 		verdicts[i] = FactsVerdict(route.PowerShell, &results[i], nil)
+		// The nested texts and the bridges' programs come from the text.
+		verdicts[i].Unearned = verdicts[i].Unearned || misread(results[0].Notes)
 	}
 	for _, n := range unread {
 		verdicts[0].Notes = append(verdicts[0].Notes, route.Note{Kind: n.Kind, Detail: n.Detail, Uncertain: true})
 	}
 	c := route.Combine(verdicts)
 
-	kept := results[c.Winner]
+	kept := results[c.Winner].WithNamesAfter(c.Also.Rules, c.Also.Reasons, c.Also.TaxonomyRefs)
 	kept.Decision, kept.OriginalDecision = policy.Decision(c.Decision), policy.Decision(c.OriginalDecision)
+	if c.Floored {
+		kept = kept.FlooredAtAudit()
+	}
 	notes := append([]analyzer.Note(nil), results[0].Notes...)
 	for _, n := range unread {
 		notes = analyzer.AppendNote(notes, n)
 	}
 	for i := 1; i < len(results); i++ {
 		for _, n := range results[i].Notes {
-			if i == c.Winner || i == c.Pick || UncertainNote(n.Kind) {
+			if i == c.Winner || i == c.Pick || UncertainNote(n.Kind) || slices.Contains(c.Also.Rules, n.Rule) {
 				notes = analyzer.AppendNote(notes, n)
 			}
 		}

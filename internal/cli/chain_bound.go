@@ -48,8 +48,12 @@ func chainTooLongNote(e *shellparse.ChainTooLongError) analyzer.Note {
 	return analyzer.Note{Kind: analyzer.NoteChainTooLong, Detail: e.NoteDetail()}
 }
 
-// withChainTooLongNote is notes plus e's note, in the audit event's shape.
+// withChainTooLongNote is notes plus e's note, in the audit event's shape. A
+// text past the nesting bound has a rule and a reason of its own, and no note.
 func withChainTooLongNote(notes []logger.Note, e *shellparse.ChainTooLongError) []logger.Note {
+	if e.Nesting != "" {
+		return notes
+	}
 	n := chainTooLongNote(e)
 	return append(append([]logger.Note(nil), notes...), logger.Note{Kind: n.Kind, Detail: n.Detail})
 }
@@ -58,12 +62,20 @@ func withChainTooLongNote(notes []logger.Note, e *shellparse.ChainTooLongError) 
 // normalizer and the analyzer pipeline. It returns the chain bound's error,
 // and no result, when text or a text a reading derived from it is past the
 // bound.
+//
+// A text past the nesting bound is BLOCKed by the engine, in its mode
+// (#4788, policy.Engine.EvaluatePastNesting). On a managed host it is returned
+// as the error instead: self-protection could not read the text either, so
+// the host BLOCKs it in every mode, as it does past the chain bound.
 func readPOSIXText(engine *policy.Engine, text, cwd string) (policy.EvalResult, *shellparse.ChainTooLongError) {
 	var r policy.EvalResult
 	e := shellparse.GuardChainBound(text, func() {
 		normalized := normalize.NormalizeCommand(text, cwd)
 		r = engine.EvaluateWithParsedCwd(text, normalized.Paths, normalized.Parsed, cwd)
 	})
+	if e != nil && e.Nesting != "" && !managedEnabled(nil) {
+		return engine.EvaluatePastNesting(text, e), nil
+	}
 	return r, e
 }
 
@@ -100,7 +112,9 @@ func readPastChainBound(cmdStr, cwd, source, sessionID string, notes []logger.No
 // as failClosedEnabled always does.
 func pastChainBoundResult(e *shellparse.ChainTooLongError, cfg *config.Config) policy.EvalResult {
 	result, _ := failSafeVerdict(evalFailure{stage: commandParseStage, err: e, cfg: cfg, chainTooLong: true})
-	result.Notes = []analyzer.Note{chainTooLongNote(e)}
+	if e.Nesting == "" {
+		result.Notes = []analyzer.Note{chainTooLongNote(e)}
+	}
 	return result
 }
 

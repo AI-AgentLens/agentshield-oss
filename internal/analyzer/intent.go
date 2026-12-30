@@ -122,6 +122,9 @@ type IntentClassifier struct {
 	interpHered *regexp.Regexp
 	selfMgmt    *regexp.Regexp
 
+	// selfMgmtWithheld: no text earns is_self_mgmt (WithoutSelfMgmt).
+	selfMgmtWithheld bool
+
 	// memo caches Classify results. nil on the shared classifier; non-nil
 	// only on the short-lived per-evaluation copies handed out by Memo.
 	memo map[string]CommandFacts
@@ -175,6 +178,15 @@ func (c *IntentClassifier) Memo() *IntentClassifier {
 	return &cp
 }
 
+// WithoutSelfMgmt returns a copy of c under which no text earns is_self_mgmt,
+// neither by its own words nor as a call of a wrapper function (#3314). See
+// policy.Engine.WithoutSelfMgmt for who uses it and why.
+func (c *IntentClassifier) WithoutSelfMgmt() *IntentClassifier {
+	cp := *c
+	cp.selfMgmtWithheld = true
+	return &cp
+}
+
 // selfMgmtWrapperFuncs lazily computes and caches
 // shellparse.SelfMgmtWrapperFunctionNames(command) — see #3314.
 //
@@ -190,6 +202,9 @@ func (c *IntentClassifier) Memo() *IntentClassifier {
 // call is the safe fallback for that case, exactly mirroring what happens to
 // Classify when memo is nil.
 func (c *IntentClassifier) selfMgmtWrapperFuncs(command string) map[string]bool {
+	if c.selfMgmtWithheld {
+		return nil
+	}
 	if c.memo == nil {
 		return shellparse.SelfMgmtWrapperFunctionNames(command)
 	}
@@ -309,7 +324,9 @@ func (c *IntentClassifier) classify(cmd string) CommandFacts {
 	f := CommandFacts{
 		IsBashComment: c.bashComment.MatchString(cmd),
 		IsDocText:     c.docText.MatchString(cmd),
-		InHeredoc:     c.heredoc.MatchString(cmd),
+		// #5630: the pattern finds `<<` anywhere after cat or tee, in a
+		// comment or a quoted word too. The parse has to show the redirect.
+		InHeredoc: c.heredoc.MatchString(cmd) && shellparse.CatTeeRedirectsHeredoc(cmd),
 
 		InInterpreterHeredoc: c.interpHered.MatchString(cmd),
 		// is_self_mgmt is a whole-statement fact, not an inertness label, so
@@ -318,7 +335,11 @@ func (c *IntentClassifier) classify(cmd string) CommandFacts {
 		// excusing the wrapper statement, is an accepted and documented gap
 		// (#3979, docs/architecture.md -> Known gaps): withdrawing the label
 		// here BLOCKs the rule's own harmless mcp-eval TN.
-		IsSelfMgmt: c.selfMgmt.MatchString(cmd),
+		//
+		// #5628: the words have to be a command, not a comment, an argument
+		// or a redirect target that holds them. The pattern stays first: it
+		// is the cheap test, and the parse runs only when it matches.
+		IsSelfMgmt: !c.selfMgmtWithheld && c.selfMgmt.MatchString(cmd) && shellparse.RunsSelfMgmtCommand(cmd),
 	}
 	// #3796 / #3800: the three inertness labels all assert "this text is
 	// never executed". Piped into a shell or interpreter (#3796), or written

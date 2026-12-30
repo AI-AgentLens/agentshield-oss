@@ -1,6 +1,9 @@
 package route
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // The lane combiner (ADR-001 D4, D9). When a row names more than one lane,
 // each lane reads the call, every reading is turned into a Verdict, and
@@ -28,10 +31,27 @@ type Verdict struct {
 	// OriginalDecision is the decision before an audit-only downgrade, or ""
 	// when none happened, exactly as the lane's own result carries it.
 	OriginalDecision string
-	Rules            []string
-	Reasons          []string
-	TaxonomyRefs     []string
-	Notes            []Note
+	// Rules are the rules of the reading the lane's record was kept from.
+	// Which record a row keeps is asked of these alone (ADR-034).
+	Rules []string
+	// Added are the rules a tie inside the lane put on its record after Rules
+	// (ADR-034, ADR-043). They never take a record from another lane; they
+	// only follow it (Names, ADR-065).
+	Added []string
+	// Unearned: no other record takes a name from this one. It reads the call
+	// as something it is not, its rules decided ALLOW and a floor raised it
+	// (policy.EvalResult.NamesUnearned), or its reader could not follow the
+	// text (assembly's adapters).
+	Unearned     bool
+	Reasons      []string // of Rules, then of Added, position by position
+	TaxonomyRefs []string
+	Notes        []Note
+}
+
+// Names are rules with their reasons, position by position, and their
+// taxonomy refs.
+type Names struct {
+	Rules, Reasons, TaxonomyRefs []string
 }
 
 // Note is one attestation note on a lane's result (analyzer.Note's fields),
@@ -77,6 +97,9 @@ type Combined struct {
 	// Floored: a verdict carried an uncertainty note and the pick ranked
 	// below AUDIT, so Decision was raised to AUDIT (the AUDIT floor).
 	Floored bool
+	// Also are the names the kept record gets after its own: the rules of the
+	// verdicts that tie it below BLOCK (tiedNames, ADR-065). Evidence only.
+	Also Names
 }
 
 // Rank is the combiner's order, stricterResult's in internal/policy: ALLOW <
@@ -129,6 +152,9 @@ func decisionRank(d string) int {
 //     audit-only receipt stays the one enforce mode records), and two AUDITs
 //     that both name rules (the earlier lane's).
 //
+// Whichever record is kept, the rules of the verdicts that tie it below BLOCK
+// follow its own (Combined.Also, ADR-065).
+//
 // An unranked verdict never wins over a ranked one; when nothing is ranked
 // the first verdict is kept, as a single lane would be.
 //
@@ -180,7 +206,52 @@ func Combine(vs []Verdict) Combined {
 	if bestRank < decisionRank(DecisionAudit) && anyUncertain(vs) {
 		c.Decision, c.OriginalDecision, c.Floored = DecisionAudit, "", true
 	}
+	c.Also = tiedNames(vs, c.Winner)
 	return c
+}
+
+// tiedNames are the rules, with their reasons and nodes, that the verdicts
+// tying the kept one name and it does not, in row order (ADR-065). A tie is
+// the same Decision and OriginalDecision, at AUDIT or REQUIRE_APPROVAL: a
+// BLOCK's record and an ALLOW's get nothing. Three verdicts give nothing:
+//
+//   - an Unearned one;
+//   - a lane failure's sentinel (LaneFailureRule), which matched nothing;
+//   - a shell lane's, when the row has another shell lane. The two read one
+//     text in two grammars and one of them is wrong (#5575).
+func tiedNames(vs []Verdict, kept int) Names {
+	var out Names
+	k := vs[kept]
+	if r := Rank(k); r != decisionRank(DecisionAudit) && r != decisionRank(DecisionRequireApproval) {
+		return out
+	}
+	named := slices.Concat(k.Rules, k.Added)
+	for i, v := range vs {
+		if i == kept || v.Decision != k.Decision || v.OriginalDecision != k.OriginalDecision || v.Unearned || twoGrammars(vs, v.Lane) {
+			continue
+		}
+		gave := false
+		for j, id := range slices.Concat(v.Rules, v.Added) {
+			if id == "" || id == LaneFailureRule || slices.Contains(named, id) {
+				continue
+			}
+			reason := ""
+			if j < len(v.Reasons) {
+				reason = v.Reasons[j]
+			}
+			named, gave = append(named, id), true
+			out.Rules, out.Reasons = append(out.Rules, id), append(out.Reasons, reason)
+		}
+		if gave {
+			out.TaxonomyRefs = append(out.TaxonomyRefs, v.TaxonomyRefs...)
+		}
+	}
+	return out
+}
+
+// twoGrammars reports whether l is a shell lane and vs has another one.
+func twoGrammars(vs []Verdict, l Lane) bool {
+	return l != Structured && slices.ContainsFunc(vs, func(v Verdict) bool { return v.Lane != Structured && v.Lane != l })
 }
 
 // CarriedNotes are the notes of a row's other verdicts that the kept record
@@ -194,6 +265,9 @@ func Combine(vs []Verdict) Combined {
 //   - when the AUDIT tie rule moved the record off the pick, every note of
 //     the pick: its record was the receipt before that rule, and none of
 //     its notes may drop off it.
+//   - a note about a rule the record names from another verdict
+//     (Combined.Also): a dry_run note says how the text that rule matched
+//     reached a shell.
 //
 // A note the kept verdict carries already, or one carried already, is not
 // repeated; notes compare on Kind, Rule and Detail.
@@ -210,7 +284,7 @@ func CarriedNotes(vs []Verdict, c Combined) []Note {
 	for i, v := range vs { // the kept verdict's own notes are all in have
 		for _, n := range v.Notes {
 			k := key{n.Kind, n.Rule, n.Detail}
-			if (n.Uncertain || i == c.Pick) && !have[k] {
+			if (n.Uncertain || i == c.Pick || slices.Contains(c.Also.Rules, n.Rule)) && !have[k] {
 				have[k] = true
 				out = append(out, n)
 			}

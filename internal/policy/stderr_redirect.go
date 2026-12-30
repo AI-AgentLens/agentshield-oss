@@ -44,8 +44,9 @@ const (
 // independent evaluation of the rewritten text, normalized the way the hook
 // normalizes a command (its own argv paths and tree), and replaces the
 // as-written result only when strictly more restrictive, so the returned
-// decision is never below the as-written one. No tie rule: at an equal
-// decision the as-written record is kept.
+// decision is never below the as-written one. At an equal decision
+// the as-written record is kept, with this reading's other rules after its own
+// on a plain AUDIT tie (withTiedRules).
 //
 // Why a new BLOCK here is justified rather than guessed: the stripped text is
 // the same command with only stderr's destination changed, so whatever it

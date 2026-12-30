@@ -61,7 +61,9 @@ import (
 // means an LLM billing unit (`max_tokens`, `prompt_tokens`, `token_count`,
 // ...). llmTokenUsageFieldNames excludes that vocabulary so the AUDIT tier
 // does not fire on nearly every tool response in existence.
-func ScanToolCallResponseForSecrets(content []ContentItem, structuredContent map[string]interface{}) ResponseSecretScanResult {
+//
+// structuredContent may be any decoded JSON value, or nil.
+func ScanToolCallResponseForSecrets(content []ContentItem, structuredContent interface{}) ResponseSecretScanResult {
 	var result ResponseSecretScanResult
 
 	for i, item := range content {
@@ -78,8 +80,12 @@ func ScanToolCallResponseForSecrets(content []ContentItem, structuredContent map
 		}
 	}
 
-	if len(structuredContent) > 0 {
-		scanStructuredContentForSecrets(&result, "", structuredContent)
+	fromContent := len(result.Findings)
+	scanStructuredContentForSecrets(&result, "", structuredContent)
+	for i := fromContent; i < len(result.Findings); i++ {
+		if result.Findings[i].Field == "" { // a leaf with no key above it
+			result.Findings[i].Field = structuredContentField
+		}
 	}
 
 	result.Found = len(result.Findings) > 0
@@ -119,7 +125,9 @@ type ResponseSecretFinding struct {
 	Signal ResponseSecretSignal `json:"signal"`
 	Detail string                `json:"detail"`
 	// Field is the dotted structuredContent field path (e.g.
-	// "arcadedb.ha.clusterToken"). Empty for a Content text-block finding.
+	// "arcadedb.ha.clusterToken"). A list adds nothing to the path, and a leaf
+	// with no key above it is "structuredContent". Empty for a Content
+	// text-block finding.
 	Field string `json:"field,omitempty"`
 	// ContentIndex is the index into the Content array for a text-block
 	// finding. Zero (and meaningless) for a structuredContent finding —
@@ -140,7 +148,7 @@ type ResponseSecretScanResult struct {
 	Findings []ResponseSecretFinding `json:"findings,omitempty"`
 }
 
-// scanStructuredContentForSecrets walks a structuredContent JSON object
+// scanStructuredContentForSecrets walks a structuredContent JSON value
 // depth-first, tracking the dotted field path so both the confirmed-pattern
 // check and the field-name heuristic can see it. Mirrors the walk shape of
 // scanStructuredNode (structured_content_scanner.go), extended to carry the

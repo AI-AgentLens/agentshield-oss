@@ -68,8 +68,8 @@ import (
 //
 // # What it does not reach
 //
-//   - A command the zsh parser rejects too. The short `for i (1) C` form is
-//     the measured one; the issue pins it as a residual.
+//   - A command the zsh parser rejects too (the short `for i (1) C` form):
+//     UnparsedReading reads its statements (#5613).
 //   - A leaf statement that carries a heredoc and still does not parse: the
 //     body would be left behind as text, so there is no reading at all.
 //   - A zsh construct inside a carrier's quoted payload (`zsh -c '...'`):
@@ -98,6 +98,23 @@ func ZshReading(command string) (reading string) {
 // chain bound's (#4778: parsesAsBash reads through parseBashFile), which goes
 // on to the surface that decides it.
 func ZshReadingErased(command string) (reading string, erased []string) {
+	reading, erased, _ = zshReadingOf(command)
+	return reading, erased
+}
+
+// ZshOrUnparsedReading is ZshReading, or UnparsedReading for a command both
+// parsers reject (#5613). unparsed reports which. It parses the command once
+// for both, so a command bash accepts costs what ZshReading alone does.
+func ZshOrUnparsedReading(command string) (reading string, unparsed bool) {
+	reading, _, rejected := zshReadingOf(command)
+	if rejected {
+		return unparsedReadingOf(command), true
+	}
+	return reading, false
+}
+
+// zshReadingOf is ZshReadingErased plus whether both parsers rejected command.
+func zshReadingOf(command string) (reading string, erased []string, rejected bool) {
 	defer func() {
 		if p := recover(); p != nil {
 			rethrowChainBound(p)
@@ -105,7 +122,7 @@ func ZshReadingErased(command string) (reading string, erased []string) {
 		}
 	}()
 	if strings.TrimSpace(command) == "" || parsesAsBash(command) {
-		return "", nil
+		return "", nil, false
 	}
 	// src is the text the edits index: the command as written, or, when
 	// the zsh parser rejects that, the command with #3211's obfuscating
@@ -116,11 +133,14 @@ func ZshReadingErased(command string) (reading string, erased []string) {
 	if file == nil {
 		folded, changed := pathnorm.FoldObfuscatingBackslashesUnquoted(command)
 		// A command the fold alone makes bash is #3211's, not zsh's.
-		if !changed || parsesAsBash(folded) {
-			return "", nil
+		if changed && parsesAsBash(folded) {
+			return "", nil, false
+		}
+		if !changed {
+			return "", nil, true
 		}
 		if file = parseZshFile(folded); file == nil {
-			return "", nil
+			return "", nil, true
 		}
 		src = folded
 	}
@@ -179,7 +199,7 @@ func ZshReadingErased(command string) (reading string, erased []string) {
 			}
 		}
 		if start < 0 || start > end || window > len(src) {
-			return "", nil
+			return "", nil, false
 		}
 		check := applyZshEdits(src[start:end], edits, start)
 		if heredoc {
@@ -194,7 +214,7 @@ func ZshReadingErased(command string) (reading string, erased []string) {
 		}
 		if heredoc {
 			// Writing the statement `:` would leave its body as commands.
-			return "", nil
+			return "", nil, false
 		}
 		kept := edits[:0]
 		for _, e := range edits {
@@ -209,9 +229,9 @@ func ZshReadingErased(command string) (reading string, erased []string) {
 
 	out := applyZshEdits(src, edits, 0)
 	if out == command || !bashReads(out) {
-		return "", nil
+		return "", nil, false
 	}
-	return out, erased
+	return out, erased, false
 }
 
 // zshEdit replaces src[start:end] with text (an insertion when start ==

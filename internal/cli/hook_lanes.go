@@ -62,6 +62,11 @@ func (r *shellLaneReading) finish(c route.Combined, extra []logger.Note) {
 		r.result.Decision, r.result.OriginalDecision = policy.Decision(c.Decision), policy.Decision(c.OriginalDecision)
 		r.event.Decision, r.event.OriginalDecision = c.Decision, c.OriginalDecision
 	}
+	if len(c.Also.Rules) > 0 {
+		named := r.result.WithNamesAfter(c.Also.Rules, c.Also.Reasons, c.Also.TaxonomyRefs)
+		r.result = &named
+		r.event.TriggeredRules, r.event.Reasons, r.event.TaxonomyRefs = named.TriggeredRules, named.Reasons, named.TaxonomyRefs
+	}
 	r.record(extra)
 	emitShellVerdict(r.source, r.cmdStr, r.result)
 }
@@ -84,6 +89,9 @@ func (r *toolCallReading) Verdict() route.Verdict {
 
 func (r *toolCallReading) finish(c route.Combined, extra []logger.Note) {
 	r.result.Decision, r.result.OriginalDecision = policy.Decision(c.Decision), policy.Decision(c.OriginalDecision)
+	named := policy.EvalResult{TriggeredRules: r.result.TriggeredRules, Reasons: r.result.Reasons, TaxonomyRefs: r.result.TaxonomyRefs}.
+		WithNamesAfter(c.Also.Rules, c.Also.Reasons, c.Also.TaxonomyRefs)
+	r.result.TriggeredRules, r.result.Reasons, r.result.TaxonomyRefs = named.TriggeredRules, named.Reasons, named.TaxonomyRefs
 	r.record(extra)
 	r.emit()
 }

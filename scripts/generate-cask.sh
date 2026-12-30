@@ -17,44 +17,10 @@ SHA_DARWIN_ARM64=$(sha256sum "${DIST_DIR}/agentshield_${VER_NUM}_darwin_arm64.ta
 SHA_LINUX_AMD64=$(sha256sum "${DIST_DIR}/agentshield_${VER_NUM}_linux_amd64.tar.gz" | cut -d' ' -f1)
 SHA_LINUX_ARM64=$(sha256sum "${DIST_DIR}/agentshield_${VER_NUM}_linux_arm64.tar.gz" | cut -d' ' -f1)
 
-# agentcompliance is an optional companion: the release job builds it with
-# continue-on-error (.github/workflows/ci-cd.yml), so an archive can hold
-# agentshield alone. A cask that still declares `binary "agentcompliance"` then
-# cannot be installed at all: brew stops at "symlink source ... is not there".
-# That shipped as v0.2.2773, .2775 and .2777, whose companion build died on a
-# runner without sudo. So the cask names agentcompliance only when every
-# archive has it; otherwise it ships agentshield alone, which installs.
-# The listing is captured before grep reads it: under pipefail, `tar | grep -q`
-# can report a SIGPIPE from tar as "missing".
-COMPANION=1
-for a in darwin_amd64 darwin_arm64 linux_amd64 linux_arm64; do
-  LISTING=$(tar -tzf "${DIST_DIR}/agentshield_${VER_NUM}_${a}.tar.gz")
-  if ! grep -qxE '(\./)?agentcompliance' <<< "${LISTING}"; then
-    COMPANION=0
-    echo "WARNING: agentshield_${VER_NUM}_${a}.tar.gz has no agentcompliance; the cask installs agentshield only" >&2
-  fi
-done
-if [ "${COMPANION}" = 1 ]; then
-  BINARIES='  binary "agentshield"
-  binary "agentcompliance"'
-  COMPANION_XATTR='
-      run "/usr/bin/xattr",
-          args:         ["-dr", "com.apple.quarantine", "{{staged_path}}/agentcompliance"],
-          must_succeed: false'
-  TOOLS='Two tools installed:
-      agentshield      — Runtime security gateway for AI agents
-      agentcompliance  — Local compliance scanner (semgrep-based)'
-else
-  BINARIES='  binary "agentshield"'
-  COMPANION_XATTR=''
-  TOOLS='Installed:
-      agentshield      — Runtime security gateway for AI agents'
-fi
-
 cat > "${OUTPUT}" <<CASKEOF
 cask "agentshield" do
   name "agentshield"
-  desc "Runtime security gateway and compliance scanner for LLM agents"
+  desc "Runtime security gateway for LLM agents"
   homepage "https://aiagentlens.com"
   version "${VER_NUM}"
 
@@ -62,7 +28,7 @@ cask "agentshield" do
     skip "Auto-updated by CI on release."
   end
 
-${BINARIES}
+  binary "agentshield"
 
   on_macos do
     on_intel do
@@ -112,7 +78,7 @@ ${BINARIES}
     on_macos do
       run "/usr/bin/xattr",
           args:         ["-dr", "com.apple.quarantine", "{{staged_path}}/agentshield"],
-          must_succeed: false${COMPANION_XATTR}
+          must_succeed: false
     end
   end
 
@@ -143,7 +109,8 @@ ${BINARIES}
   }
 
   caveats <<~EOS
-    ${TOOLS}
+    Installed:
+      agentshield      — Runtime security gateway for AI agents
 
     Quick start:
       agentshield setup

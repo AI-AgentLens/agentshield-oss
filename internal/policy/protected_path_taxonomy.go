@@ -72,6 +72,13 @@ var protectedPathTaxonomy = []protectedPathNode{
 	{Pattern: "~/.netrc", TaxonomyRef: "credential-exposure/config-file-access/protected-path"},              // mcp-gen-protected-path-netrc
 	{Pattern: "~/.config/gh/**", TaxonomyRef: "credential-exposure/config-file-access/protected-path"},       // mcp-gen-protected-path-config-gh
 
+	// Premium pack secrets-pii-advanced.yaml (#5399): the node the file-tool
+	// twin mcp-sec-block-azure-credentials cites for the same two files
+	// (Codex pass 2 on #5458), so a shell receipt and a file-tool receipt for
+	// one file agree.
+	{Pattern: "~/.azure/msal_token_cache.json", TaxonomyRef: "credential-exposure/cloud-credentials/azure-credential-access"}, // mcp-sec-block-azure-credentials
+	{Pattern: "~/.azure/accessTokens.json", TaxonomyRef: "credential-exposure/cloud-credentials/azure-credential-access"},     // mcp-sec-block-azure-credentials
+
 	// Premium pack supply-chain.yaml (#4560). Attestation covers what the
 	// install enforces, whatever tier the pattern ships in (2026-09-10).
 	{Pattern: "~/.yarnrc", TaxonomyRef: "credential-exposure/package-registry/package-manager-credential-access"}, // mcp-sec-block-yarnrc-classic
@@ -226,8 +233,8 @@ func sshTaxonomyOf(hits []string) string {
 
 // ProtectedPathNode is the node a protected-path BLOCK attests to when its
 // pattern has no more specific node in protectedPathTaxonomy (#4645). It is
-// the node the generated MCP twins of the shipped protected_paths already
-// cite (cmd/mcp-gen, mcp-gen-protected-path-*), so a shell BLOCK and a
+// the node the MCP twins of the shipped protected_paths already cite
+// (mcp-gen-protected-path-*), so a shell BLOCK and a
 // file-tool BLOCK on one path render one control set. A customer's own
 // protected_paths entry (a pack's or policy.yaml's) lands here too: "the
 // policy declared this path off-limits" is what the node describes.

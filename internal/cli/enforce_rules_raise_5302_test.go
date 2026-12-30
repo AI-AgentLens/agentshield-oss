@@ -21,7 +21,7 @@ func TestEnforceRules5302_CheckRaisedOntoARecord(t *testing.T) {
 		{"ia1", `git commit -m "docs: explain /etc/` + `shadow permissions"; D=` + home + `; head -1 $D/.s` + `sh/known_hosts_backup/../config`,
 			"sec-block-etc-" + "shadow", "protected-path-via-substitution"},
 		{"p8", "D=" + home + "; c" + "at $D/.a" + "ws/credentials", "sec-audit-config-files", "protected-path-via-substitution"},
-		{"u1", "echo hel" + "\u200b" + "lo; echo " + "\u0440" + "aste", "unicode-homoglyph-cyrillic", "unicode-zero-width"},
+		{"u1", "echo hel" + "\U000e0041" + "lo; echo " + "\u0440" + "aste", "unicode-homoglyph-cyrillic", "unicode-tag-char"},
 	} {
 		t.Run(p.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "cmd.txt")

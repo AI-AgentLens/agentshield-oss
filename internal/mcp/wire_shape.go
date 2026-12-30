@@ -69,6 +69,14 @@ import (
 // readable, which is the case this closes; poisoning B itself deletes the
 // payload. There is no third option.
 //
+// That argument assumes the client's type for the field is ours. Where the
+// protocol has widened a field and our struct has not followed, the value we
+// drop is one the client reads, and dropping it IS the bypass: MCP 2026-07-28
+// made a tool result's structuredContent any JSON value, and a list there was
+// forwarded unscanned, with a receipt calling it a violation, while the struct
+// still said map (#5662). So a declared type here must be at least as wide as
+// the widest protocol version a client can negotiate.
+//
 // The anomaly is returned rather than swallowed, because a well-formed
 // document whose values contradict the protocol's own type declarations is
 // itself worth a receipt — see auditWireShape.

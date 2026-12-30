@@ -67,7 +67,7 @@ brew trust "$TAP" >/dev/null 2>&1 || \
 #
 # brew's exit code is NOT the gate here, deliberately. It intermittently exits
 # non-zero with "Error: ai-agentlens/tap/agentshield: Broken pipe" *after*
-# linking both binaries successfully (seen in the 8/19 nightly, reproduced
+# linking the binary successfully (seen in the 8/19 nightly, reproduced
 # once in three container runs). The gate is the PATH + behavior checks below.
 # The old formula fallback is gone rather than fixed: the tap disabled the
 # `agentshield` formula on 2026-03-21 in favor of the cask, so it can only fail.
@@ -82,7 +82,6 @@ echo ""
 # ── Step 2: binaries exist and run ────────────────────────────
 echo "── Step 2: binaries on PATH ───────────────────────────────"
 command -v agentshield >/dev/null && pass "agentshield on PATH" || fail "agentshield not found"
-command -v agentcompliance >/dev/null && pass "agentcompliance on PATH" || fail "agentcompliance not found"
 agentshield version 2>&1 | head -1 | grep -q . && pass "agentshield version responds" || fail "agentshield version empty"
 echo ""
 

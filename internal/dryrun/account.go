@@ -444,7 +444,7 @@ func (s *session) prepare(text string) (out string, f *syntax.File, why string, 
 	}
 	// The interpreter parses the printed text: its positions are the ones a
 	// call there reports.
-	again, err := shellparse.ParseText(out, syntax.Variant(syntax.LangBash))
+	again, err := shellparse.ParsePrinted(out, syntax.Variant(syntax.LangBash))
 	if err != nil {
 		return "", nil, "print", true
 	}

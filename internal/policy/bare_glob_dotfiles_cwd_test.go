@@ -38,7 +38,7 @@ func TestBareGlobSkipsDotEntriesLikeTheShell_4481(t *testing.T) {
 		nc := normalize.NormalizeCommand(cmd, home)
 		return engine.EvaluateWithParsedCwd(cmd, nc.Paths, nc.Parsed, home)
 	}
-	if r := eval("cat ~/" + dot + "/config"); r.Decision != DecisionBlock {
+	if r := eval("cat ~/" + dot + "/id_" + "test"); r.Decision != DecisionBlock {
 		t.Fatalf("control: %v; want BLOCK", r.Decision)
 	}
 

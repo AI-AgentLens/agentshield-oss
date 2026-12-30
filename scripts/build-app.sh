@@ -55,17 +55,6 @@ mkdir -p "${APP_BUNDLE}/Contents/Resources"
 cp "$BINARY" "${APP_BUNDLE}/Contents/MacOS/agentshield"
 chmod +x "${APP_BUNDLE}/Contents/MacOS/agentshield"
 
-# Copy companion binary if available
-for compliance_bin in \
-    "${BUILD_DIR}/agentcompliance" \
-    "${PROJECT_DIR}/compliance-bin/agentcompliance_darwin_${ARCH}/agentcompliance"; do
-    if [[ -f "$compliance_bin" ]]; then
-        cp "$compliance_bin" "${APP_BUNDLE}/Contents/MacOS/agentcompliance"
-        chmod +x "${APP_BUNDLE}/Contents/MacOS/agentcompliance"
-        break
-    fi
-done
-
 # Copy icon
 if [[ -n "$ICON" ]]; then
     cp "$ICON" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
@@ -100,16 +89,14 @@ fi
 
 mkdir -p "$BIN_DIR" 2>/dev/null || true
 
-# Only create symlinks if they don't already exist or point elsewhere
-for tool in agentshield agentcompliance; do
-    src="${DIR}/${tool}"
-    dst="${BIN_DIR}/${tool}"
-    if [[ -f "$src" ]]; then
-        if [[ ! -e "$dst" ]] || [[ "$(readlink "$dst" 2>/dev/null)" != "$src" ]]; then
-            ln -sf "$src" "$dst" 2>/dev/null || sudo ln -sf "$src" "$dst"
-        fi
+# Only create the symlink if it doesn't already exist or points elsewhere
+src="${DIR}/agentshield"
+dst="${BIN_DIR}/agentshield"
+if [[ -f "$src" ]]; then
+    if [[ ! -e "$dst" ]] || [[ "$(readlink "$dst" 2>/dev/null)" != "$src" ]]; then
+        ln -sf "$src" "$dst" 2>/dev/null || sudo ln -sf "$src" "$dst"
     fi
-done
+fi
 
 # Copy packs to ~/.agentshield if not present
 RESOURCES="$(cd "${DIR}/../Resources" && pwd)"

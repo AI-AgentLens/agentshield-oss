@@ -57,7 +57,7 @@ test-perf: ## Run the latency budgets (quarantined; needs a quiet machine); all 
 	SHIELD_PERF_BUDGET=1 go test -v -count=1 -timeout 10m \
 		-run 'TestPipelinePerfBudget' ./internal/policy/ || rc=1; \
 	SHIELD_PERF_BUDGET=1 go test -v -count=1 -timeout 10m \
-		-run 'TestHookBudget_ProductionBinaryAtCodexTimeout' ./internal/cli/ || rc=1; \
+		-run 'TestHookBudget_ProductionBinaryAtCodexTimeout|TestHookBudget_ReadingOnlyBlockPadded_ADR005' ./internal/cli/ || rc=1; \
 	SHIELD_PERF_BUDGET=1 go test -v -count=1 -timeout 10m \
 		-run 'TestFailSafeRecord_TooLargeToScrub_AnsweredOnTime|TestHookRecord_LabelInsideSecret_BudgetAnswer_4813' ./internal/cli/ || rc=1; \
 	SHIELD_PERF_BUDGET=1 go test -v -count=1 -timeout 10m \
@@ -95,9 +95,6 @@ mcp-verify: ## Run MCP proxy self-test and output Markdown report
 
 test-mcp: ## Run MCP scenario tests
 	go test -v -run TestMCPScenarios ./internal/mcp/
-
-mcp-gen: ## Generate MCP rules from shell rules (packs/community/mcp/mcp-generated.yaml)
-	go run ./cmd/mcp-gen
 
 compliance-indexes: ## Regenerate compliance/indexes/ markdown from taxonomy entries and standards
 	go run ./internal/taxonomy/generate_index.go

@@ -157,7 +157,10 @@ func TestEveryToolCallBlockLeadsWithItsDeciders_5320(t *testing.T) {
 // Over the whole corpus the proxies had 104 such BLOCKs: 84 content scan, 10
 // config guard, 5 value injection, 3 scheme hijack, 2 chat template.
 var knownDeciderNodeGaps5320 = map[string]int{
-	"argument-content-scan":          1, // a content finding with no node of its own
+	// A content finding with no node of its own. The second is a Write of a key
+	// on a proxy: the file-write rule only records since ADR-049, and its node
+	// names what happened.
+	"argument-content-scan":          2,
 	configGuardRuleID:                3,
 	"filesystem-path-traversal-scan": 1,
 	"filesystem-symlink-escape-scan": 1, // the local mixed row: a read_file rider with a node

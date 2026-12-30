@@ -105,19 +105,24 @@ type escapedRule struct {
 	sepValue *regexp.Regexp
 	whole    *regexp.Regexp
 	lasts    string // the last letter of each suffix, lowercase
+	escapes  string // the characters a quote's escape is made of (trim)
 	// literal: the name is the alternation of its suffixes and nothing else,
 	// so the longest suffix that ends the text is where its match starts.
 	literal bool
 }
 
-var escapedRules = func() []escapedRule {
-	out := make([]escapedRule, len(escapedRuleSpecs))
-	for i, sp := range escapedRuleSpecs {
+var escapedRules = compileRules(escapedRuleSpecs, escapedSeparator, `\`)
+
+// compileRules compiles specs with separator between each name and value.
+func compileRules(specs []escapedRuleSpec, separator, escapes string) []escapedRule {
+	out := make([]escapedRule, len(specs))
+	for i, sp := range specs {
 		r := escapedRule{
 			escapedRuleSpec: sp,
-			re:              regexp.MustCompile(`(?i)` + sp.name + escapedSeparator + `(` + sp.value + `)`),
+			re:              regexp.MustCompile(`(?i)` + sp.name + separator + `(` + sp.value + `)`),
 			nameEnd:         regexp.MustCompile(`(?i)(?:` + sp.name + `)$`),
-			sepValue:        regexp.MustCompile(`(?i)^(?:` + escapedSeparator + `)(` + sp.value + `)`),
+			sepValue:        regexp.MustCompile(`(?i)^(?:` + separator + `)(` + sp.value + `)`),
+			escapes:         escapes,
 			whole:           regexp.MustCompile(`(?i)^(?:` + sp.value + `)$`),
 			literal:         sp.name == "(?:"+strings.Join(sp.suffixes, "|")+")" || (len(sp.suffixes) == 1 && sp.name == sp.suffixes[0]),
 		}
@@ -129,7 +134,7 @@ var escapedRules = func() []escapedRule {
 		out[i] = r
 	}
 	return out
-}()
+}
 
 // namePrefixRoom is how far before a suffix the scan reads what a name's
 // pattern adds to it: the longest optional prefix (_proxy-, 7 bytes; set-
@@ -176,6 +181,11 @@ func separatorStarts(s string) []int {
 			add(quoteBack(s, spaceBack(s, i-1)))
 		}
 	}
+	return sortedUnique(ends)
+}
+
+// sortedUnique sorts ends and drops its duplicates, in place.
+func sortedUnique(ends []int) []int {
 	if len(ends) < 2 {
 		return ends
 	}
@@ -284,17 +294,28 @@ var escapedKeyRule = func() []escapedRule {
 }()
 
 // stage5322 is the #5322 stage: each rule in turn over the text.
-func stage5322(s string) string { return hideEscaped(escapedRules, s) }
+func stage5322(s string) string { return hideEscapedNames(s) }
+
+func hideEscapedNames(s string) string { return hideEscaped(escapedRules, s) }
+
+// hideEscapedKeys is the *KEY rule alone.
+func hideEscapedKeys(s string) string { return hideEscaped(escapedKeyRule, s) }
 
 func hideEscaped(rules []escapedRule, s string) string {
 	if !hasNewSeparator(s) {
 		return s
 	}
-	ends := separatorStarts(s)
+	return hideAt(rules, separatorStarts, s)
+}
+
+// hideAt applies rules in turn, each at the positions starts gives for the
+// text as the rule before it left it.
+func hideAt(rules []escapedRule, starts func(string) []int, s string) string {
+	ends := starts(s)
 	for _, r := range rules {
 		if out := r.hide(s, ends); out != s {
 			s = out
-			ends = separatorStarts(s)
+			ends = starts(s)
 		}
 	}
 	return s
@@ -367,7 +388,7 @@ func lateNamed(args map[string]interface{}, parent string) map[string]interface{
 	for k, v := range args {
 		out[k] = lateNamedValue(k, v, parent)
 		if s, ok := out[k].(string); ok && k == "value" && key != "" {
-			out[k] = assignedValue(escapedRules, key, s)
+			out[k] = assignedValue(hideEscapedNames, key, s)
 		}
 	}
 	return out
@@ -377,7 +398,7 @@ func lateNamedValue(k string, v interface{}, parent string) interface{} {
 	switch t := v.(type) {
 	case string:
 		if parent != "" {
-			return assignedValue(escapedKeyRule, parent, t)
+			return assignedValue(hideEscapedKeys, parent, t)
 		}
 		return t
 	case map[string]interface{}:
@@ -393,13 +414,13 @@ func lateNamedValue(k string, v interface{}, parent string) interface{} {
 	}
 }
 
-// assignedValue is value, or the placeholder when name:=value hides more
-// under rules than value alone.
-func assignedValue(rules []escapedRule, name, value string) string {
+// assignedValue is value, or the placeholder when hide hides more of
+// name:=value than of value alone.
+func assignedValue(hide func(string) string, name, value string) string {
 	if value == "" || value == redactedPlaceholder {
 		return value
 	}
-	if hideEscaped(rules, name+":="+value) != name+":="+hideEscaped(rules, value) {
+	if hide(name+":="+value) != name+":="+hide(value) {
 		return redactedPlaceholder
 	}
 	return value
@@ -409,7 +430,7 @@ func assignedValue(rules []escapedRule, name, value string) string {
 // rule reads it as a credential's name, otherwise the nearest such key above
 // (parent).
 func namedParent(k, parent string) string {
-	if k != "" && assignedValue(escapedKeyRule, k, credentialProbe) == redactedPlaceholder {
+	if k != "" && assignedValue(hideEscapedKeys, k, credentialProbe) == redactedPlaceholder {
 		return k
 	}
 	return parent
@@ -424,13 +445,13 @@ var credentialProbe = strings.Repeat("Aa0", 14)
 func (r escapedRule) valueSpan(s string, vs, ve int) (int, int, bool) {
 	v := s[vs:ve]
 	if r.trim {
-		v = strings.TrimRight(v, `\`)
+		v = strings.TrimRight(v, r.escapes)
 		ve = vs + len(v)
 		if !r.whole.MatchString(v) {
 			return 0, 0, false
 		}
 	}
-	if r.credential && !credentialLike(v) {
+	if (r.credential && !credentialLike(v)) || followsEmptyString(s, vs) {
 		return 0, 0, false
 	}
 	return vs, ve, true

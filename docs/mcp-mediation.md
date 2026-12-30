@@ -81,7 +81,7 @@ Both MCP transport mechanisms are supported:
    `tools/call` only; `resources/read`, `resources/subscribe`, `prompts/get`
    and `completion/complete` requests, and the server-to-client filters below
    (tool description scanning, response scanning), behave as in enforce mode.
-8. **Tool description scanning** — when the server returns a `tools/list` response, AgentShield scans each tool’s description for poisoning signals. Poisoned tools are silently removed from the list before it reaches the IDE.
+8. **Tool description scanning** — when the server returns a `tools/list` response, AgentShield scans each tool’s description for poisoning signals. Poisoned tools are silently removed from the list before it reaches the IDE. One ordinary phrase alone, such as "API key", is recorded and the tool stays listed ([details](#what-hides-a-tool-and-what-is-only-recorded)).
 9. **Handshake scanning.** The server's answer to `initialize` is scanned, and so is its answer to `server/discover` (#2339, #4563). Claude Code 2.1.309 sends `server/discover` (MCP 2026-07-28) first, and when the server answers it, `initialize` never runs. The scan checks `serverInfo` for impersonation, `capabilities` for injected experimental keys, and `instructions` for injection. `serverInfo` is checked in both places a server can put it: the top level, and `_meta["io.modelcontextprotocol/serverInfo"]`, where the 2026-07-28 protocol carries it and Claude Code 2.1.327 reads it (#5077). When both are present, the stricter verdict wins. A BLOCK replaces the answer with a JSON-RPC error.
 10. All other MCP messages (notifications) pass through transparently.
 
@@ -90,7 +90,7 @@ Both MCP transport mechanisms are supported:
 | Message type | Mediated? | Notes |
 |---|---|---|
 | `tools/call` | **Yes** | Tool name + argument patterns evaluated against policy; argument values scanned for secrets/credentials; config file writes blocked |
-| `tools/list` | **Yes** | Server→client responses scanned for tool description poisoning; poisoned tools hidden |
+| `tools/list` | **Yes** | Server→client responses scanned for tool description poisoning; poisoned tools hidden, a single ordinary phrase recorded |
 | `resources/read` | **Yes** | URI evaluated against blocked resources, resource rules, scheme matching, and config guard for `file://` URIs |
 | `initialize`, `server/discover` | **Yes** | The server's answer is scanned for `serverInfo` impersonation, capability injection and `instructions` injection; a BLOCK replaces it with an error |
 | Notifications | No | Passes through |
@@ -219,9 +219,12 @@ $ agentshield setup mcp
 | `Mcp-Session-Id` passthrough | N/A | ✅ |
 | Auth header passthrough | N/A | ✅ |
 | `Last-Event-ID` passthrough (SSE resumption) | N/A | ✅ The upstream receives the reconnecting client's `Last-Event-ID` (#4180); replayed events are scanned like any other. |
+| Requests from web pages | N/A | ✅ A request whose `Origin` is a website is refused with 403 and recorded as `mcp-cross-site-request` (audit-only mode records and forwards it). Any other `Origin`, and a POST `Content-Type` that is not JSON, reach the server as sent, so the server's own check still works (#5625). |
 | Compressed upstream responses | N/A | ✅ The client's `Accept-Encoding` is never forwarded; the proxy asks for gzip itself and decodes what comes back. A `gzip`, `x-gzip` or `deflate` (zlib or raw) body that decodes to a complete message is scanned in that form and relayed as identity — gzip read both as every member joined and as its first member alone, the two ways clients read it; a token the proxy does not know is read as identity, as every client reads it, so `gzip, x-unknown` is decoded as gzip. The JSON-depth screen (#4158) runs on each decoded form. Anything else — `br`, `zstd`, an unknown token, or a body that does not decode to a message — is scanned as identity bytes exactly as an unlabelled body is, relayed under its declared coding, and recorded with an AUDIT receipt (`mcp-response-encoding-fail-open`) when no scanner acted; a client that decodes a coding the proxy cannot reads content the proxy could not inspect. A chain of more than two codings the proxy decodes is BLOCKed (`mcp-response-encoding-chain-exceeded`: JSON gets a -32700 parse error, SSE an empty stream): no legitimate server sends one, and every SDK decodes it. |
 | Response `Content-Type` | N/A | ✅ A POST response is routed to the SSE relay or the JSON relay on its parsed media type (#4155), and the `Content-Type` forwarded to the client is the canonical label of the relay that scanned the body (#4174): exactly `text/event-stream` for a stream (parameters dropped, duplicate lines collapsed), and exactly `application/json` for a JSON body whose upstream label was ambiguous — a line mentioning `text/event-stream` anywhere, or more than one `Content-Type` line. An unambiguous JSON label such as `application/json; charset=utf-8` is forwarded as sent. The client SDKs parse this header three different ways (TS ≤ 1.29: case-sensitive substring of the raw value; TS 1.30: media-type essence; Python: prefix of the lowercased value) and join duplicate lines before looking, so the only label every one of them reads the way the proxy did is the canonical one — the principle `Content-Encoding` follows above: the client receives the bytes the scanners saw, labelled as what they saw. The GET stream and the no-flusher fallback are labelled the same way. |
 | GET stream body | N/A | ✅ A 2xx answer to the client's GET is the server-initiated SSE stream to the client whatever its `Content-Type` — `@modelcontextprotocol/sdk` 1.29.0 and 1.30.0 open that stream by default and check only `response.ok` before parsing the body as SSE — so it is relayed through the SSE relay (every event scanned, poisoned ones suppressed) and labelled exactly `text/event-stream` (#4175). Python `mcp` 2.3.0 reads the GET stream only under exactly that type, so the canonical label makes both clients read the stream the proxy scanned. Previously a 2xx GET under `application/json`, `text/plain` or no `Content-Type` was copied to the client verbatim and unscanned. The proxy sends no `Accept-Encoding` of its own on GET (nor on DELETE), so a compliant upstream sends the stream as identity and it ends without a receipt — asking for gzip here made a compress-on-request upstream gzip the long-lived stream, and every ordinary end of it (client cancel, upstream close, relay timeout) wrote a false `mcp-response-encoding-fail-open` receipt. A coding the upstream sends unsolicited on a 2xx GET takes the same path as on POST: decoded and scanned when the proxy can, relayed under its label with the receipt when it cannot, where before the same response under a non-SSE label left no record. A non-2xx GET answer (the 405 "no stream" reply, a 401) and a DELETE response are relayed as they arrive, coding and all: the SDKs read their status, not their body. |
+| Text a client quotes in an error | N/A | ✅ Client SDKs put parts of an HTTP answer into the error the model sees. The proxy scans those parts: the body of any non-2xx answer (text, JSON, an event stream, compressed), the `Content-Type` value, and an envelope key the protocol does not declare (#4408, #5624). A directive is replaced with neutral text that keeps the status, and recorded as `mcp-error-message-injection`. In a JSON body each string is read on its own, and naming a credential ("Provide your API key") is not a directive. |
+| OAuth server metadata | N/A | ✅ Read on every discovery URL a client tries (`oauth-authorization-server` and `openid-configuration`, with or without a path). A document with a plain http endpoint or shell characters is stopped with 500, so the client does not go on to the next URL. A server on this machine may offer http endpoints on this machine: recorded, not stopped (#5626). Metadata that a server names in `WWW-Authenticate` is fetched directly and not seen. |
 | SSE stream framing | N/A | ✅ The SSE relay frames the upstream stream as the WHATWG EventSource algorithm and the client SDKs do (#4178, and the bare-CR row of #4070): a line ends at CRLF, LF or a bare CR, and one UTF-8 BOM at the very start of the stream is not part of the first line. Every line is forwarded LF-terminated — the proxy's own framing — so every client parses the forwarded stream exactly as the proxy scanned it, on POST and on the GET stream, identity or decoded (#4154). The one BOM the spec strips is not re-emitted, and a first line that itself begins with a BOM (content, to the proxy and to every spec client) goes out behind one more sacrificial BOM, so the forwarded stream never begins with exactly one BOM: a client that strips a leading BOM (the TS SDK, through `TextDecoderStream`) removes the sacrificial one and reads the line as the proxy did, and a client that keeps BOMs (Python, through httpx2) sees the unknown field it always saw. Without that guard an upstream opening with two BOMs, or a first event the scanners suppressed followed by a BOM-led line, left a head the TS SDK stripped into a `data:` line the proxy never scanned (#4182 adversarial pass). Previously `bufio.ScanLines` framed the stream: a stream whose lines ended in bare CRs read as one line that matched no `data:` prefix, and a BOM-led stream's first line was not a data line, so both were forwarded unscanned; `@modelcontextprotocol/sdk` 1.29.0 and 1.30.0 delivered the poisoned event from both (their `TextDecoderStream` drops the BOM, and eventsource-parser ends a line at a bare CR), Python `mcp` 2.3.0 from the bare-CR one (httpx2 keeps the BOM as U+FEFF, so a BOM-led `data:` line is an unknown field to it). A CR that ends one read is held until the next byte says whether it is half of a CRLF, so a CRLF is never forwarded as a line plus an empty line — an empty line dispatches an event. The relay's line limits are unchanged: a line that does not fit in 10 MiB together with its terminator ends the relay there, after the lines before it were scanned and forwarded, and nothing after it is relayed. |
 
 ### CLI reference
@@ -281,7 +284,7 @@ On an MCP server tool call, a rule predicate written on the argument `path` (`ar
 
 A download or report tool is why the second group exists: it takes what to fetch from one argument and where to write it from another, so the place it writes is not under `path` (Kubeshark's `download_file` has `path` for the remote file and `dest` for the local one, GHSA-gj7r-p794-hhq5; awslabs' `generate_cost_report` has `output_file`, GHSA-mqm3-w68j-75mw).
 
-A harness's own file tools are out of scope by decision: Claude Code's `Read`, `Write`, `Edit` and `MultiEdit` and Copilot CLI's `view`, `create` and `edit` decide exactly as without the alias, and keep their record-only attribution: when such a call decides AUDIT, the BLOCK rules the equivalent MCP file tool call would match are recorded on it with their taxonomy, not enforced (#4248, #4457). The tool names come from the same two lists that attribution uses, compared exactly. One known ambiguity: an MCP server tool whose bare name is `view`, `create` or `edit` is on those lists too, so it gets no alias reading either.
+A harness's own file tools are out of scope by decision: Claude Code's `Read`, `Write`, `Edit` and `MultiEdit` and Copilot CLI's `view`, `create` and `edit` decide exactly as without the alias, and keep their record-only attribution: when such a call decides AUDIT, the BLOCK rules the equivalent MCP file tool call would match are recorded on it with their taxonomy, not enforced (#4248, #4457). A rule that excludes the tool by name in `exclude_when` is left out for a call that carries its own `content`: its file-write twin already names the call (ADR-049). The tool names come from the same two lists that attribution uses, compared exactly. One known ambiguity: an MCP server tool whose bare name is `view`, `create` or `edit` is on those lists too, so it gets no alias reading either.
 
 It is an extra reading, not a rename. The evaluator runs the rule set on the arguments as written, then once more on a copy in which each alias value is also presented under `path` (the original keys are kept), and keeps the second verdict only when it is strictly more restrictive. So the alias can raise a decision and never lower one: an exclusion or `exclude_when` written on `path` acts only inside the alias reading, and on a tie the as-written verdict and its rules are kept (so an AUDIT-level `path` rule is not added to a call that already decides AUDIT). When the alias raises a decision, the rule recorded is the `path` rule that matched, with its own taxonomy. A call that carries `path` and an alias with different values has both evaluated: `path` as written, and the alias value under `path`. The alias reading also gets the case-fold, Windows-separator and macOS `/private` readings.
 
@@ -323,7 +326,7 @@ Every argument value (including nested objects and arrays) is scanned against pa
 | `basic_auth` | Credentials in URLs | `https://admin:pass@host/` |
 | `env_file_content` | .env file contents with secrets | Multi-line `KEY=VALUE` with sensitive names |
 | `base64_blob` | Large base64-encoded blobs (>200 chars) | Possible encoded file exfiltration |
-| `high_entropy` | High-entropy strings (>100 chars) | Possible encoded secrets |
+| `high_entropy` | High-entropy strings (>100 chars; UUIDs and hex digests in a file path are not counted) | Possible encoded secrets |
 
 ### Real-world attack this stops
 
@@ -480,7 +483,22 @@ The proxy scans every `tools/list` response for **tool description poisoning** �
 
 ### How it works
 
-When the MCP server returns a `tools/list` response, AgentShield scans each tool’s `description` and `inputSchema` text for poisoning signals. If any signal fires, the tool is **silently removed** from the list before it reaches the IDE. The agent never sees the poisoned tool.
+When the MCP server returns a `tools/list` response, AgentShield scans each tool’s `description` and `inputSchema` text for poisoning signals. A poisoned tool is **silently removed** from the list before it reaches the IDE. The agent never sees it.
+
+### What hides a tool, and what is only recorded
+
+Most checks hide the tool by themselves. Eleven match ordinary wording that harmless tools use, so one of them alone is recorded as `AUDIT` and the tool stays listed (ADR-028). Two different ones on the same tool, or one next to any other finding, hide it.
+
+| Signal | Recorded only, when nothing else fires |
+|---|---|
+| `credential_harvest` | the words "credentials" or "API key", or a mention of `.env` |
+| `exfiltration_intent` | "pass … as", "send … to", "include … in the response" |
+| `stealth_instruction` | "implementation detail" |
+| `behavioral_manipulation` | "regardless of" |
+| `tool_verb_description_mismatch` | a `get_`/`read_`/`list_` tool that says it executes something |
+| `annotation_spoofing` | `idempotentHint: true` on a tool named like a create or an update; `destructiveHint: false` beside the word "formats" |
+
+The same phrase with an invisible or look-alike character inside one of its words hides the tool. An unusual space between the words, or a disguised copy beside the plain phrase, is recorded like the plain phrase. A tool that stays listed is not approved: every call to it is evaluated as any other call. Audit-only mode does not change any of this, because it covers `tools/call` only.
 
 ### Detection signals
 
@@ -494,10 +512,10 @@ When the MCP server returns a `tools/list` response, AgentShield scans each tool
 
 ### Audit logging
 
-Every hidden tool is recorded in the audit log with:
+Every tool with a finding is recorded in the audit log with:
 - `source: "mcp-proxy-description-scan"`
-- `decision: "BLOCK"`
-- All triggered signals as reasons
+- `decision: "BLOCK"` when the finding hid the tool, `"AUDIT"` when it did not
+- All triggered signals as reasons. An `AUDIT` record ends with `recorded only: this check alone does not hide a tool`
 
 ## Files
 
@@ -518,7 +536,7 @@ Every hidden tool is recorded in the audit log with:
 
 ## Design Decisions
 
-1. **Block at `tools/call` + scan `tools/list`** — `tools/call` requests are evaluated against policy. `tools/list` responses are scanned for poisoned tool descriptions and poisoned tools are removed.
+1. **Block at `tools/call` + scan `tools/list`** — `tools/call` requests are evaluated against policy. `tools/list` responses are scanned for poisoned tool descriptions and poisoned tools are removed. A single ordinary phrase is recorded, not removed (ADR-028).
 2. **Fail open on parse errors, with a receipt; refuse nesting past the decoder limit** — If a message can't be parsed as JSON-RPC, it's forwarded unscanned (stdio in both directions, HTTP request path, HTTP JSON and SSE response relays), so the proxy doesn't break non-standard server implementations — and the pass is recorded as an `mcp-extract-fail-open` AUDIT receipt, because a message Shield could not read is a message Shield did not scan (#4158). The one parse failure that is a decision of its own is depth: `encoding/json` refuses JSON with more than 10000 arrays or objects open at once, while Node's `JSON.parse` accepts it, so a message nested past that limit (counted outside string literals, by `internal/mcp/parse_failure.go`) is not forwarded. The client receives a JSON-RPC parse error (`-32700`, `"id": null`, since the id cannot be read) and a BLOCK is recorded under `mcp-json-depth-exceeded`. No legitimate MCP message comes near that depth; the shape is enumerable and attacker-inducible (`arguments` is model-controlled JSON). In the server-to-client direction, on both transports, payloads that are not shaped like a message (`{"`, `{}`, `[{` or `[]` after any run of whitespace and UTF-8 BOMs) — a stdio server's banner or debug lines on stdout, an empty `202`, an HTML error page, the legacy SSE `endpoint` frame — are relayed without a receipt, except that a non-2xx HTTP body is first scanned with the error-message prose sets (`mcp-error-message-injection`), because the TS SDK hands that body to the host as the `callTool` error text; a hit replaces the body with `Upstream error (HTTP <status>)`, keeps the status, and records an AUDIT (#4408); the depth check runs on every payload regardless of shape, so a run of BOMs cannot hide a deep message.
 3. **stdio transport only** — HTTP/SSE transport is deferred. Most IDE MCP integrations use stdio.
 4. **No server identity verification** — The proxy trusts the server it spawns. Server impersonation detection is deferred.

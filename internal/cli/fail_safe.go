@@ -7,15 +7,18 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/AI-AgentLens/agentshield/internal/analyzer"
 	"github.com/AI-AgentLens/agentshield/internal/config"
 	"github.com/AI-AgentLens/agentshield/internal/datalabel"
 	"github.com/AI-AgentLens/agentshield/internal/enterprise"
 	"github.com/AI-AgentLens/agentshield/internal/logger"
 	"github.com/AI-AgentLens/agentshield/internal/mcp"
 	"github.com/AI-AgentLens/agentshield/internal/policy"
+	"github.com/AI-AgentLens/agentshield/internal/shellparse"
 )
 
 // The error-to-decision boundary (#3619).
@@ -117,6 +120,21 @@ type recordLabels struct {
 	// withheld is set when the labels could not be read or compiled: the
 	// agent_text_withheld note's detail, saying why.
 	withheld string
+	// fingerprint is the withheld command's length and SHA-256
+	// (commandFingerprint), set on the decision budget's answer only (#5554).
+	fingerprint string
+}
+
+// withFingerprint returns l naming command's length and SHA-256 when it
+// withholds the agent's text, and l unchanged otherwise. It copies: the
+// evaluation may still hold l.
+func (l *recordLabels) withFingerprint(command string) *recordLabels {
+	if l == nil || l.withheld == "" {
+		return l
+	}
+	c := *l
+	c.fingerprint = commandFingerprint(command, fingerprintHashLimit)
+	return &c
 }
 
 // labelsFor compiles labels into a record's scrubber. A set that does not
@@ -192,10 +210,17 @@ func (l *recordLabels) apply(e logger.AuditEvent, f evalFailure, block bool) log
 		return e
 	case l.withheld != "":
 		cause := withheldCause(f.err)
+		reason := failSafeReason(block, f.stage, cause)
+		if l.fingerprint != "" {
+			// In the reason as well as the note: the SaaS stores an event's
+			// reason, and not its notes yet (aiagentlens#198).
+			reason += "; " + l.fingerprint
+		}
 		return e.WithAgentTextWithheld(logger.Withheld{
-			Detail:  l.withheld,
-			Error:   cause,
-			Reasons: []string{failSafeReason(block, f.stage, cause)},
+			Detail:      l.withheld,
+			Error:       cause,
+			Reasons:     []string{reason},
+			Fingerprint: l.fingerprint,
 		})
 	case l.scrub != nil:
 		return e.WithScrubber(l.scrub)
@@ -265,6 +290,44 @@ func mcpRulesetDegraded(cfgErr error, loaded *loadedMCPPolicy) string {
 		}
 	}
 	return strings.Join(parts, "; ")
+}
+
+// mcpRulesetMissing is mcpRulesetDegraded for the record: the parts that did
+// not load, by path and without the errors. A pack switched off with its `_`
+// name is not missing, so the list can be empty when the other text is not.
+func mcpRulesetMissing(cfgErr error, loaded *loadedMCPPolicy) []string {
+	var missing []string
+	add := func(part string) {
+		if !slices.Contains(missing, part) {
+			missing = append(missing, part)
+		}
+	}
+	if cfgErr != nil {
+		add("the AgentShield configuration")
+	}
+	if loaded == nil {
+		return missing
+	}
+	for _, part := range loaded.Missing {
+		add(part)
+	}
+	for _, infos := range [][]mcp.MCPPackInfo{loaded.Embedded, loaded.Disk, loaded.LegacyDisk} {
+		for _, fp := range mcp.FailedMCPPacks(infos) {
+			if fp.Enabled {
+				add(fp.Path)
+			}
+		}
+	}
+	return missing
+}
+
+// rulesNotLoadedNote is the record's evidence that a call was evaluated
+// without part of the ruleset. missing holds paths, never an error text.
+func rulesNotLoadedNote(missing []string) logger.Note {
+	return logger.Note{
+		Kind:   analyzer.NotePolicyDegraded,
+		Detail: "evaluated without the rules of " + strings.Join(missing, ", ") + ": not loaded",
+	}
 }
 
 // hookInputFailure is the boundary for failures that happen before there is a
@@ -406,7 +469,18 @@ func failSafeVerdict(f evalFailure) (policy.EvalResult, string) {
 
 	var result policy.EvalResult
 	reason := failSafeReason(failClosed, f.stage, fmt.Sprint(f.err))
-	if failClosed {
+	nesting, _ := f.err.(*shellparse.ChainTooLongError)
+	pastNesting := nesting != nil && nesting.Nesting != ""
+	if pastNesting {
+		// A managed host's BLOCK of a text past the nesting bound (#4788,
+		// readPOSIXText): a finding with a rule of its own, in every mode.
+		result = policy.EvalResult{
+			Decision:       policy.DecisionBlock,
+			TriggeredRules: []string{shellparse.NestingRuleID},
+			Reasons:        []string{nesting.Error()},
+			Explanation:    nesting.Error(),
+		}
+	} else if failClosed {
 		result = policy.EvalResult{
 			Decision:       policy.DecisionBlock,
 			TriggeredRules: []string{failClosedRuleID},
@@ -435,7 +509,7 @@ func failSafeVerdict(f evalFailure) (policy.EvalResult, string) {
 	if f.cfg != nil {
 		modeStr = f.cfg.Mode
 	}
-	if failClosed || managedChainBlock {
+	if failClosed || managedChainBlock || pastNesting {
 		modeStr = "managed"
 	}
 	return result, modeStr

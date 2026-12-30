@@ -450,7 +450,7 @@ func checkStructuralTPDecision(t *testing.T, rule MCPStructuralRule, tool string
 	if !hasPlaceholderCapture(rule.Match) {
 		return
 	}
-	if d, _ := structuralRuleVerdict(tool, args, rule); d != rule.Decision {
+	if d, _ := structuralRuleVerdict(tool, args, rule, nil); d != rule.Decision {
 		t.Errorf("TP of %s decides %s, want the rule's %s: every credential value in it is a visible placeholder; move it to attested:", rule.ID, d, rule.Decision)
 	}
 }
@@ -468,7 +468,7 @@ func runStructuralAttested(t *testing.T, rule MCPStructuralRule) {
 			if !matchStructuralRule(tc.Tool, args, rule) {
 				t.Fatalf("attested row does not fire %s (tool=%q)", rule.ID, tc.Tool)
 			}
-			if d, _ := structuralRuleVerdict(tc.Tool, args, rule); d != policy.DecisionAudit {
+			if d, _ := structuralRuleVerdict(tc.Tool, args, rule, nil); d != policy.DecisionAudit {
 				t.Errorf("attested row of %s decides %s, want AUDIT (tool=%q)", rule.ID, d, tc.Tool)
 			}
 		})

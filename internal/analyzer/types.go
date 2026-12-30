@@ -26,9 +26,13 @@ type AnalysisContext struct {
 	// Home is the home directory a leading `~` or $HOME names, for the
 	// capture_under_cwd gate (#4850). Empty leaves those words unresolved,
 	// which keeps a gated rule's match.
-	Home    string
-	Paths   []string // filesystem paths extracted by normalizer
-	Domains []string // domains extracted by normalizer
+	Home string
+	// Recovered is true for a text recovered from inside another command (a
+	// dry-run reading), read without what that command wrote or redirected
+	// (shellparse.ParsedCommand.Recovered). It can only keep a finding.
+	Recovered bool
+	Paths     []string // filesystem paths extracted by normalizer
+	Domains   []string // domains extracted by normalizer
 
 	// ExecContext describes the runtime environment this command is being
 	// evaluated in — currently whether the process lives inside a CI/CD
@@ -124,6 +128,23 @@ type AnalysisContext struct {
 	// not become something any analyzer reads by default.
 	programView     *ParsedCommand
 	programViewDone bool
+	// pathBuiltin is ReadsPathAsBuiltin's answer.
+	pathBuiltin bool
+}
+
+// ReadsPathAsBuiltin reports whether this evaluation read a path that ends in a
+// shell builtin's name (`/opt/x/bin/set`) as that builtin, in any text or tree it
+// matched rules against. The steps that put the name there set it, resolvePrograms
+// and restrictView, so it holds for every carrier they see through. Ask it after
+// the pipeline ran.
+func (ctx *AnalysisContext) ReadsPathAsBuiltin() bool { return ctx.pathBuiltin }
+
+// resolvePrograms is shellparse.BasenameCommandWord for this evaluation. Every
+// program-name rendering of a text goes through it.
+func (ctx *AnalysisContext) resolvePrograms(text string) string {
+	named, builtin := shellparse.BasenameCommandWordBuiltin(text)
+	ctx.pathBuiltin = ctx.pathBuiltin || builtin
+	return named
 }
 
 // restrictView returns the program-name view of ctx.Parsed (#3991): every
@@ -152,14 +173,18 @@ func (ctx *AnalysisContext) restrictView() *ParsedCommand {
 		ctx.programViewDone = true
 		base := ctx.Parsed
 		resolved := false
-		if rewritten := shellparse.BasenameCommandWord(ctx.RawCommand); rewritten != "" {
+		if rewritten := ctx.resolvePrograms(ctx.RawCommand); rewritten != "" {
 			if rp := shellparse.Parse(rewritten, restrictViewParseDepth); rp != nil {
 				base, resolved = rp, true
 			}
 		}
 		pv := shellparse.ProgramView(base)
+		ctx.pathBuiltin = ctx.pathBuiltin || shellparse.ParsedPathNamesShellBuiltin(base)
 		if pv == nil && resolved {
 			pv = base
+		}
+		if ctx.Recovered {
+			pv = pv.Recovered()
 		}
 		ctx.programView = pv
 	}
@@ -201,6 +226,10 @@ type Finding struct {
 	Reason       string   // human-readable explanation
 	TaxonomyRef  string   // link to taxonomy entry
 	Tags         []string // e.g., ["exfiltration", "credential-access"]
+
+	// waits marks an action rule's finding that rests on a program name a
+	// further reading of the command resolves (action_program.go).
+	waits bool
 }
 
 // ---------------------------------------------------------------------------
@@ -283,8 +312,9 @@ const (
 	NoteExecutedTextUnresolved = "executed_text_unresolved"
 	// NotePolicyDegraded: a policy layer could not be loaded and evaluation
 	// ran without it (#4077: an unreadable disk packs directory, so premium
-	// and custom rules were absent). Written by the caller that loads the
-	// policy, not by an analyzer stage. Detail names the missing layer and
+	// and custom rules were absent; #4809: one pack file or folder; #5654: a
+	// tool call's rules). Written by the caller that loads the policy, not by
+	// an analyzer stage. Detail names the missing layer and
 	// what the decision was actually evaluated against, so the SaaS never
 	// attests a degraded evaluation as full enforcement.
 	NotePolicyDegraded = "policy_degraded"
@@ -384,17 +414,28 @@ const (
 	// decision is the fail-safe's, not a rule's.
 	NoteChainTooLong = "chain_too_long"
 
-	// NoteDryRun: the decision was made on a text a dry run of the command
-	// proved would reach a program that runs it (#3798,
+	// NoteDryRun: a rule on this record was read in a text a dry run of the
+	// command proved would reach a program that runs it (#3798,
 	// policy.Engine.EvaluateDryRun): a shell's stdin or -c argument, eval's
 	// arguments, `source /dev/stdin`, or a command whose name was computed at
-	// run time. Written by the engine, on the result whose decision the
-	// recovered text raised. Rule names that result's first rule. Detail says
+	// run time. Written by the engine in two cases. The recovered text raised
+	// the decision: the decision is then that text's own, strictly above the
+	// as-written one, and Rule names the record's first rule. Or both decided
+	// AUDIT and the text's rules were added to the as-written record (ADR-034):
+	// the decision is unchanged, and Rule names the first rule added. Detail says
 	// how the text reached its program ("stdin reached a shell named by
 	// $SHELL"), from a fixed vocabulary and at most a variable's name: never
-	// the text itself, which can carry secrets. The decision is the recovered
-	// text's own, strictly above the command's as-written decision.
+	// the text itself, which can carry secrets.
 	NoteDryRun = "dry_run"
+
+	// NoteEnvUnread: a rule allowed the command, and the command runs a
+	// program through env in a spelling the engine has no reading of (#5587,
+	// ADR-048), so the ALLOW did not stand and the policy's default decision
+	// did. Written by the engine (policy.Engine.floorUnreadEnv), only where it
+	// did that: the record then names no rule, and this says why. Rule is
+	// empty. Detail is one of shellparse's EnvUnread constants, never a word
+	// of the command.
+	NoteEnvUnread = "env_unread"
 )
 
 // Note is one attestation record on an evaluation. See the kinds above.

@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // ---------------------------------------------------------------------------
@@ -414,6 +416,33 @@ func TestHarvestStripsRegexMetacharacters(t *testing.T) {
 	for _, unwanted := range []string{"za", "z0"} {
 		if contains(got, unwanted) {
 			t.Errorf("character-class fragment %q harvested as a term; terms=%v", unwanted, got)
+		}
+	}
+}
+
+// TestHarvestReadsMapsWithNumberKeys — yaml decodes `args_at: {1: mcp}` as a
+// map with number keys, which is another Go type than every other map in a
+// rule. The walker skipped it, so the patterns that say what the rule is about
+// were not compared with its node (ADR-033). The rule is decoded here as
+// loadRefs decodes a pack.
+func TestHarvestReadsMapsWithNumberKeys(t *testing.T) {
+	const pack = `
+match:
+  action:
+  - executable: claude
+    args_at: {1: mcp, 2: 'add(-json)?'}
+  - executable: npx
+    args_at: {-1: lastoperand}
+`
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(pack), &doc); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	harvestMatch(doc["match"], &got)
+	for _, want := range []string{"claude", "mcp", "add", "json", "lastoperand"} {
+		if !contains(got, want) {
+			t.Errorf("missing literal %q; terms=%v", want, got)
 		}
 	}
 }

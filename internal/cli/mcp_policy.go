@@ -24,6 +24,10 @@ type loadedMCPPolicy struct {
 	PacksDir   string
 	LegacyDir  string
 	Warnings   []string
+	// Missing names each part that did not load, by path and never with the
+	// error, which can quote the file (#4805). The tool call's record lists it
+	// (#5654).
+	Missing []string
 	// Config is the config the directory was resolved from, nil when
 	// config.Load failed. mcp-eval reads the shell protected_paths through it
 	// (#4645) rather than loading the config a second time, which would print
@@ -45,6 +49,7 @@ func loadDeployedMCPPolicy(overridePolicyPath string) *loadedMCPPolicy {
 	loaded.Config = cfg
 	if warn != "" {
 		loaded.Warnings = append(loaded.Warnings, warn)
+		loaded.Missing = append(loaded.Missing, "the AgentShield home folder")
 	}
 
 	policyFile := overridePolicyPath
@@ -58,6 +63,7 @@ func loadDeployedMCPPolicy(overridePolicyPath string) *loadedMCPPolicy {
 		if loadedPolicy, err := mcp.LoadMCPPolicy(policyFile); err != nil {
 			loaded.Warnings = append(loaded.Warnings,
 				fmt.Sprintf("MCP policy %s could not be parsed (%v); falling back to embedded community rules", policyFile, err))
+			loaded.Missing = append(loaded.Missing, policyFile)
 		} else {
 			mcpPolicy = loadedPolicy
 		}
@@ -81,6 +87,7 @@ func loadDeployedMCPPolicy(overridePolicyPath string) *loadedMCPPolicy {
 		if merged, infos, err := mcp.LoadMCPPacksExcluding(loaded.PacksDir, mcpPolicy, loadedNames); err != nil {
 			loaded.Warnings = append(loaded.Warnings,
 				fmt.Sprintf("MCP packs dir %s could not be read (%v); skipping disk packs", loaded.PacksDir, err))
+			loaded.Missing = append(loaded.Missing, loaded.PacksDir)
 		} else if merged != nil {
 			mcpPolicy = merged
 			loaded.Disk = infos

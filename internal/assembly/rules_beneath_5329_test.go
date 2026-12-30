@@ -188,14 +188,14 @@ func TestRulesBeneathProtectedPath_ContractRows_5329(t *testing.T) {
 }
 
 // Negative control: a command the path check blocks and no pack rule blocks
-// (listing the folder) gains nothing, whatever the list.
+// (measuring the folder) gains nothing, whatever the list.
 func TestRulesBeneathProtectedPath_NothingBeneath_5329(t *testing.T) {
 	clearCIEnv(t)
 	home := t.TempDir()
 	testhome.Set(t, home)
 	for _, list := range [][]string{nil, {rb5329SSHRule}} {
 		for path, e := range rb5329Engines(t, rb5329Policy(t, list), "audit-only") {
-			before, after := rb5329Eval(e, "ls ~/.ssh", home)
+			before, after := rb5329Eval(e, "du ~/.ssh", home)
 			if after.Decision != policy.DecisionAudit || after.OriginalDecision != policy.DecisionBlock {
 				t.Fatalf("list %v, %s: %s (original %q) %v; want the path check's BLOCK, lowered", list, path, after.Decision, after.OriginalDecision, after.TriggeredRules)
 			}

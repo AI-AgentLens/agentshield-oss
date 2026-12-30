@@ -154,3 +154,61 @@ func redirectFeedsStdinFromElsewhere(r *syntax.Redirect) bool {
 	}
 	return false
 }
+
+// CatTeeRedirectsHeredoc reports whether command has a `cat` or `tee`
+// statement that really redirects a heredoc or a here-string (<<, <<-, <<<).
+//
+// The in_heredoc label is a pattern over the text: `cat` or `tee`, then `<<`
+// anywhere after it. A `<<` in a trailing comment or inside a quoted word
+// satisfied it with no heredoc at all, so `cat FILE # <<` earned a label that
+// means "this text is a body cat only writes out" (#5630). The caller keeps
+// the pattern and also asks this, so it can only take the label away.
+//
+// False when command does not parse: a statement nobody can read has not
+// shown a heredoc. That includes a heredoc with no end line (`tee f << EOF`
+// and nothing after it), which bash accepts with a warning: it has no body
+// for the label to excuse, and telling it from `<<` in a comment without the
+// parser would mean a second reader of shell quoting.
+func CatTeeRedirectsHeredoc(command string) bool {
+	if !strings.Contains(command, "<<") {
+		return false
+	}
+	file, err := ParseText(command, syntax.KeepComments(false), syntax.Variant(syntax.LangBash))
+	if err != nil {
+		return false
+	}
+	found := false
+	syntax.Walk(file, func(node syntax.Node) bool {
+		if found {
+			return false
+		}
+		st, ok := node.(*syntax.Stmt)
+		if !ok || len(st.Redirs) == 0 {
+			return true
+		}
+		ce, ok := st.Cmd.(*syntax.CallExpr)
+		if !ok || len(ce.Args) == 0 {
+			return true
+		}
+		hasHeredoc := false
+		for _, r := range st.Redirs {
+			if r == nil {
+				continue
+			}
+			switch r.Op {
+			case syntax.Hdoc, syntax.DashHdoc, syntax.WordHdoc:
+				hasHeredoc = true
+			}
+		}
+		if !hasHeredoc {
+			return true
+		}
+		target, _ := execWrapperTarget(ce)
+		switch path.Base(NormalizeExecName(staticWord(ce.Args[target]))) {
+		case "cat", "tee":
+			found = true
+		}
+		return !found
+	})
+	return found
+}

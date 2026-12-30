@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AI-AgentLens/agentshield/internal/analyzer"
 	"github.com/AI-AgentLens/agentshield/internal/ossbuild"
@@ -70,6 +71,12 @@ func TestHookBudget_BlockPaddedWithReadingTriggers_5397(t *testing.T) {
 // the reading that BLOCKs. ADR-005 bounds each path to two rewrites plus the
 // all-rewrites path: 39. Here the pad is repeated to about 4 KB, which on
 // main outlasts the budget and is answered with the fail-safe's AUDIT.
+//
+// Codex's 8.5 s is held only on the nightly's quiet host (make test-perf): on
+// a runner busy with three other Shield jobs the same code took 8.6 s and
+// failed two unrelated PRs (#5414). On a PR the budget is 60 s, which still
+// proves the reading BLOCKs; its cost is held there by the count of full
+// evaluations (internal/policy TestReadingCost_*).
 func TestHookBudget_ReadingOnlyBlockPadded_ADR005(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the agentshield binary")
@@ -77,11 +84,23 @@ func TestHookBudget_ReadingOnlyBlockPadded_ADR005(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the literal-$ path word is a POSIX path")
 	}
-	bin := buildAgentshield(t)
+	timed, bin := os.Getenv(hookPerfBudgetEnv) != "", ""
+	if timed { // before HOME moves: the build would fill the throwaway one
+		bin = buildAgentshield(t)
+	}
 	home, configDir := newFailSafeHome(t, false, failSafePolicyGood)
 	cmd := "cat '" + home + "/q1$x/../.ku" + "be/config'" + strings.Repeat("\n"+readingTriggerPad, 35)
 	payload := claudeShaped(t, "PreToolUse", "Bash", routingCmd(cmd), map[string]interface{}{"turn_id": "turn-1"})
-	code, _, stderr, took := runAgentshield(t, bin, home, payload)
+	var code int
+	var stderr string
+	var took time.Duration
+	if timed {
+		code, _, stderr, took = runAgentshield(t, bin, home, payload)
+	} else {
+		start := time.Now()
+		code, _, stderr = runHookChild(t, home, payload, budgetEnv("60s", "")...)
+		took = time.Since(start)
+	}
 	e := oneEvent(t, configDir)
 	t.Logf("%d-byte command: exit %d after %s, decision %s %v", len(cmd), code, took, e.Decision, e.TriggeredRules)
 	if code != 2 || e.Decision != "BLOCK" {

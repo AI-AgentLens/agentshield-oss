@@ -11,7 +11,7 @@ func TestZshReading(t *testing.T) {
 		{"bash-valid", `: ${HOME}; echo B1`, ""},
 		{"bash-valid brace group", `{ echo B2; }`, ""},
 		{"empty", ``, ""},
-		{"zsh short for is a residual (#4598)", `for i (1) echo B4`, ""},
+		{"zsh short for is UnparsedReading's (#5613)", `for i (1) echo B4`, ""},
 		{"rejected by both", `echo "unterminated`, ""},
 
 		// The issue's transforms.

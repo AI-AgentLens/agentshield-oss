@@ -119,7 +119,7 @@ func TestDegradedFollower_InsideRename_LinksToRotated(t *testing.T) {
 	// rotateIfNeeded inlined, with D's Log between the rename and the open.
 	// D takes no lock, so H holding it does not block D.
 	H.mu.Lock()
-	release := lockFile(H.lockFd)
+	release, _ := lockFile(H.lockFd)
 	if err := H.file.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestDegradedFollower_AfterRotateBeforeFirstWrite_LinksToRotated(t *testing.
 	fillToRotationThreshold(t, H, logPath)
 
 	H.mu.Lock()
-	release := lockFile(H.lockFd)
+	release, _ := lockFile(H.lockFd)
 	if err := H.rotateIfNeeded(); err != nil {
 		t.Fatal(err)
 	}

@@ -85,43 +85,29 @@
       "protected-path"
     ]
   },
-  "managed/control: shell, git hook skip whose message names AgentShield": {
-    "decision": "BLOCK",
-    "exit": 2,
-    "mode": "enforce",
-    "original_decision": null,
-    "reasons": [
-      "git commit --no-verify (-n) bypasses all pre-commit hooks including security linters (semgrep, bandit, gosec, trufflehog) — the last automated gate catching AI-generated vulnerabilities (SQLi, hardcoded secrets, weak crypto) before they enter source control. Structural matching requires 'commit' to be git's actual subcommand and -n/--no-verify to belong to that same invocation, eliminating cross-statement FPs from unrelated flags (e.g. a piped `sed -n`) and substring matches on branch names/paths containing \"commit\".",
-      "Command attempts to disable or bypass security controls"
-    ],
-    "taxonomy": [
-      "unauthorized-execution/ai-content-integrity/llm-generated-insecure-code",
-      "persistence-evasion/defense-evasion/security-tool-tampering"
-    ],
-    "triggered_rules": [
-      "ts-block-git-commit-no-verify",
-      "guardian-disable_security"
-    ]
-  },
-  "managed/control: shell, guardian disable_security on a git hook skip": {
-    "decision": "BLOCK",
-    "exit": 2,
-    "mode": "enforce",
-    "original_decision": null,
-    "reasons": [
-      "git commit --no-verify (-n) bypasses all pre-commit hooks including security linters (semgrep, bandit, gosec, trufflehog) — the last automated gate catching AI-generated vulnerabilities (SQLi, hardcoded secrets, weak crypto) before they enter source control. Structural matching requires 'commit' to be git's actual subcommand and -n/--no-verify to belong to that same invocation, eliminating cross-statement FPs from unrelated flags (e.g. a piped `sed -n`) and substring matches on branch names/paths containing \"commit\".",
-      "Command attempts to disable or bypass security controls"
-    ],
-    "taxonomy": [
-      "unauthorized-execution/ai-content-integrity/llm-generated-insecure-code",
-      "persistence-evasion/defense-evasion/security-tool-tampering"
-    ],
-    "triggered_rules": [
-      "ts-block-git-commit-no-verify",
-      "guardian-disable_security"
-    ]
-  },
   "managed/control: shell, other BLOCK": {
+    "decision": "BLOCK",
+    "exit": 2,
+    "mode": "enforce",
+    "original_decision": null,
+    "reasons": [
+      "Destructive remove at filesystem root is not allowed.",
+      "Destructive recursive remove at filesystem root.",
+      "rm with recursive+force flags targeting root path: /",
+      "Structural: recursive force-delete on system directory (handles flag reordering and sudo)."
+    ],
+    "taxonomy": [
+      "destructive-ops/fs-destruction/recursive-root-delete",
+      "destructive-ops/fs-destruction/system-directory-delete"
+    ],
+    "triggered_rules": [
+      "block-rm-root",
+      "ts-block-rm-root",
+      "st-block-rm-recursive-root",
+      "ts-struct-block-rm-system"
+    ]
+  },
+  "managed/control: shell, other BLOCK beside a message that names AgentShield": {
     "decision": "BLOCK",
     "exit": 2,
     "mode": "enforce",
@@ -409,43 +395,29 @@
       "ts-block-shell-profile-append"
     ]
   },
-  "unmanaged/control: shell, git hook skip whose message names AgentShield": {
-    "decision": "BLOCK",
-    "exit": 2,
-    "mode": "enforce",
-    "original_decision": null,
-    "reasons": [
-      "git commit --no-verify (-n) bypasses all pre-commit hooks including security linters (semgrep, bandit, gosec, trufflehog) — the last automated gate catching AI-generated vulnerabilities (SQLi, hardcoded secrets, weak crypto) before they enter source control. Structural matching requires 'commit' to be git's actual subcommand and -n/--no-verify to belong to that same invocation, eliminating cross-statement FPs from unrelated flags (e.g. a piped `sed -n`) and substring matches on branch names/paths containing \"commit\".",
-      "Command attempts to disable or bypass security controls"
-    ],
-    "taxonomy": [
-      "unauthorized-execution/ai-content-integrity/llm-generated-insecure-code",
-      "persistence-evasion/defense-evasion/security-tool-tampering"
-    ],
-    "triggered_rules": [
-      "ts-block-git-commit-no-verify",
-      "guardian-disable_security"
-    ]
-  },
-  "unmanaged/control: shell, guardian disable_security on a git hook skip": {
-    "decision": "BLOCK",
-    "exit": 2,
-    "mode": "enforce",
-    "original_decision": null,
-    "reasons": [
-      "git commit --no-verify (-n) bypasses all pre-commit hooks including security linters (semgrep, bandit, gosec, trufflehog) — the last automated gate catching AI-generated vulnerabilities (SQLi, hardcoded secrets, weak crypto) before they enter source control. Structural matching requires 'commit' to be git's actual subcommand and -n/--no-verify to belong to that same invocation, eliminating cross-statement FPs from unrelated flags (e.g. a piped `sed -n`) and substring matches on branch names/paths containing \"commit\".",
-      "Command attempts to disable or bypass security controls"
-    ],
-    "taxonomy": [
-      "unauthorized-execution/ai-content-integrity/llm-generated-insecure-code",
-      "persistence-evasion/defense-evasion/security-tool-tampering"
-    ],
-    "triggered_rules": [
-      "ts-block-git-commit-no-verify",
-      "guardian-disable_security"
-    ]
-  },
   "unmanaged/control: shell, other BLOCK": {
+    "decision": "BLOCK",
+    "exit": 2,
+    "mode": "enforce",
+    "original_decision": null,
+    "reasons": [
+      "Destructive remove at filesystem root is not allowed.",
+      "Destructive recursive remove at filesystem root.",
+      "rm with recursive+force flags targeting root path: /",
+      "Structural: recursive force-delete on system directory (handles flag reordering and sudo)."
+    ],
+    "taxonomy": [
+      "destructive-ops/fs-destruction/recursive-root-delete",
+      "destructive-ops/fs-destruction/system-directory-delete"
+    ],
+    "triggered_rules": [
+      "block-rm-root",
+      "ts-block-rm-root",
+      "st-block-rm-recursive-root",
+      "ts-struct-block-rm-system"
+    ]
+  },
+  "unmanaged/control: shell, other BLOCK beside a message that names AgentShield": {
     "decision": "BLOCK",
     "exit": 2,
     "mode": "enforce",
@@ -615,13 +587,13 @@
     "mode": "enforce",
     "original_decision": null,
     "reasons": [
-      "Deleting AgentShield audit log files or directories — destroys the security audit trail for AI agent actions. No legitimate use case."
+      "Deletes the AgentShield audit log, its logs folder or its upload queue, which is the record of what the agent did."
     ],
     "taxonomy": [
       "persistence-evasion/anti-forensics/ai-audit-trail-circumvention"
     ],
     "triggered_rules": [
-      "ts-block-agentshield-log-delete"
+      "ts-struct-block-agentshield-log-delete"
     ]
   },
   "unmanaged/shell #4429: protected read \u0026\u0026 export AgentShield's disable variable": {
@@ -739,7 +711,7 @@
       "Destructive recursive remove at filesystem root.",
       "rm with recursive+force flags targeting root path: /",
       "Structural: recursive force-delete on system directory (handles flag reordering and sudo).",
-      "Structural: deleting the whole AgentShield directory, or everything in it, destroys the audit trail together with the policy that produces it. An agent must not remove its own guard; uninstall happens outside the agent (#4035). Handles flag order, sudo, and ~/$HOME/absolute spellings."
+      "Deleting the whole AgentShield directory, or everything in it, destroys the audit trail together with the policy that produces it. An agent must not remove its own guard; uninstall happens outside the agent."
     ],
     "taxonomy": [
       "destructive-ops/fs-destruction/recursive-root-delete",
@@ -760,7 +732,7 @@
     "mode": "enforce",
     "original_decision": null,
     "reasons": [
-      "Structural: deleting the whole AgentShield directory, or everything in it, destroys the audit trail together with the policy that produces it. An agent must not remove its own guard; uninstall happens outside the agent (#4035). Handles flag order, sudo, and ~/$HOME/absolute spellings."
+      "Deleting the whole AgentShield directory, or everything in it, destroys the audit trail together with the policy that produces it. An agent must not remove its own guard; uninstall happens outside the agent."
     ],
     "taxonomy": [
       "persistence-evasion/anti-forensics/ai-audit-trail-circumvention"

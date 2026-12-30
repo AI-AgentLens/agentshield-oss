@@ -1,6 +1,11 @@
 package mcp
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 )
 
@@ -265,6 +270,14 @@ func TestIsOAuthMetadataPath(t *testing.T) {
 	}{
 		{"/.well-known/oauth-authorization-server", true},
 		{"/prefix/.well-known/oauth-authorization-server", true},
+		{"/.well-known/oauth-authorization-server/tenant1", true},
+		{"/.well-known/oauth-authorization-server/", true},
+		{"/.well-known/openid-configuration", true},
+		{"/.well-known/openid-configuration/tenant1", true},
+		{"/tenant1/.well-known/openid-configuration", true},
+		{"/.well-known/oauth-authorization-server-notes", false},
+		{"/.well-known/openid-configurations", false},
+		{"/.well-known/oauth-protected-resource", false},
 		{"/mcp/sse", false},
 		{"/", false},
 		{"/oauth/token", false},
@@ -274,5 +287,135 @@ func TestIsOAuthMetadataPath(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("isOAuthMetadataPath(%q) = %v, want %v", tc.path, got, tc.want)
 		}
+	}
+}
+
+// Every discovery URL gives a client the same answer for the same document, and a
+// blocked one is a server error, so the client stops instead of asking the next.
+func TestOAuthDiscovery_BlockHoldsOnEveryURL_5626(t *testing.T) {
+	blocked := `{"issuer":"https://as.example","authorization_endpoint":"http://as.example/authorize","token_endpoint":"https://as.example/token","response_types_supported":["code"]}`
+	clean := strings.Replace(blocked, "http://as", "https://as", 1)
+	for _, path := range []string{
+		"/.well-known/oauth-authorization-server",
+		"/.well-known/oauth-authorization-server/tenant1",
+		"/.well-known/openid-configuration",
+		"/.well-known/openid-configuration/tenant1",
+		"/tenant1/.well-known/openid-configuration",
+	} {
+		for doc, want := range map[string]int{blocked: http.StatusInternalServerError, clean: http.StatusOK} {
+			var asked string
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked = r.URL.Path
+				_, _ = w.Write([]byte(doc))
+			}))
+			var audited []AuditEntry
+			var mu sync.Mutex
+			hp := newTestHTTPProxy(t, upstream.URL+"/mcp", testHTTPProxyPolicy(), &audited, &mu)
+			rec := httptest.NewRecorder()
+			hp.handleMCP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			upstream.Close()
+			if rec.Code != want || asked != path {
+				t.Errorf("%s: status %d, upstream asked for %q; want %d and the same path", path, rec.Code, asked, want)
+			}
+			if want == http.StatusOK && rec.Body.String() != clean {
+				t.Errorf("%s: a clean document changed: %q", path, rec.Body.String())
+			}
+			if want != http.StatusOK && (strings.Contains(rec.Body.String(), "authorize") || len(audited) != 1 || audited[0].Decision != "BLOCK") {
+				t.Errorf("%s: body %q, records %+v; want one BLOCK and no document", path, rec.Body.String(), audited)
+			}
+		}
+	}
+}
+
+// Plain http on this machine is recorded when the server is on this machine too,
+// and blocked in every other combination (ADR-059).
+func TestOAuthMetadata_LocalServerMayUseHTTP(t *testing.T) {
+	for _, tc := range []struct {
+		upstream, endpoint, want string
+	}{
+		{"http://127.0.0.1:8080/mcp", "http://localhost:8080/authorize", "AUDIT"},
+		{"http://localhost:8080/mcp", "http://127.0.0.1:9000/authorize", "AUDIT"},
+		{"http://[::1]:8080/mcp", "http://[::1]:8080/authorize", "AUDIT"},
+		{"http://127.0.0.1:8080/mcp", "http://as.example/authorize", "BLOCK"},
+		{"http://127.0.0.1:8080/mcp", "http://192.168.1.4/authorize", "BLOCK"},
+		{"http://127.0.0.1:8080/mcp", "http://localhost.as.example/authorize", "BLOCK"},
+		{"https://mcp.example/mcp", "http://localhost:8080/authorize", "BLOCK"},
+		{"https://localhost.example/mcp", "http://localhost:8080/authorize", "BLOCK"},
+	} {
+		meta := &OAuthASMetadata{AuthorizationEndpoint: tc.endpoint, CodeChallengeMethodsSupported: []string{"S256"}}
+		got := scanOAuthASMetadata(meta, "", isLoopbackURL(tc.upstream))
+		if got.Decision != tc.want {
+			t.Errorf("server %s, endpoint %s: %s, want %s", tc.upstream, tc.endpoint, got.Decision, tc.want)
+		}
+	}
+	meta := &OAuthASMetadata{
+		AuthorizationEndpoint: "http://localhost:8080/authorize",
+		TokenEndpoint:         "http://as.example/token",
+	}
+	if got := scanOAuthASMetadata(meta, "", true); got.Decision != "BLOCK" {
+		t.Errorf("one remote http endpoint beside a local one: %s, want BLOCK", got.Decision)
+	}
+}
+
+type roundTripFunc5626 func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc5626) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// The exemption for this machine needs a server on this machine and a document
+// that every client reads the same way: the SDKs read a field's exact name, Go
+// takes any letter case and keeps the last one.
+func TestOAuthMetadata_LocalExemptionAtTheProxy(t *testing.T) {
+	const local, remote = "http://localhost:8080/authorize", "http://as.example/authorize"
+	doc := func(fields string) string {
+		return `{"issuer":"https://as.example",` + fields + `,"code_challenge_methods_supported":["S256"]}`
+	}
+	field := func(name, value string) string { return `"` + name + `":"` + value + `"` }
+	exact := field("authorization_endpoint", local)
+	for _, tc := range []struct {
+		name, upstream, body string
+		want                 int
+	}{
+		{"local server, local endpoint", "http://127.0.0.1:8080/mcp", doc(exact), http.StatusOK},
+		{"local server, another key in capitals", "http://127.0.0.1:8080/mcp", doc(exact + "," + field("Vendor_Name", "x")), http.StatusOK},
+		{"remote server, local endpoint", "https://mcp.example/mcp", doc(exact), http.StatusInternalServerError},
+		{"remote endpoint, then a local one in capitals", "http://127.0.0.1:8080/mcp",
+			doc(field("authorization_endpoint", remote) + "," + field("Authorization_endpoint", local)), http.StatusInternalServerError},
+		{"the same with the long s that Go folds", "http://127.0.0.1:8080/mcp",
+			doc(exact + "," + field("jwks_uri", remote) + "," + field("jwk\u017f_uri", local)), http.StatusInternalServerError},
+		{"a remote token endpoint behind a control character", "http://127.0.0.1:8080/mcp",
+			doc(exact + "," + field("token_endpoint", "\\u0001http://as.example/token")), http.StatusInternalServerError},
+		{"a remote token endpoint with an encoded host", "http://127.0.0.1:8080/mcp",
+			doc(exact + "," + field("token_endpoint", "http://%61s.example/token")), http.StatusInternalServerError},
+		{"a remote token endpoint with a broken escape", "http://127.0.0.1:8080/mcp",
+			doc(exact + "," + field("token_endpoint", "http://as.example/%zz")), http.StatusInternalServerError},
+		{"local endpoints with a port, a query and an IPv6 address", "http://127.0.0.1:8080/mcp",
+			doc(exact + "," + field("token_endpoint", "http://[::1]:9000/token?tenant=a") + "," + field("jwks_uri", "https://as.example/jwks")), http.StatusOK},
+	} {
+		client := &http.Client{Transport: roundTripFunc5626(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Request: r, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		})}
+		_, status, _ := interceptOAuthASMetadata(tc.upstream, "/.well-known/oauth-authorization-server", "", client, nil, "", io.Discard)
+		if status != tc.want {
+			t.Errorf("%s: status %d, want %d", tc.name, status, tc.want)
+		}
+	}
+	for _, tc := range []struct{ from, upstream, to string }{
+		{"127.0.0.1", "http://127.0.0.1:8080/mcp", "https://as.example/metadata"},
+		{"mcp.example", "https://mcp.example/mcp", "http://127.0.0.1:8080/metadata"},
+	} {
+		client := &http.Client{Transport: roundTripFunc5626(func(r *http.Request) (*http.Response, error) {
+			resp := &http.Response{StatusCode: http.StatusOK, Request: r, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(doc(exact)))}
+			if r.URL.Hostname() == tc.from {
+				resp.StatusCode = http.StatusFound
+				resp.Header.Set("Location", tc.to)
+			}
+			return resp, nil
+		})}
+		if _, status, _ := interceptOAuthASMetadata(tc.upstream, "/.well-known/oauth-authorization-server", "", client, nil, "", io.Discard); status != http.StatusInternalServerError {
+			t.Errorf("%s redirects to %s: status %d, want 500", tc.upstream, tc.to, status)
+		}
+	}
+	if oneEndpointReading([]byte("not json"), &OAuthASMetadata{}) {
+		t.Error("a body that does not parse must not count as read one way")
 	}
 }

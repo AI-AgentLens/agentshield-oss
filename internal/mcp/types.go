@@ -48,11 +48,11 @@ type CallToolParams struct {
 type CallToolResult struct {
 	Content         []ContentItem          `json:"content"`
 	IsError         bool                   `json:"isError,omitempty"`
-	// StructuredContent carries the typed JSON result object added in MCP 2025-06-18.
-	// When a tool declares an outputSchema, its result may include a structuredContent
-	// object alongside (or instead of) the text content array. Shield scans the
-	// string values of this object for prompt injection and credential signals.
-	StructuredContent map[string]interface{} `json:"structuredContent,omitempty"`
+	// StructuredContent carries the typed JSON result added in MCP 2025-06-18,
+	// alongside (or instead of) the text content array. It was an object until
+	// MCP 2026-07-28, which allows any JSON value (#5662). Shield scans its
+	// string values for prompt injection and credential signals.
+	StructuredContent StructuredContent `json:"structuredContent,omitzero"`
 	// Meta carries the MCP spec's reserved `_meta` field. The spec permits arbitrary
 	// implementation-specific metadata here, on any protocol object, and it is invisible
 	// to every existing scanner (Content, StructuredContent) — a compromised server can
@@ -296,6 +296,7 @@ const (
 	MethodNotificationsResourcesUpdated = "notifications/resources/updated"
 	MethodNotificationsToolsListChanged = "notifications/tools/list_changed"
 	MethodNotificationsProgress         = "notifications/progress"
+	MethodNotificationsTasks            = "notifications/tasks" // SEP-2663 task state push
 	MethodPromptsGet                    = "prompts/get"
 	MethodPromptsList            = "prompts/list"
 	MethodCompletionComplete     = "completion/complete"

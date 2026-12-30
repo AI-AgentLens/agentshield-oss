@@ -99,7 +99,9 @@ whether the hook enforces those decisions or records them.
 
 **A new install starts in audit-only mode.** `setup` says so, and
 `agentshield status` shows the mode and where it came from. In audit-only mode
-the hook records what it would block (`agentshield log`) and lets it run. A
+the hook records what it would block and lets it run.
+`agentshield log --would-block` lists those actions, and
+`agentshield log --summary` counts them for each rule their records name. A
 machine that already had AgentShield keeps its mode: upgrading or re-running
 `setup` never switches an enforcing install to audit-only.
 
@@ -204,6 +206,7 @@ out of a rule locally after you confirm it is safe:
 
 ```bash
 agentshield log --last 20          # inspect recent decisions
+agentshield log --would-block     # audit-only mode: what enforce mode would have blocked
 agentshield rule disable <id>     # opt out locally
 agentshield rule allow   <id>     # re-enable
 agentshield rule list             # show disabled rules

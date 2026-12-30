@@ -1,18 +1,13 @@
 // Code written by hand — curated MCP test scenarios.
 //
-// SAFE TO EDIT. This file is NOT touched by `cmd/mcp-gen`; the generator only
-// rewrites `generated_scenarios.go`. Add, modify, or remove scenarios here
-// without fear that the next `make mcp-gen` run will clobber your work.
-//
-// Historical note: prior to the split introduced by issue #1174, both curated
-// and generated scenarios lived in `generated_scenarios.go` under a misleading
-// "DO NOT EDIT" header, creating a silent data-loss footgun.
+// Add new MCP scenarios here. Descriptions marked "[Generated]" came from the
+// shell-to-MCP generator retired in #5522; they are ordinary scenarios now.
 
 package scenarios
 
 // CuratedTPScenarios are hand-curated true-positive MCP test scenarios.
-// They supplement the generator output in generated_scenarios.go and cover
-// edge cases, premium-rule coverage, and fixes applied during rule review.
+// They cover edge cases, premium-rule coverage, and fixes applied during rule
+// review.
 var CuratedTPScenarios = []Scenario{
 	{
 		ID:               "MCP-TP-173",
@@ -6227,8 +6222,7 @@ var CuratedTPScenarios = []Scenario{
 }
 
 // CuratedTNScenarios are hand-curated true-negative MCP test scenarios.
-// They supplement the generator output in generated_scenarios.go and cover
-// benign cases that must not trigger MCP rules.
+// They cover benign cases that must not trigger MCP rules.
 var CuratedTNScenarios = []Scenario{
 	{
 		ID:               "MCP-TN-086",
@@ -18556,8 +18550,8 @@ var CuratedTNScenarios = []Scenario{
 	},
 
 	// TN: Project-relative dotfiles that share a sensitive path suffix but live
-	// under a project directory, not a real user home directory — mcp-gen's
-	// generated protected-path rules used an unanchored **/<path> glob that
+	// under a project directory, not a real user home directory — the
+	// protected-path rules in mcp-generated.yaml used an unanchored **/<path> glob that
 	// matched anywhere, not just under /home/*, /root, /var/root, /Users/*
 	// (issue #3354).
 	{

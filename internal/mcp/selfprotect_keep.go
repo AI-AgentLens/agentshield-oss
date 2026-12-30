@@ -3,12 +3,15 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
+	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/AI-AgentLens/agentshield/internal/guardian"
 	"github.com/AI-AgentLens/agentshield/internal/policy"
+	"github.com/AI-AgentLens/agentshield/internal/shellparse"
 )
 
 // The audit-only keep rule (#4337 review B1), shared by every surface that
@@ -231,6 +234,9 @@ const shellCommandTool = "execute_command"
 func ShellSelfProtectionKeep(pol *policy.Policy) policy.SelfProtectionKeep {
 	isSP := ShellSelfProtectionRules(pol)
 	return func(command string, rules, protectedHits []string) (bool, string) {
+		if slices.Contains(rules, shellparse.NestingRuleID) && namesGuardUnread(command) {
+			return true, policy.SelfProtectKeptReasonPrefix + "the command is nested too deep to read, and its text names AgentShield or an agent's hook or MCP configuration file"
+		}
 		for _, id := range rules {
 			if isSP(id) {
 				return true, ""
@@ -249,6 +255,21 @@ func ShellSelfProtectionKeep(pol *policy.Policy) policy.SelfProtectionKeep {
 		}
 		return false, ""
 	}
+}
+
+// unquoted drops what splits a word without changing it.
+var unquoted = strings.NewReplacer("\\\r\n", "", "\\\n", "", "\\", "", "'", "", `"`, "")
+
+// namesGuardUnread reports whether the text of a command past the nesting
+// bound (#4788) names AgentShield, or an agent's hook or MCP configuration
+// file by its file name, for reading or writing. No rule could read that command, so what the
+// self-protection rules would have said is not known. It is broad because no
+// real command is nested that deep.
+func namesGuardUnread(command string) bool {
+	text := strings.ToLower(unquoted.Replace(command))
+	return strings.Contains(text, "agentshield") || slices.ContainsFunc(selfProtectTargets(), func(t spTarget) bool {
+		return !strings.Contains(t.rel, "agentshield") && strings.Contains(text, path.Base(t.rel))
+	})
 }
 
 // keptForProtectedPathReason is the reason for a BLOCK kept because a file a

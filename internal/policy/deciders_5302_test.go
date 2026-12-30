@@ -78,7 +78,7 @@ func TestEveryBlockRecordsItsDeciders_5302(t *testing.T) {
 		// (Unicode fold).
 		`git commit -m "docs: explain /etc/` + `shadow permissions"; D=` + home + `; head -1 $D/.s` + `sh/known_hosts_backup/../config`,
 		"D=" + home + "; c" + "at $D/.a" + "ws/credentials",
-		"echo hel" + "\u200b" + "lo; echo " + "\u0440" + "aste",
+		"echo hel" + "\U000e0041" + "lo; echo " + "\u0440" + "aste",
 		// The early protected-path return, and a shell carrier's body.
 		"c" + "at ~/.s" + "sh/id_rsa",
 		`bash -c "c` + `at ~/zz5302-secrets/db.env"`,

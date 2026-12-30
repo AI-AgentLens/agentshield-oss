@@ -5,7 +5,7 @@ type CombineStrategy string
 
 const (
 	// StrategyMostRestrictive picks the highest-severity decision across all findings.
-	// BLOCK > AUDIT > ALLOW. This is the safest default.
+	// BLOCK > REQUIRE_APPROVAL > AUDIT > ALLOW. This is the safest default.
 	StrategyMostRestrictive CombineStrategy = "most_restrictive"
 )
 
@@ -27,7 +27,8 @@ type CombinedResult struct {
 
 // Combiner merges findings from all analyzers into a final CombinedResult.
 //
-// Strategy: most_restrictive — BLOCK wins over AUDIT wins over ALLOW.
+// Strategy: most_restrictive — BLOCK wins over REQUIRE_APPROVAL wins over AUDIT
+// wins over ALLOW, the order of decisionSeverity in internal/policy.
 //
 // Corroboration: if 2+ analyzers flag the same intent, confidence is boosted.
 // Contradiction: if structural says ALLOW but regex says BLOCK, the combiner
@@ -64,6 +65,8 @@ func (c *Combiner) Combine(findings []Finding, defaultDecision string) CombinedR
 
 // combineMostRestrictive picks the highest-severity decision.
 // Among findings with the same severity, all rule IDs and reasons are collected.
+// A REQUIRE_APPROVAL also names the AUDIT findings (ADR-025, #5571): the person
+// asked to approve sees why, and the record keeps their rules and nodes.
 // Special case: if a structural ALLOW contradicts a regex BLOCK at lower confidence,
 // the structural ALLOW wins (structural is more precise than regex).
 func (c *Combiner) combineMostRestrictive(findings []Finding, defaultDecision string) CombinedResult {
@@ -96,26 +99,7 @@ func (c *Combiner) combineMostRestrictive(findings []Finding, defaultDecision st
 	matched := false
 
 	for _, f := range findings {
-		// If a structural/semantic ALLOW override exists for this taxonomy, skip
-		// REGEX findings that would BLOCK/AUDIT on the same taxonomy.
-		//
-		// Regex only, which is what an override is for: a regex is imprecise
-		// about the one statement the AST analysis vouched for. Dataflow,
-		// stateful and guardian findings carry their own statement-level
-		// evidence, and the override is keyed by taxonomy, not statement,
-		// so suppressing them let a harmless statement anywhere in the
-		// command silence a destructive one: `cat /dev/zero > <disk>; dd
-		// if=/dev/zero of=/tmp/x count=0` went from BLOCK
-		// (df-block-zero-to-device) to ALLOW (#4000).
-		if _, overridden := structuralAllows[f.TaxonomyRef]; overridden &&
-			f.AnalyzerName == "regex" && f.Decision != "ALLOW" {
-			continue
-		}
-
-		// Also suppress generic regex findings (no taxonomy) when any override exists.
-		// Generic rules are imprecise; semantic/structural overrides are authoritative.
-		if len(structuralAllows) > 0 && f.AnalyzerName == "regex" &&
-			f.Decision != "ALLOW" && f.TaxonomyRef == "" {
+		if overrides(structuralAllows, f) {
 			continue
 		}
 
@@ -141,9 +125,45 @@ func (c *Combiner) combineMostRestrictive(findings []Finding, defaultDecision st
 		}
 	}
 
+	if result.Decision == "REQUIRE_APPROVAL" {
+		for _, f := range findings {
+			if f.Decision != "AUDIT" || overrides(structuralAllows, f) {
+				continue
+			}
+			result.TriggeredRules = append(result.TriggeredRules, f.RuleID)
+			result.Reasons = append(result.Reasons, f.Reason)
+			taxRefs = append(taxRefs, f.TaxonomyRef)
+		}
+	}
+
 	dedupeRulesAndReasons(&result)
 	result.TaxonomyRefs = NormalizeTaxonomyRefs(taxRefs)
 	return result
+}
+
+// overrides reports whether a structural/semantic ALLOW override takes finding f
+// out of the decision.
+//
+// If an override exists for f's taxonomy, that is a REGEX finding that would
+// BLOCK/AUDIT on the same taxonomy.
+//
+// Regex only, which is what an override is for: a regex is imprecise
+// about the one statement the AST analysis vouched for. Dataflow,
+// stateful and guardian findings carry their own statement-level
+// evidence, and the override is keyed by taxonomy, not statement,
+// so suppressing them let a harmless statement anywhere in the
+// command silence a destructive one: `cat /dev/zero > <disk>; dd
+// if=/dev/zero of=/tmp/x count=0` went from BLOCK
+// (df-block-zero-to-device) to ALLOW (#4000).
+//
+// A generic regex finding (no taxonomy) is taken out when any override exists:
+// generic rules are imprecise; semantic/structural overrides are authoritative.
+func overrides(allows map[string]Finding, f Finding) bool {
+	if f.AnalyzerName != "regex" || f.Decision == "ALLOW" {
+		return false
+	}
+	_, same := allows[f.TaxonomyRef]
+	return same || (len(allows) > 0 && f.TaxonomyRef == "")
 }
 
 // NormalizeTaxonomyRefs returns xs with empty strings and duplicates removed,
@@ -204,6 +224,8 @@ func dedupeRulesAndReasons(r *CombinedResult) {
 func decisionToSeverity(d string) int {
 	switch d {
 	case "BLOCK":
+		return 4
+	case "REQUIRE_APPROVAL":
 		return 3
 	case "AUDIT":
 		return 2

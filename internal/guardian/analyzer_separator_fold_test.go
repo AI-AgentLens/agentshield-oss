@@ -177,7 +177,7 @@ func TestGuardianSeparatorFoldKeepsTNsQuiet(t *testing.T) {
 }
 
 // The ratchet the issue asked for: every corpus command on which a prose
-// signal BLOCKs keeps that BLOCK when the spaces inside its quoted strings
+// signal fires keeps that finding, at the same decision, when the spaces inside its quoted strings
 // become U+00A0. Structural signals are excluded by construction; inside a
 // `bash -c` body NBSP does change bash's word splitting, so losing one of
 // them there is correct.
@@ -191,7 +191,7 @@ func TestGuardianSeparatorFoldCorpusParity(t *testing.T) {
 		}
 		var want []analyzer.Finding
 		for _, f := range guardianFindings(t, tc.Command) {
-			if f.Decision == "BLOCK" && !structural[strings.TrimPrefix(f.RuleID, "guardian-")] {
+			if !structural[strings.TrimPrefix(f.RuleID, "guardian-")] {
 				want = append(want, f)
 			}
 		}
@@ -201,9 +201,9 @@ func TestGuardianSeparatorFoldCorpusParity(t *testing.T) {
 		tested++
 		got := guardianFindings(t, probe)
 		for _, w := range want {
-			if f, ok := findingByRule(got, w.RuleID); !ok || f.Decision != "BLOCK" {
+			if f, ok := findingByRule(got, w.RuleID); !ok || decisionRank(f.Decision) < decisionRank(w.Decision) {
 				leaked++
-				t.Errorf("%s: %s lost its BLOCK under NBSP: %q", tc.ID, w.RuleID, probe)
+				t.Errorf("%s: %s (%s) lost under NBSP: %q", tc.ID, w.RuleID, w.Decision, probe)
 			}
 		}
 	}
@@ -211,7 +211,7 @@ func TestGuardianSeparatorFoldCorpusParity(t *testing.T) {
 	// broken transform or an emptied corpus from passing as "0 leaked".
 	const minTested = 25
 	if tested < minTested {
-		t.Fatalf("only %d corpus commands carry a quoted prose BLOCK; want >= %d (vacuous probe?)", tested, minTested)
+		t.Fatalf("only %d corpus commands carry a quoted prose finding; want >= %d (vacuous probe?)", tested, minTested)
 	}
 	t.Logf("separator-fold parity: %d commands, %d leaked", tested, leaked)
 }

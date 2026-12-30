@@ -38,7 +38,7 @@ func newLD5093Env(t *testing.T) ld5093Env {
 
 func (env ld5093Env) eval(cmd string, mode LiteralDollarMode) EvalResult {
 	n := normalize.NormalizeCommand(cmd, env.cwd)
-	return env.engine.EvaluateLiteralDollar(cmd, n.Paths, n.Parsed, env.cwd, mode)
+	return withTiedNames(env.engine.EvaluateLiteralDollar(cmd, n.Paths, n.Parsed, env.cwd, mode))
 }
 
 func ld5093Rules(r EvalResult) string { return strings.Join(r.TriggeredRules, ",") }
@@ -314,8 +314,8 @@ func TestLiteralDollar_NilPathsNoReading_5093(t *testing.T) {
 // already trims a whole-word quote, and filepath.Clean drops the `Q1$x/..`
 // pair. So a literal-$ spelling of a designated consumer's key is credited as
 // the slot: the reading's protected-path BLOCK on the extracted key becomes
-// the consumer's AUDIT, as for the plain spelling, which ties main's AUDIT,
-// and main's record is kept. A read of another protected file beside it
+// the consumer's AUDIT, as for the plain spelling, and the AUDIT tie puts the
+// consumer's name on the record (#5544). A read of another protected file beside it
 // BLOCKs: the slot accounts for its own word only.
 func TestLiteralDollar_ConsumerSlot_5093(t *testing.T) {
 	env := newLD5093Env(t)
@@ -338,8 +338,8 @@ func TestLiteralDollar_ConsumerSlot_5093(t *testing.T) {
 		t.Fatalf("control: the reading alone decided %v [%s]; want the consumer's AUDIT", on.Decision, ld5093Rules(on))
 	}
 	off := env.eval(cmd, LiteralDollarOff)
-	if got := env.eval(cmd, LiteralDollarStricter); got.Decision != off.Decision || ld5093Rules(got) != ld5093Rules(off) {
-		t.Errorf("%s: %v [%s]; want main's %v [%s]", cmd, got.Decision, ld5093Rules(got), off.Decision, ld5093Rules(off))
+	if got := env.eval(cmd, LiteralDollarStricter); got.Decision != off.Decision || !relReadHasRule(got, ProtectedPathConsumerRuleID) || !sameRules(got.RulesBeforeRecovered(), off.TriggeredRules) {
+		t.Errorf("%s: %v [%s]; want the as-written %v [%s] with the consumer's name after it", cmd, got.Decision, ld5093Rules(got), off.Decision, ld5093Rules(off))
 	}
 	both := cmd + ` && cat '` + env.home + `/Q1$y/../` + "." + "kube/config" + `'`
 	if got := env.eval(both, LiteralDollarStricter); got.Decision != DecisionBlock || !relReadHasRule(got, ProtectedPathRuleID) {

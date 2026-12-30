@@ -47,6 +47,28 @@ func TestRoutedRequest_AuditTieKeepsTheRule(t *testing.T) {
 	}
 }
 
+// TestRoutedRequest_TiedLanesNameBothRules (ADR-065): a keyed Monitor call
+// whose MCP policy record names no rule, and whose shell lane names one only in
+// a further reading, answers with that rule, its reason and its node. The
+// control is the same call to a server without the key: a tool call one lane
+// reads, which names nothing.
+func TestRoutedRequest_TiedLanesNameBothRules(t *testing.T) {
+	ts := httptest.NewServer(sharedServer.Handler())
+	defer ts.Close()
+	const rule, node = "sec-block-gh-auth-token", "credential-exposure/version-control/github-token-extract"
+	req := evaluateRequest{ToolName: "Monitor", Cwd: "/repo", Arguments: map[string]interface{}{"command": "GH auth " + "token"}}
+	if one := mustPost(t, ts, req); one.Decision != "AUDIT" || len(one.Rules) != 0 {
+		t.Fatalf("control: %s %v; want an AUDIT that names nothing", one.Decision, one.Rules)
+	}
+	resp := mustPost(t, ts, withRoute(req, "claude-code", "Monitor", "darwin"))
+	if resp.Decision != "AUDIT" || !slices.Equal(resp.Rules, []string{rule}) || !slices.Equal(resp.Taxonomy, []string{node}) || len(resp.Reasons) == 0 {
+		t.Errorf("%s %v %v %v; want AUDIT %s with its reason and %s", resp.Decision, resp.Rules, resp.Reasons, resp.Taxonomy, rule, node)
+	}
+	if lr := noteDetails(resp.Notes, analyzer.NoteLaneReadings); len(lr) != 1 || !strings.HasSuffix(lr[0], "kept=structured") {
+		t.Errorf("lane_readings %q, want MCP policy's record kept", lr)
+	}
+}
+
 // TestRoutedRequest_CarriesTheBridgeCostNote (#4779's notes half): on the
 // Python client's Claude Code PowerShell call the native-command bridge runs,
 // and a pipeline of 17 native programs passes BridgeWindow (16), so the

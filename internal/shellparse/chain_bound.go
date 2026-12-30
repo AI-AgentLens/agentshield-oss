@@ -72,9 +72,16 @@ type ChainTooLongError struct {
 	// Derived is true when the text past the bound was not the call's own
 	// but one a reading derived from it.
 	Derived bool
+	// Nesting is set when the text is past the nesting bound instead
+	// (nesting_bound.go), and says how. That is a finding, not a failure to
+	// evaluate: every surface BLOCKs it under NestingRuleID.
+	Nesting string
 }
 
 func (e *ChainTooLongError) Error() string {
+	if e.Nesting != "" {
+		return fmt.Sprintf("The command, or a text it builds, %s. A command built like this cannot be checked before it runs. Write it with less nesting, or in smaller parts.", e.Nesting)
+	}
 	what := "the command"
 	if e.Derived {
 		what = "a text derived from the command (a nested shell's text, after variables were substituted)"
@@ -124,9 +131,48 @@ func panicPastChainBound(text string) {
 // TestShellParsesGoThroughParseText fails on a direct syntax.NewParser.
 // A caller outside an evaluation surface that could see such a text checks
 // CheckChainBound first (hookentry) or reads through GuardChainBound.
+//
+// A text past the nesting bound (nesting_bound.go) panics with the same type,
+// Nesting set: before the parse when the parser could overflow the stack on
+// it, and otherwise after it, by the depth of the tree. A text the parser
+// rejects has no tree and is returned with its error, as always.
 func ParseText(text string, opts ...syntax.ParserOption) (*syntax.File, error) {
+	file, err := ParsePrinted(text, opts...)
+	if err == nil {
+		if e := checkNesting(text, file); e != nil {
+			panic(e)
+		}
+	}
+	return file, err
+}
+
+// ParsePrinted is ParseText for a text AgentShield printed from a tree it had
+// already measured, with statements of its own added (the dry run's
+// instrumentation). Those add levels the command does not have, so the depth
+// is not measured again.
+func ParsePrinted(text string, opts ...syntax.ParserOption) (*syntax.File, error) {
 	panicPastChainBound(text)
+	if e := checkParseSafe(text); e != nil {
+		panic(e)
+	}
 	return syntax.NewParser(opts...).Parse(strings.NewReader(text), "")
+}
+
+// ParseStmtsUntilError parses text as bash one statement at a time and returns
+// the statements read before the first syntax error, with that error (nil when
+// text parses). It is ParseText's twin for text that does not parse, and stops
+// at the same chain bound.
+func ParseStmtsUntilError(text string) (stmts []*syntax.Stmt, err error) {
+	panicPastChainBound(text)
+	if e := checkParseSafe(text); e != nil {
+		panic(e)
+	}
+	p := syntax.NewParser(syntax.KeepComments(false), syntax.Variant(syntax.LangBash))
+	err = p.Stmts(strings.NewReader(text), func(s *syntax.Stmt) bool {
+		stmts = append(stmts, s)
+		return true
+	})
+	return stmts, err
 }
 
 // GuardChainBound reads text with read unless text is past the bound, and
