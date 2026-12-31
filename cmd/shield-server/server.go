@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/AI-AgentLens/agentshield/internal/analyzer"
 	"github.com/AI-AgentLens/agentshield/internal/assembly"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -335,20 +337,19 @@ func (s *Server) handleEvaluate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST only"})
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 
-	var req evaluateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
+	req, err := decodeEvaluateRequest(http.MaxBytesReader(w, r.Body, 4<<20))
+	if err != nil {
+		s.refuse(w, req, "invalid JSON: "+err.Error())
 		return
 	}
 	if (req.Command == "") == (req.ToolName == "") {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "exactly one of command or tool_name must be set"})
+		s.refuse(w, req, "exactly one of command or tool_name must be set")
 		return
 	}
 	routed, err := routeRequest(req)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid route: " + err.Error()})
+		s.refuse(w, req, "invalid route: "+err.Error())
 		return
 	}
 
@@ -372,6 +373,70 @@ func (s *Server) handleEvaluate(w http.ResponseWriter, r *http.Request) {
 
 	s.logAudit(rec, resp)
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// decodeEvaluateRequest reads one request. A number that is valid JSON but does
+// not fit a float64 (1e400, a 400-digit integer) becomes the text it was sent
+// as: it is one argument's value, and must not keep the whole call from being
+// evaluated (#4996). On an error the request holds what was read before it.
+func decodeEvaluateRequest(body io.Reader) (evaluateRequest, error) {
+	var req evaluateRequest
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return req, err
+	}
+	decodeErr := json.NewDecoder(bytes.NewReader(data)).Decode(&req)
+	var typeErr *json.UnmarshalTypeError
+	if !errors.As(decodeErr, &typeErr) {
+		return req, decodeErr
+	}
+	var lenient evaluateRequest
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if dec.Decode(&lenient) != nil {
+		return req, decodeErr
+	}
+	for k, v := range lenient.Arguments {
+		lenient.Arguments[k] = numbersThatFit(v)
+	}
+	return lenient, nil
+}
+
+// numbersThatFit turns every json.Number in v into the float64 an ordinary
+// decode gives, or into its text when it has none.
+func numbersThatFit(v interface{}) interface{} {
+	switch t := v.(type) {
+	case json.Number:
+		f, err := t.Float64()
+		if err != nil {
+			return t.String()
+		}
+		return f
+	case map[string]interface{}:
+		for k, e := range t {
+			t[k] = numbersThatFit(e)
+		}
+	case []interface{}:
+		for i, e := range t {
+			t[i] = numbersThatFit(e)
+		}
+	}
+	return v
+}
+
+// refuse answers 400 and records it. A client that fails open lets the call
+// run, so the record is the only evidence that it ran unchecked (#4996). The
+// rule and the node are the ones the MCP proxies use for a message they cannot
+// read.
+func (s *Server) refuse(w http.ResponseWriter, req evaluateRequest, reason string) {
+	s.logAudit(req, evaluateResponse{
+		Decision: string(policy.DecisionAudit),
+		Rules:    []string{"mcp-extract-fail-open"},
+		Taxonomy: []string{"unauthorized-execution/agentic-attacks/security-mediator-parse-fail-open"},
+		Reasons:  []string{"shield-server refused this request and did not evaluate the call; a client that fails open lets it run: " + reason},
+		Mode:     s.mode,
+	})
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": reason})
 }
 
 // evaluateShell mirrors the IDE hook's evaluation path (see the lock-step

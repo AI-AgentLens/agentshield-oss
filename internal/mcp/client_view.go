@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"sync"
 )
 
@@ -63,6 +64,20 @@ import (
 // decoded form, as they did before. A rewrite that passed a fold pair through
 // raw would relay what the decoded screen made of it; no scanner here does.
 
+// # A result beside an error or a method (#5661)
+//
+// The scanners read a message that has a `method` as a request, and one that
+// has an `error` as an error, and then skip its `result`. The Python `mcp`
+// client checks both members first: an `error` without an integer `code` and a
+// string `message`, or a `method` whose `params` is not an object, makes it
+// read the same message as an ordinary response and deliver the result. So a
+// message that carries a result beside either one is also screened as the
+// result alone, whatever the two hold: which values a client accepts differs
+// per client, and no conformant server sends such a message.
+//
+// It is a reading of its own, never merged into the one above: a `method` that
+// is blocked as a request has to stay blocked.
+
 // clientViewFieldNames holds every key a struct in this package decodes, as
 // written in its json tag: the spellings a schema-exact client reads. Only a
 // fold group with one of these in it is reduced; a group of keys none of our
@@ -108,40 +123,113 @@ func toSet(names ...string) map[string]struct{} {
 	return s
 }
 
-// clientViewReason is added to every receipt that only the client's view
+// The reason added to every receipt that only one of the client's readings
 // produced, so the record says why the decoded screen did not see it.
-const clientViewReason = "read as the client reads it: the message sent a field twice, spelled exactly and as a case-fold variant the decoder would have read instead (#4407)"
+const (
+	clientViewReason = "read as the client reads it: the message sent a field twice, spelled exactly and as a case-fold variant the decoder would have read instead (#4407)"
+	resultViewReason = "read as the client reads it: the message carries a result beside an error or a method, and a client that rejects those delivers the result (#5661)"
+)
+
+// clientReading is one way a client reads a message that the decoded screen
+// does not cover.
+type clientReading struct {
+	data   []byte
+	reason string
+	audits heldAudits
+}
+
+// clientReadings returns those readings: none for every message a conformant
+// server sends.
+func clientReadings(data []byte) []*clientReading {
+	body := bytes.TrimLeft(stripOneBOM(data), " \t\r\n")
+	if len(body) == 0 || body[0] != '{' {
+		return nil
+	}
+	var readings []*clientReading
+	found := scanEnvelope(body)
+	if found.foldPair {
+		if view, ok := clientView(data); ok {
+			readings = append(readings, &clientReading{data: view, reason: clientViewReason})
+			body = view
+		}
+	}
+	if found.resultSibling {
+		if view, ok := resultView(body); ok {
+			readings = append(readings, &clientReading{data: view, reason: resultViewReason})
+		}
+	}
+	return readings
+}
+
+// resultView returns body, one JSON object, as the response a client reads in
+// it: without `error`, `method` and the method's `params`. ok is false when it
+// has none of them, or its result is null or missing.
+func resultView(body []byte) ([]byte, bool) {
+	var members map[string]json.RawMessage
+	if json.Unmarshal(body, &members) != nil {
+		return nil, false
+	}
+	result, ok := members["result"]
+	if !ok || string(bytes.TrimSpace(result)) == "null" {
+		return nil, false
+	}
+	had := len(members)
+	for k := range members {
+		switch foldKey(k) {
+		case foldKey("error"), foldKey("method"), foldKey("params"):
+			delete(members, k)
+		}
+	}
+	if len(members) == had {
+		return nil, false
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(members); err != nil {
+		return nil, false
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), true
+}
 
 // screenAsClientReads screens one server→client message (not a batch: each
-// member of a batch comes through here on its own) with one, and — when the
-// message sends a decoded field twice under case folding — again on the
-// client's view of it. See the comment at the top of this file.
+// member of a batch comes through here on its own) with one, and again on each
+// other way a client reads it (clientReadings). See the comment at the top of
+// this file.
 func (h *MessageHandler) screenAsClientReads(data []byte, one func(*MessageHandler, []byte) ([]byte, bool)) ([]byte, bool) {
-	view, ok := clientView(data)
-	if !ok {
+	readings := clientReadings(data)
+	if len(readings) == 0 {
 		return one(h, data)
 	}
-	var decodedAudits, viewAudits heldAudits
-	var viewStderr bytes.Buffer
+	var decodedAudits heldAudits
 	out, acted := one(h.withHeldAudits(&decodedAudits), data)
-	vout, vacted := one(h.statelessClone(&viewAudits, &viewStderr), view)
-
-	decoded, client := screenRank(out, acted), screenRank(vout, vacted)
-	// The client's view wins only when it is more restrictive. Otherwise the
-	// decoded screen's outcome stands, exactly as before: on a tie that keeps
-	// main's rewrite, and unchanged always forwards the original bytes.
-	viewWins := client > decoded
-	// Main's receipts are always written. The client view adds its own when
-	// they describe what happened: when it won, or when both forwarded, since
-	// the client then reads exactly the content the view screened. When the
-	// decoded screen rewrote or blocked and won, the view's describe content
-	// that was not delivered.
-	h.writeHeldAudits(decodedAudits.entries, viewAudits.entries, viewWins || decoded == rankForwarded)
-	if viewWins {
-		if h.Stderr != nil && viewStderr.Len() > 0 {
-			_, _ = h.Stderr.Write(viewStderr.Bytes())
+	// A reading wins only when it is more restrictive. Otherwise the decoded
+	// screen's outcome stands, exactly as before: on a tie that keeps main's
+	// rewrite, and unchanged always forwards the original bytes.
+	best := screenRank(out, acted)
+	var winner *clientReading
+	var winnerStderr []byte
+	for _, r := range readings {
+		var stderr bytes.Buffer
+		vout, vacted := one(h.statelessClone(&r.audits, &stderr), r.data)
+		if rank := screenRank(vout, vacted); rank > best {
+			best, winner, winnerStderr = rank, r, stderr.Bytes()
+			out, acted = vout, vacted
 		}
-		return vout, vacted
+	}
+	// Main's receipts are always written. A reading adds its own when they
+	// describe what happened: when it won, or when every screen forwarded,
+	// since the client then reads exactly the content it screened. Otherwise
+	// they describe content that was not delivered.
+	var add []*clientReading
+	for _, r := range readings {
+		if r == winner || best == rankForwarded {
+			add = append(add, r)
+		}
+	}
+	h.writeHeldAudits(decodedAudits.entries, add)
+	if h.Stderr != nil && len(winnerStderr) > 0 {
+		_, _ = h.Stderr.Write(winnerStderr)
 	}
 	return out, acted
 }
@@ -227,29 +315,30 @@ func (h *MessageHandler) statelessClone(dst *heldAudits, stderr io.Writer) *Mess
 	return c
 }
 
-// writeHeldAudits writes every decoded entry and, when addView is set, each
-// view entry that is not one of them (by auditIdentity), marked with
-// clientViewReason. A view entry identical to a decoded one is the same
-// receipt, already written.
-func (h *MessageHandler) writeHeldAudits(decoded, view []AuditEntry, addView bool) {
+// writeHeldAudits writes every decoded entry, and of each reading in add the
+// entries that are not one of them (by auditIdentity), marked with the
+// reading's reason. An identical entry is the same receipt, already written.
+func (h *MessageHandler) writeHeldAudits(decoded []AuditEntry, add []*clientReading) {
 	if h.OnAudit == nil {
 		return
 	}
-	seen := make(map[string]int, len(decoded))
+	written := make(map[string]int, len(decoded))
 	for _, e := range decoded {
-		seen[auditIdentity(e)]++
+		written[auditIdentity(e)]++
 		h.OnAudit(e)
 	}
-	if !addView {
-		return
-	}
-	for _, e := range view {
-		if id := auditIdentity(e); seen[id] > 0 {
-			seen[id]--
-			continue
+	for _, r := range add {
+		seen := maps.Clone(written)
+		for _, e := range r.audits.entries {
+			id := auditIdentity(e)
+			if seen[id] > 0 {
+				seen[id]--
+				continue
+			}
+			written[id]++
+			e.Reasons = append(append([]string(nil), e.Reasons...), r.reason)
+			h.OnAudit(e)
 		}
-		e.Reasons = append(append([]string(nil), e.Reasons...), clientViewReason)
-		h.OnAudit(e)
 	}
 }
 
@@ -266,7 +355,7 @@ func auditIdentity(e AuditEntry) string {
 // object in it sends a decoded field twice under case folding.
 func clientView(data []byte) ([]byte, bool) {
 	body := bytes.TrimLeft(stripOneBOM(data), " \t\r\n")
-	if len(body) == 0 || body[0] != '{' || !hasFoldDuplicateField(body) {
+	if len(body) == 0 || body[0] != '{' || !scanEnvelope(body).foldPair {
 		return nil, false
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
@@ -347,11 +436,20 @@ func dropLoneEnvelopeFolds(m map[string]any) {
 	}
 }
 
-// hasFoldDuplicateField reports whether body is exactly one JSON object in
-// which some object sends two different keys that are equal under the
-// decoder's case folding, one of them a key a struct here decodes. It reads
-// tokens only, so a message without one costs one pass and no tree.
-func hasFoldDuplicateField(body []byte) bool {
+// envelopeScan is what makes a message worth a second reading.
+type envelopeScan struct {
+	// foldPair: some object sends two different keys that are equal under the
+	// decoder's case folding, one of them a key a struct here decodes.
+	foldPair bool
+	// resultSibling: the envelope has a `result` and, beside it, an `error` or
+	// a `method`.
+	resultSibling bool
+}
+
+// scanEnvelope looks for both in body, and finds neither unless body is exactly
+// one JSON object. It reads tokens only, so an ordinary message costs one pass
+// and no tree.
+func scanEnvelope(body []byte) envelopeScan {
 	type group struct {
 		first    string
 		distinct bool
@@ -365,11 +463,11 @@ func hasFoldDuplicateField(body []byte) bool {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	var stack []*frame
-	found := false
+	found, hasResult, hasSibling := false, false, false
 	for {
 		tok, err := dec.Token()
 		if err != nil {
-			return false // malformed: the decoded screen alone decides
+			return envelopeScan{} // malformed: the decoded screen alone decides
 		}
 		if d, ok := tok.(json.Delim); ok {
 			switch d {
@@ -385,7 +483,10 @@ func hasFoldDuplicateField(body []byte) bool {
 				// One value, then only whitespace: anything after it is a
 				// message no client parses, and not one to read two ways.
 				rest := body[dec.InputOffset():]
-				return found && len(bytes.TrimLeft(rest, " \t\r\n")) == 0
+				if len(bytes.TrimLeft(rest, " \t\r\n")) != 0 {
+					return envelopeScan{}
+				}
+				return envelopeScan{foldPair: found, resultSibling: hasResult && hasSibling}
 			}
 			if top := stack[len(stack)-1]; top.object {
 				top.wantKey = true
@@ -393,7 +494,7 @@ func hasFoldDuplicateField(body []byte) bool {
 			continue
 		}
 		if len(stack) == 0 {
-			return false // a top-level scalar
+			return envelopeScan{} // a top-level scalar
 		}
 		top := stack[len(stack)-1]
 		if !top.object {
@@ -404,10 +505,14 @@ func hasFoldDuplicateField(body []byte) bool {
 			continue
 		}
 		top.wantKey = false
+		k, _ := tok.(string)
+		if len(stack) == 1 {
+			hasResult = hasResult || k == "result"
+			hasSibling = hasSibling || k == "error" || k == "method"
+		}
 		if found {
 			continue
 		}
-		k, _ := tok.(string)
 		if len(stack) == 1 && loneEnvelopeFold(k) {
 			found = true
 			continue

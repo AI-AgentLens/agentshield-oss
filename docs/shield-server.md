@@ -105,6 +105,14 @@ Claude Code's `Monitor` by the shell pipeline. With the key:
   MCP policy is.
 - An incomplete key is a 400.
 
+**A refused request is recorded (#4996).** The server answers 400 to a request
+it cannot read: broken JSON, more than 4 MB, both or neither of `command` and
+`tool_name`, or an incomplete key. It does not evaluate the call. The thin
+clients then let the call run with a warning, unless they are set to fail
+closed, so the server writes an `AUDIT` record (`mcp-extract-fail-open`) that
+says so. A number too large for a float64 (`1e400`) is not a reason to refuse:
+it is evaluated as the text it was sent as.
+
 **Without the key** (an older client, a CI wrapper, a gateway callout) a
 request decides exactly as before step 2: `command` takes the shell pipeline,
 `tool_name` takes MCP policy. That is a fitness function

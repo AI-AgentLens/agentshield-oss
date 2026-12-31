@@ -132,6 +132,35 @@ func normalizeFieldName(s string) string {
 	return strings.NewReplacer("_", "", "-", "", " ", "").Replace(s)
 }
 
+// fieldNameIs reports whether name normalizes to norm, an already normalized
+// name: normalizeFieldName(name) == norm, without building the copy. Every rule
+// asks this of every argument name of the call, and a call with tens of
+// thousands of arguments spent half its evaluation on the copies (#4784).
+// Recovery leaves ASCII alone (RecoverRenderedText), so only a name with a
+// non-ASCII byte needs the full normalization.
+func fieldNameIs(name, norm string) bool {
+	for i := 0; i < len(name); i++ {
+		if name[i] >= 0x80 {
+			return normalizeFieldName(name) == norm
+		}
+	}
+	matched := 0
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c == '_' || c == '-' || c == ' ':
+			continue
+		case 'A' <= c && c <= 'Z':
+			c += 'a' - 'A'
+		}
+		if matched == len(norm) || norm[matched] != c {
+			return false
+		}
+		matched++
+	}
+	return matched == len(norm)
+}
+
 // toolNameForms returns the spellings of a wire tool name a POSITIVE rule
 // predicate should be tried against: the wire form first, then its recovered
 // rendering when the two differ.

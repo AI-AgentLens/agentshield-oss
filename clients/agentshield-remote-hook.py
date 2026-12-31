@@ -40,6 +40,7 @@ This client EVALUATES via the server and never executes anything.
 
 import getpass
 import json
+import math
 import os
 import sys
 import urllib.error
@@ -104,9 +105,23 @@ def print_block(header: str, verdict: dict) -> None:
         print(remediation, file=sys.stderr, end="")
 
 
+def read_payload(stream):
+    """The hook payload, with every number a float64 cannot hold (1e400, NaN, a
+    400-digit integer) kept as the text it was sent as. Python would write those
+    back as Infinity, NaN or the long integer, the server refuses all three, and
+    a refused call runs unchecked (#4996)."""
+    return json.load(
+        stream,
+        parse_constant=str,
+        parse_float=lambda text: float(text) if math.isfinite(float(text)) else text,
+        # 308 digits always fit; the few longer ones that do go as text too.
+        parse_int=lambda text: int(text) if len(text) <= 308 else text,
+    )
+
+
 def main() -> int:
     try:
-        payload = json.load(sys.stdin)
+        payload = read_payload(sys.stdin)
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
         warn(f"could not parse hook input: {e}")
         return 0  # fail open, mirroring the local hook

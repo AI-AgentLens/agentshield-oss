@@ -595,7 +595,7 @@ func excludeArgFieldMatchesWith(arguments map[string]interface{}, fieldName stri
 	}
 	var filePaths []interface{}
 	for k, v := range arguments {
-		if normalizeFieldName(k) == filePathArgName {
+		if fieldNameIs(k, filePathArgName) {
 			filePaths = append(filePaths, v)
 		}
 	}
@@ -865,30 +865,28 @@ func resolveField(arguments map[string]interface{}, fieldName string) (interface
 		case map[string]interface{}:
 			val, ok := m[part]
 			if !ok {
-				// Case-insensitive fallback: some MCP tools mirror raw vendor
-				// SDK parameter casing (e.g. boto3's Bucket/Key/Body) instead
-				// of the lowercase/snake_case convention most rules are
-				// authored against. Exact match stays the fast path and wins
-				// on collision; this only fires when the exact key is absent.
+				// Two fallbacks, in one walk over the keys. A call may carry tens
+				// of thousands of them, and every rule asks (#4784).
+				//
+				// Case-insensitive: some MCP tools mirror raw vendor SDK
+				// parameter casing (e.g. boto3's Bucket/Key/Body) instead of the
+				// lowercase/snake_case convention most rules are authored
+				// against. Exact match stays the fast path and wins on
+				// collision; this only fires when the exact key is absent.
+				//
+				// Naming convention (issue #3443): a rule field name is authored
+				// against one MCP server's convention (branch_name) — a
+				// camelCase server (branchName) is otherwise invisible even
+				// though it is the same field. It counts only when no key
+				// matches case-insensitively.
+				normPart := normalizeFieldName(part)
 				for k, v := range m {
 					if strings.EqualFold(k, part) {
 						val, ok = v, true
 						break
 					}
-				}
-			}
-			if !ok {
-				// Naming-convention fallback (issue #3443): a rule field name
-				// is authored against one MCP server's convention
-				// (branch_name) — a camelCase server (branchName) is
-				// otherwise invisible even though it is the same field.
-				// Only reached once both the exact and case-insensitive
-				// lookups above have failed.
-				normPart := normalizeFieldName(part)
-				for k, v := range m {
-					if normalizeFieldName(k) == normPart {
+					if !ok && fieldNameIs(k, normPart) {
 						val, ok = v, true
-						break
 					}
 				}
 			}
