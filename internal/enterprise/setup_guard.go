@@ -29,6 +29,15 @@ func CheckSignInChangeAllowed() error {
 	return nil
 }
 
+// CheckPackDisableAllowed returns an error if managed mode blocks switching a
+// rule pack off (#5698): the pack's rules would no longer load.
+func CheckPackDisableAllowed() error {
+	if ManagedHost() {
+		return fmt.Errorf("cannot disable a policy pack in managed mode — contact your IT administrator")
+	}
+	return nil
+}
+
 // CheckManagedRemovalAllowed returns an error when removing AgentShield's hook
 // from Claude Code's machine-wide managed settings
 // (`setup claude-code --remove-managed`) must be refused. It refuses wherever

@@ -50,6 +50,8 @@ import (
 // stage5322b, best of nine in one run, main then branch, on 128 KiB: Redact on
 // Go source 35.4 -> 35.4 ms and on prose 11.1 -> 11.2 ms; on text that is
 // nothing but the shapes it reads, 17.8 -> 30.5 ms at worst.
+// stage5322c on 256 KiB: 0.01 ms on prose, 19 ms on text that is nothing but
+// placeholders with a tail.
 const lateMaxBytes = 256 << 10
 
 var rawLatePatterns = []*regexp.Regexp{
@@ -119,7 +121,9 @@ type lateStage func(string) string
 // rules (escaped JSON, := and ?=) are a stage of their own for the same
 // reason (TestLate5322_NeverShowsMoreThanMain), and so are the camelCase
 // *Token names and PowerShell's quotes (TestLate5322b_NeverShowsMoreThanMain).
-var lateStages = []lateStage{stage5294, stage5306, stage5322, stage5322b}
+// The rest of a key behind a placeholder is the last stage, so it sees every
+// placeholder (TestLate5322c_NeverShowsMoreThanMain).
+var lateStages = []lateStage{stage5294, stage5306, stage5322, stage5322b, stage5322c}
 
 // mainLateStages is the late stage as main ran it before #5306. Tests hold
 // the result to it.

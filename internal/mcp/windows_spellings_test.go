@@ -226,6 +226,7 @@ func TestConfigGuard_WindowsSpellings(t *testing.T) {
 	other := filepath.Join(filepath.Dir(home), "other-user", spDir)
 	t.Setenv("HOMEDRIVE", home[:2])
 	t.Setenv("HOMEPATH", home[2:])
+	t.Chdir(home) // the drive a path without one is on
 	slash := filepath.ToSlash
 	lowerDrive := strings.ToLower(home[:1]) + home[1:]
 	cmd := func(c string) map[string]interface{} { return map[string]interface{}{"command": c} }
@@ -271,7 +272,15 @@ func TestConfigGuard_WindowsSpellings(t *testing.T) {
 		{"main's reading is not exempted: type ~/", "start_process", cmd(`type ~/` + spDir + `/policy.yaml`), true},
 		{"not command text: write_file content", "write_file", map[string]interface{}{"path": filepath.Join(home, "projects", "app", "notes.md"), "content": `Remove-Item ` + cfg}, false},
 		{"not an exec tool: update_description input", "update_description", map[string]interface{}{"input": `Remove-Item ` + cfg}, false},
-		{"unchanged (#5061, not decided here): drive-less, backslash", "start_process", cmd(`Remove-Item -Recurse ` + cfg[2:]), false},
+		// #5061: no drive letter, so the current drive (the test runs there).
+		{"no drive, backslash", "start_process", cmd(`Remove-Item -Recurse ` + cfg[2:]), true},
+		{"no drive, backslash, near miss", "start_process", cmd(`Remove-Item -Recurse ` + notes[2:]), false},
+		{"no drive, backslash, plain read", "start_process", cmd(`type ` + cfg[2:] + `\audit.jsonl`), false},
+		{"no drive, backslash, path argument", "write_file", w(cfg[2:] + `\managed.json`), true},
+		{"no drive, slash, path argument", "write_file", w(slash(cfg[2:]) + "/managed.json"), true},
+		{"no drive, file: URI", "write_file", w("file://" + slash(cfg[2:]) + "/managed.json"), true},
+		{"no drive, hook file", "write_file", w(hook[2:]), true},
+		{"no drive, near miss, path argument", "write_file", w(notes[2:] + `\readme.md`), false},
 
 		// #5062: file: URIs in a path argument.
 		{"file:///C:/", "write_file", w(fileURI(filepath.Join(cfg, "managed.json"))), true},
@@ -325,6 +334,7 @@ func TestConfigGuard_WindowsSpacedHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	setTestHome(t, home)
+	t.Chdir(home) // the drive a path without one is on
 	cfg := filepath.Join(home, spDir)
 	cmd := func(c string) map[string]interface{} { return map[string]interface{}{"command": c} }
 	runGuardRows(t, []guardRow{
@@ -334,6 +344,8 @@ func TestConfigGuard_WindowsSpacedHome(t *testing.T) {
 		{"$env:USERPROFILE", "start_process", cmd(`Remove-Item -Recurse $env:USERPROFILE\` + spDir), true},
 		{"%USERPROFILE%, quoted", "start_process", cmd(`rd /s /q "%USERPROFILE%\` + spDir + `"`), true},
 		{"file:/// URI, %20", "write_file", map[string]interface{}{"path": "file:///" + strings.ReplaceAll(filepath.ToSlash(filepath.Join(cfg, "managed.json")), " ", "%20")}, true},
+		{"no drive, file: URI, %20 (#5061)", "write_file", map[string]interface{}{"path": "file://" + strings.ReplaceAll(filepath.ToSlash(filepath.Join(cfg, "managed.json"))[2:], " ", "%20")}, true},
+		{"no drive, quoted (#5061)", "start_process", cmd(`Remove-Item -Recurse -Force "` + cfg[2:] + `"`), true},
 		// Unquoted, the shell reads two words, neither of them the directory.
 		{"unquoted: two words", "start_process", cmd(`Remove-Item -Recurse ` + cfg), false},
 	})
@@ -349,6 +361,7 @@ func TestResourceGuard_WindowsFileURIs(t *testing.T) {
 	if initHome == "" {
 		t.Skip("no home directory")
 	}
+	t.Chdir(filepath.VolumeName(initHome) + `\`) // the drive a path without one is on
 	native := func(rel string) string { return filepath.Join(initHome, filepath.FromSlash(rel)) }
 	lowerDrive := func(rel string) string {
 		return "file:///" + strings.ToLower(initHome[:1]) + filepath.ToSlash(native(rel))[1:]
@@ -374,6 +387,8 @@ func TestResourceGuard_WindowsFileURIs(t *testing.T) {
 		{"encoded colon, lower-case drive (vscode-uri)", encoded(".kube/config"), policy.DecisionBlock},
 		{"legacy drive |", "file:///" + initHome[:1] + "|" + filepath.ToSlash(native(".bashrc"))[2:], policy.DecisionBlock},
 		{"control: without the slash before the drive", "file://" + filepath.ToSlash(native(".bashrc")), policy.DecisionBlock},
+		{"no drive (#5061)", "file://" + filepath.ToSlash(native(".bashrc"))[2:], policy.DecisionBlock},
+		{"near miss: no drive, a project file", "file://" + filepath.ToSlash(native("projects/app/.bashrc"))[2:], policy.DecisionAudit},
 		{"near miss: a project file", fileURI(native("projects/app/.bashrc")), policy.DecisionAudit},
 		{"near miss: another user's .bashrc", fileURI(filepath.Join(filepath.Dir(initHome), "other-user", ".bashrc")), policy.DecisionAudit},
 		{"near miss: another drive", "file:///Q:/" + filepath.ToSlash(native(".bashrc"))[3:], policy.DecisionAudit},

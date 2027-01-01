@@ -91,10 +91,14 @@ func TestSearchToolNeedles(t *testing.T) {
 		// nothing written into the word — so it must still be identified as
 		// the pattern operand, unchanged from before the fix.
 		{
-			name:    "#3690 regression guard: a bare dynamic pattern (no flag prefix) is still identified",
-			command: `grep -n $p notes.txt`,
+			name:    "#3690 regression guard: a quoted dynamic pattern (no flag prefix) is still identified",
+			command: `grep -n "$p" notes.txt`,
 			found:   true,
-			items:   []string{`$p`},
+			items:   []string{`"$p"`},
+		},
+		{
+			name:    "a bare unquoted variable: bash splits it, so it may name a file too",
+			command: `grep -n $p notes.txt`,
 		},
 
 		// --- #3728 finding B: INLINE pattern-bearing flags glued into one word

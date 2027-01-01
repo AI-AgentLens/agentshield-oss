@@ -926,6 +926,11 @@ type ServerInfo struct {
 	// Icons is the MCP 2025-11-25 Implementation icon list a host renders with
 	// the server entry (#4062).
 	Icons []ToolIcon `json:"icons,omitempty"`
+	// Title, Description and WebsiteURL are what a host may show as the
+	// server's identity (#5159).
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	WebsiteURL  string `json:"websiteUrl,omitempty"`
 }
 
 // InitializeResult is the JSON-RPC result for an initialize response.

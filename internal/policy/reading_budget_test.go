@@ -183,6 +183,8 @@ func TestReadingBudget_DecidesAsTheUnboundedTree(t *testing.T) {
 		// the all-rewrites path unless that pass keeps both texts there.
 		"echo x 2> ~/.AGENT$'\\0x'SHIELD/logs/debug.log; : ${(U)HOME}",
 		"kubectl --kube$'\\0x'config /private/var/TMP/k.yaml get pods",
+		// Equal evaluation counts by two different paths.
+		`setarch$'\0x' x86_64 "-X" ./payload; : ${(U)HOME}`,
 		// Pass 2's surviving mutant: the folded half read without foldCase.
 		`"wc" ~` + budgetLogin + `/.Netrc; : ${(U)HOME}`,
 	} {
@@ -204,6 +206,14 @@ func TestReadingBudget_DecidesAsTheUnboundedTree(t *testing.T) {
 			raised++
 		}
 		if nb == nt {
+			// Equal counts do not prove the same path: the all-rewrites pass
+			// can take the place of one cut reading (the setarch canary, 7
+			// against 7). unearned says how a result was reached and is read
+			// only on a plain AUDIT tie (withTiedRules), so on any other
+			// result it is not part of the answer.
+			if !plainAudit(bounded) && !plainAudit(tree) {
+				bounded.unearned, tree.unearned = false, false
+			}
 			if !reflect.DeepEqual(bounded, tree) {
 				t.Errorf("%q: the bound cut nothing (%d evaluations) but the result differs:\nbounded: %s %v\ntree:    %s %v", c, nb, bounded.Decision, bounded.TriggeredRules, tree.Decision, tree.TriggeredRules)
 			}

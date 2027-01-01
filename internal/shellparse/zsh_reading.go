@@ -189,8 +189,11 @@ func zshReadingOf(command string) (reading string, erased []string, rejected boo
 		start := zshOffset(leaf.Pos())
 		end := zshStmtBodyEnd(leaf)
 		window := end
-		heredoc := false
+		heredoc, emptyHeredoc := false, false
 		for _, r := range leaf.Redirs {
+			if r.Hdoc == nil && (r.Op == syntax.Hdoc || r.Op == syntax.DashHdoc) {
+				emptyHeredoc = true
+			}
 			if r.Hdoc != nil {
 				heredoc = true
 				if e := zshOffset(r.Hdoc.End()); e > window {
@@ -209,7 +212,7 @@ func zshReadingOf(command string) (reading string, erased []string, rejected boo
 				check += applyZshEdits(src[end+nl:window], edits, end+nl)
 			}
 		}
-		if bashReads(check) {
+		if bashReads(check) || (emptyHeredoc && readsWithEmptyHeredoc(check)) {
 			continue
 		}
 		if heredoc {

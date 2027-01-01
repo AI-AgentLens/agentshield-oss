@@ -62,6 +62,8 @@ agentshield setup openclaw --disable
 openclaw hooks disable agentshield
 ```
 
+Run this yourself, in your own terminal. AgentShield stops an agent that runs the first one under a harness it checks, such as Claude Code or Cursor. It does not see an OpenClaw agent's commands, so it cannot stop one there.
+
 ## See Also
 
 - [AgentShield Policy Guide](https://github.com/AI-AgentLens/agentshield-oss/blob/main/docs/policy-guide.md)

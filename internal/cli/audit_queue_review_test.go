@@ -201,7 +201,7 @@ func TestAuditFlush_DoesNotEscalateBackoffFromParallelStarts(t *testing.T) {
 	// And a failure recorded inside an open window is not counted again.
 	now := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
 	s := auditQueueState{Failures: 1, RetryAfter: now.Add(time.Second).UnixMilli(), HeadFailures: 1}
-	recordAuditFailure(&s, 0, now)
+	recordAuditFailure(&s, 0, now, 503)
 	if s.Failures != 1 || s.HeadFailures != 1 {
 		t.Fatalf("failure inside an open window was counted: %+v", s)
 	}
@@ -212,7 +212,7 @@ func TestAuditQueue_BackoffIsCapped(t *testing.T) {
 	now := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
 	for _, prior := range []int{0, 1, 7, 8, 29, 40} {
 		s := auditQueueState{Failures: prior}
-		recordAuditFailure(&s, 0, now)
+		recordAuditFailure(&s, 0, now, 503)
 		want := auditBackoffMax // 2 s << 8 = 512 s is already past it
 		if prior < 8 {
 			want = auditBackoffBase << prior // 2 s, 4 s, ... 256 s

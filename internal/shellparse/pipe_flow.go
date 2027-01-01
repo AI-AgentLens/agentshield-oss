@@ -197,6 +197,23 @@ func (seg CommandSegment) PipesInto(next CommandSegment) bool {
 	return false
 }
 
+// HasOwnInput reports whether seg takes its standard input from a redirect of
+// its own (`<`, `<<`, `<<<`).
+func (seg CommandSegment) HasOwnInput() bool {
+	for _, r := range seg.Redirects {
+		if strings.HasPrefix(r.Op, "<") && (r.Fd == "" || r.Fd == "0") {
+			return true
+		}
+	}
+	return false
+}
+
+// PrintsDownload reports whether seg sends a download to its standard output
+// and nowhere else.
+func (seg CommandSegment) PrintsDownload() bool {
+	return IsDownloadCommand(seg.Executable) && !seg.writesAnyFile() && downloadOnlyPrints(seg)
+}
+
 // upstreamOf reports whether seg is an earlier stage than other in some
 // pipeline, and whether they share a pipeline at all.
 func (seg CommandSegment) upstreamOf(other CommandSegment) (upstream, shared bool) {

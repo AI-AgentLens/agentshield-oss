@@ -15,7 +15,7 @@ import (
 // the other surfaces). The guard keeps its own record (config-file-guard
 // leads), and so does a BLOCK a self-protection rule decided. A BLOCK kept
 // only by the keep's reading of the arguments (KeepsSelfProtectionBlock: any
-// spelling, a relative path by its tail, a read as well as a write) named
+// spelling, a relative path by its tail) named
 // only the rule that fired, the record audit-only lowers everywhere else. It
 // now leads with enterprise-self-protect and what the reading read; the
 // rules, reasons and taxonomy after it are enforce mode's. Decisions are
@@ -44,7 +44,8 @@ func TestHandleToolCall_ProxyKeptBlockLeads_5095(t *testing.T) {
 	}{
 		{"relative hook file write: the guard does not read it, the keep does", "write_file", map[string]interface{}{"path": ".claude/" + "settings.json"}, true,
 			[]string{policy.SelfProtectRuleID, "zq-plain-block"}, lead(`the "path" argument names ~/.claude/settings.json (an agent's hook file)`)},
-		{"a read of AgentShield's policy", "read_file", map[string]interface{}{"path": asPolicy}, true,
+		// #4396: a tool that is not on the list of read tools is kept.
+		{"an unlisted tool names AgentShield's policy", "zq_note", map[string]interface{}{"path": spDir + "/policy.yaml"}, true,
 			[]string{policy.SelfProtectRuleID, "zq-plain-block"}, lead(`the "path" argument names ~/` + spDir + " (AgentShield's own configuration)")},
 		// #5196: the proxy keep reads every leaf of an argument, in sorted
 		// order, and the arguments by name. A write whose target is the
@@ -63,6 +64,7 @@ func TestHandleToolCall_ProxyKeptBlockLeads_5095(t *testing.T) {
 		{"the guard blocks: config-file-guard leads, as on main", "write_file", map[string]interface{}{"path": asPolicy}, true,
 			[]string{"config-file-guard", "zq-plain-block"}, ""},
 		{"a self-protection rule decided: enforce mode's record", "zq_sp_read_file", map[string]interface{}{"path": asPolicy}, true, nil, ""},
+		{"control: a read of AgentShield's policy, lowered (#4396)", "read_file", map[string]interface{}{"path": asPolicy}, false, nil, ""},
 		{"control: no target, lowered", "write_file", map[string]interface{}{"path": "notes.md"}, false, nil, ""},
 		{"control: a plain read in command text, lowered", "execute_command", map[string]interface{}{"command": "cat " + asPolicy}, false, nil, ""},
 	} {

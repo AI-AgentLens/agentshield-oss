@@ -2765,10 +2765,13 @@ var bulkExfilPipeToNetInStatementRe = regexp.MustCompile(`(?i)\|\s*(curl|nc)\b`)
 // prepends that variable to its arguments, so a listing tar can be made to
 // create or to run a program by an earlier statement; when it is named, no
 // statement is list-only (#4858 pass 2).
-func hasArchiveCommandWord(cmd string, resolve, tarOptions bool) bool {
+//
+// downloads is onlyDownloads of the raw command: then an extracting tar is not
+// an archiver either.
+func hasArchiveCommandWord(cmd string, resolve, tarOptions, downloads bool) bool {
 	for _, seg := range splitTopLevelCompound(cmd) {
 		if archiveCmdWordRe.MatchString(archiveStatementForm(strings.ToLower(seg), resolve)) &&
-			(tarOptions || !tarListOnly(strings.TrimSpace(seg))) {
+			(tarOptions || !tarOnlyReads(strings.TrimSpace(seg), downloads)) {
 			return true
 		}
 	}
@@ -2809,7 +2812,44 @@ func tarListOnlyPlain(c rune) bool {
 // old reading: anything it cannot read word for word, or any option outside
 // the list-only sets above, keeps the statement an archive, and zip is never
 // list-only. stmt is the statement as written: case kept, no path resolution.
-func tarListOnly(stmt string) bool {
+func tarListOnly(stmt string) bool { return tarReadsIn(stmt, "t", tarListOnlyShort, "") }
+
+// tarOnlyReads is tarListOnly, and with downloads also a tar that can only
+// EXTRACT: `tar -xzf rust.tar.gz` unpacks a file, it gathers nothing. The
+// letters are the listing ones with x in place of t, and -C with a folder may
+// stand as a word of its own. Every other rule of the scan below applies, so
+// one that runs a program (-I, --to-command, --checkpoint-action) is refused.
+func tarOnlyReads(stmt string, downloads bool) bool {
+	return tarListOnly(stmt) || downloads && tarReadsIn(stmt, "x", "xfvzjJ", "-C")
+}
+
+// downloadStatementRe is a curl or wget that only fetches a page or a file:
+// a closed list of options, then one http(s) address written out. Nothing the
+// machine holds can be in such a request: no body, no header, no expansion.
+var downloadStatementRe = regexp.MustCompile(
+	`(?:^|[;&|\n])[ \t]*(?:curl(?:[ \t]+(?:-[fsSLO]+|-o[ \t]+[\w./~-]+|--fail|--silent|--show-error|--location|--remote-name))*|` +
+		`wget(?:[ \t]+(?:-q|-c|-nv|-O[ \t]+[\w./~-]+|--quiet))*)[ \t]+(?:"https?://[\w.:/%?=&+~-]+"|'https?://[\w.:/%?=&+~-]+'|https?://[\w.:/%=+-]+)[ \t]*(?:&&|[;\n]|$)`)
+
+// onlyDownloads reports whether every program of cmd that could send the
+// archive away is a downloadStatementRe. Any other mention of one of them, or
+// of a service bulkExfilHasUpload knows, answers false.
+func onlyDownloads(cmd string) bool {
+	if !strings.Contains(cmd, "tar") || !strings.Contains(cmd, "http") {
+		return false // cheap gate: nothing below can matter
+	}
+	// Twice: a match takes the separator the next statement needs in front.
+	rest := downloadStatementRe.ReplaceAllString(cmd, ";")
+	rest = downloadStatementRe.ReplaceAllString(rest, ";")
+	return rest != cmd && !bulkExfilHasUpload(strings.ToLower(rest)) && !netToolWordRe.MatchString(rest)
+}
+
+// netToolWordRe is a network program bulkExfilHasUpload does not name.
+var netToolWordRe = regexp.MustCompile(`(?i)\b(?:nc|ncat|netcat|socat|telnet|ssh|sftp|ftp)\b|/dev/(?:tcp|udp)/`)
+
+// tarReadsIn is the scan of both: mode is the letter the statement must carry,
+// short every letter it may, and folder an option whose value is the next word
+// ("" for none).
+func tarReadsIn(stmt, mode, short, folder string) bool {
 	// A substitution or redirect may hold a second archiver the word scan
 	// below would not read as one, and a newline or a lone `&` ends a command
 	// that splitTopLevelCompound leaves in this statement (#4858 pass 1); keep
@@ -2846,7 +2886,7 @@ func tarListOnly(stmt string) bool {
 	if len(words) < 2 || (words[0] != "tar" && words[0] != "bsdtar" && words[0] != "gtar") {
 		return false
 	}
-	listed, fileValue := false, false
+	inMode, fileValue := false, false
 	for i, w := range words[1:] {
 		switch {
 		case fileValue:
@@ -2858,14 +2898,16 @@ func tarListOnly(stmt string) bool {
 			if !tarListOnlyLong[name] {
 				return false
 			}
-			listed = listed || name == "--list"
+			inMode = inMode || name == "--list" && mode == "t"
 			fileValue = name == "--file" && !hasValue
+		case folder != "" && w == folder:
+			fileValue = true
 		case strings.HasPrefix(w, "-") || i == 0:
 			// A cluster (`-tzf`, or the bundled first word of `tar tzf`).
 			// Any byte outside the list-only letters refuses, including the
 			// value attached to a cluster (`-czf/tmp/o.tgz`, pass 1).
 			cluster := strings.TrimPrefix(w, "-")
-			if strings.Trim(cluster, tarListOnlyShort) != "" {
+			if strings.Trim(cluster, short) != "" {
 				return false
 			}
 			// `f` takes the next argument, so in `-fzt` the "zt" is the
@@ -2876,10 +2918,10 @@ func tarListOnly(stmt string) bool {
 				}
 				fileValue = true
 			}
-			listed = listed || strings.Contains(cluster, "t")
+			inMode = inMode || strings.Contains(cluster, mode)
 		}
 	}
-	return listed
+	return inMode
 }
 
 // archiveStatementForm is a statement as archiveCmdWordRe and the pipe-to-net
@@ -2955,7 +2997,7 @@ func matchesBulkExfilWhole(cmd string, resolve bool) bool {
 	// filename ending in ".zip" (or the read-only "unzip" tool, or a quoted
 	// argv substring in an unrelated program's argument) doesn't count as
 	// invoking the archiver (#3294).
-	hasArchive := hasArchiveCommandWord(scan, resolve, strings.Contains(cmd, "TAR_OPTIONS")) && bulkExfilArchiveTargetRe.MatchString(lower)
+	hasArchive := hasArchiveCommandWord(scan, resolve, strings.Contains(cmd, "TAR_OPTIONS"), onlyDownloads(cmd)) && bulkExfilArchiveTargetRe.MatchString(lower)
 
 	// Upload to external service
 	hasUpload := bulkExfilHasUpload(lower)
@@ -3027,7 +3069,7 @@ func matchesBulkExfilStatements(cmd string, resolve bool) bool {
 	lower := strings.ToLower(strings.Join(scans, "\n"))
 	hasTarget := bulkExfilArchiveTargetRe.MatchString(lower)
 	hasUpload := bulkExfilHasUpload(lower)
-	tarOptions := strings.Contains(cmd, "TAR_OPTIONS")
+	tarOptions, downloads := strings.Contains(cmd, "TAR_OPTIONS"), onlyDownloads(cmd)
 
 	for _, scan := range scans {
 		for _, form := range [2]string{scan, unwrapArchiveStatement(scan)} {
@@ -3041,7 +3083,7 @@ func matchesBulkExfilStatements(cmd string, resolve bool) bool {
 			if bulkExfilPipeToNetInStatementRe.MatchString(word) {
 				return true
 			}
-			if hasTarget && hasUpload && (tarOptions || !tarListOnly(strings.TrimSpace(form))) {
+			if hasTarget && hasUpload && (tarOptions || !tarOnlyReads(strings.TrimSpace(form), downloads)) {
 				return true
 			}
 		}

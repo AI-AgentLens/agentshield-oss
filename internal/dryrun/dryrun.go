@@ -413,6 +413,9 @@ func runSession(parent context.Context, script, dir string, budget time.Duration
 	if !filepath.IsAbs(dir) {
 		dir = "/"
 	}
+	if operands != nil {
+		operands.dir = dir
+	}
 	// The interpreter runs on a goroutine of its own, so that a run which
 	// ignores its context cannot hold the caller: a pipe read, a `wait` or
 	// a pipeline's own wait does not look at the context, and the budgets
@@ -1151,6 +1154,9 @@ func (s *session) run(ctx context.Context, script, dir string, stdin io.Reader, 
 	if err != nil && dir != "/" {
 		// The working directory is gone: start from the root instead.
 		dir = "/"
+		if s.operands != nil && depth == 0 {
+			s.operands.dir = dir
+		}
 		r, err = s.runner(pos, dir, stdin, stdout, depth)
 	}
 	if err != nil {
@@ -1279,7 +1285,7 @@ func (s *session) call(ctx context.Context, args []string, pos *positions) ([]st
 	}
 	if s.operands != nil {
 		if at > 0 && !isFunc && recordsBuiltin(name) {
-			s.recordOperands(args[at-1:], hc.Pos, pos)
+			s.recordOperands(args[at-1:], hc.Dir, hc.Pos, pos)
 		}
 		if name == "test" || name == "[" {
 			args = fileTestArgs(args)
@@ -1686,7 +1692,7 @@ func (s *session) exec(ctx context.Context, args []string, pos *positions, dir s
 	}
 	hc := interp.HandlerCtx(ctx)
 	if s.operands != nil {
-		s.recordOperands(args, hc.Pos, pos)
+		s.recordOperands(args, hc.Dir, hc.Pos, pos)
 	}
 	// A file this run wrote, run by its path (`./x.sh`, behind sudo or
 	// nohup, or named like a program: `/tmp/bash`): read on the side when a
@@ -1911,6 +1917,7 @@ func (s *session) open(ctx context.Context, path string, flag int, pos *position
 	case write && !strings.HasPrefix(path, "/dev/"):
 		// Kept in the run's memory for a side reading (#5444); nothing
 		// reaches the disk, and nothing in the run reads it back.
+		s.recordWritten(interp.HandlerCtx(ctx).Dir, path)
 		return s.openWrite(interp.HandlerCtx(ctx).Dir, path, flag), nil
 	case write || strings.HasPrefix(path, "/dev/"):
 		return nopRWC{}, nil // writes are discarded; a device reads empty

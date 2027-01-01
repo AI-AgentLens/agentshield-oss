@@ -334,9 +334,9 @@ func signalToDecision(sig Signal) string {
 // exactly this detection: a credential value typed into the command, not read
 // from a file or secret store. Until AI_risk_compliance#4787 added it, no node
 // described that, and this case returned "". The MCP-side detection in
-// internal/mcp/content_scanner.go stays unmapped: a secret in a tool argument
-// is not on a command line, and the node argues process listings and shell
-// history.
+// internal/mcp/content_scanner.go cites another node (contentSignalNodes,
+// #5328): a secret in a tool argument is not on a command line, and this node
+// argues process listings and shell history.
 func signalToTaxonomy(sig Signal) string {
 	switch sig.ID {
 	case "instruction_override":

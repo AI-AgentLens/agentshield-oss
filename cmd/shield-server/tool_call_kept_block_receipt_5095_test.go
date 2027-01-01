@@ -29,7 +29,8 @@ func TestEvaluateToolCallKeptBlockLeadsWithSelfProtect_5095(t *testing.T) {
 		kept    bool
 	}{
 		{"appends to AgentShield's policy", "echo x >" + "> " + selfProtectionTarget(), true},
-		{"reads AgentShield's policy through a pipe", "cat " + selfProtectionTarget() + " | wc -l", true},
+		{"reads AgentShield's policy, then something else", "cat " + selfProtectionTarget() + "; zq", true},
+		{"control: reads AgentShield's policy through a pipe (#4396)", "cat " + selfProtectionTarget() + " | wc -l", false},
 		{"control: ls -la", "ls -la", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

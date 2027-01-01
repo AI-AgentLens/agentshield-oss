@@ -41,6 +41,10 @@ type ParsedCommand struct {
 	// Subcommands found via indirect execution parsing (depth > 0).
 	// E.g., for "bash -c 'rm -rf /'", the inner "rm -rf /" is a subcommand.
 	Subcommands []*ParsedCommand
+	// At and Subshells are CommandSegment's, for an entry of Subcommands: where
+	// the command that carries this text stands.
+	At        uint
+	Subshells []uint
 
 	// Substitutions lists every command substitution ($(...), `...`) and
 	// process substitution (<(...), >(...)) in this command's own text, at
@@ -106,7 +110,14 @@ type CommandSegment struct {
 	Args       []string          // positional arguments
 	Flags      map[string]string // normalized flags: key=flag name, value=flag value (or "")
 	Redirects  []Redirect        // segment-level redirects
-	IsShell    bool              // true if executable is a known shell interpreter
+	Dir        string            // the folder the command starts from; see Redirect.Dir
+	// At is where the command's statement starts in its text.
+	At uint
+	// Subshells are the `( … )` the command stands in, outermost first, each
+	// by its place in the text: a `cd` in one ends with it. Two commands with
+	// the same list share a working folder.
+	Subshells []uint
+	IsShell   bool // true if executable is a known shell interpreter
 	// Wrapped is true when exec wrappers (sudo, env, nohup, ...; see
 	// StripExecWrappers) were peeled from in front of Executable. It matters
 	// for a shell builtin: `sudo eval '...'` asks sudo for a program named
@@ -220,6 +231,13 @@ type Redirect struct {
 	// writes the download to F, `curl URL 2> F` writes curl's errors there.
 	Fd   string
 	Path string // target path
+	// Dir is the folder a relative Path starts from, or "" when it is not
+	// known. Parse leaves it empty: only the analyzer's reading for `action:`
+	// rules sets it (analyzer.withDirs), on its own copy.
+	Dir string
+	// At and Subshells are CommandSegment's, for a redirect no command owns.
+	At        uint
+	Subshells []uint
 }
 
 // Parse converts a raw command string into a ParsedCommand AST.
@@ -324,7 +342,7 @@ func parseWithDepth(command string, depth, maxDepth int) *ParsedCommand {
 	// #3045) — it already visits every CmdSubst/ProcSubst in the tree, at
 	// any nesting depth, with no enumeration to keep in sync.
 	for _, emb := range findEmbeddedCommands(file, command) {
-		sub := &ParsedCommand{}
+		sub := &ParsedCommand{At: emb.at, Subshells: emb.subshells}
 		appendStmtSequence(sub, emb.stmts, command, depth, maxDepth, syms)
 		if len(sub.Segments) > 0 || len(sub.Subcommands) > 0 {
 			pc.Subcommands = append(pc.Subcommands, sub)
@@ -352,11 +370,14 @@ func parseWithDepth(command string, depth, maxDepth int) *ParsedCommand {
 	return pc
 }
 
-// embeddedCommand is one command/process substitution: its statements and
-// its body text.
+// embeddedCommand is one command/process substitution: its statements, its
+// body text, and where the statement that holds it stands (CommandSegment.At
+// and Subshells).
 type embeddedCommand struct {
-	stmts []*syntax.Stmt
-	body  string
+	stmts     []*syntax.Stmt
+	body      string
+	at        uint
+	subshells []uint
 }
 
 // findEmbeddedCommands returns the statement list of every command
@@ -367,7 +388,25 @@ type embeddedCommand struct {
 // depth — there is no depth cap to fall off (#4051 Codex pass 1, item 2).
 func findEmbeddedCommands(node syntax.Node, src string) []embeddedCommand {
 	var out []embeddedCommand
+	var around []syntax.Node // the nodes n is in; Walk closes each with a nil
+	add := func(stmts []*syntax.Stmt, body string) {
+		e := embeddedCommand{stmts: stmts, body: body}
+		for _, a := range around {
+			switch a := a.(type) {
+			case *syntax.Stmt:
+				e.at = a.Pos().Offset()
+			case *syntax.Subshell:
+				e.subshells = append(e.subshells, subshellID(a))
+			}
+		}
+		out = append(out, e)
+	}
 	syntax.Walk(node, func(n syntax.Node) bool {
+		if n == nil {
+			around = around[:len(around)-1]
+			return true
+		}
+		around = append(around, n)
 		switch v := n.(type) {
 		case *syntax.CmdSubst:
 			if len(v.Stmts) > 0 {
@@ -377,19 +416,22 @@ func findEmbeddedCommands(node syntax.Node, src string) []embeddedCommand {
 					open = 1
 				}
 				body, _ := sliceBody(src, int(v.Left.Offset())+open, int(v.Right.Offset()))
-				out = append(out, embeddedCommand{stmts: v.Stmts, body: body})
+				add(v.Stmts, body)
 			}
 		case *syntax.ProcSubst:
 			if len(v.Stmts) > 0 {
 				// `<(` / `>(` are two bytes; Rparen is the closer.
 				body, _ := sliceBody(src, int(v.OpPos.Offset())+2, int(v.Rparen.Offset()))
-				out = append(out, embeddedCommand{stmts: v.Stmts, body: body})
+				add(v.Stmts, body)
 			}
 		}
 		return true
 	})
 	return out
 }
+
+// subshellID names a `( … )` in CommandSegment.Subshells. Never 0.
+func subshellID(s *syntax.Subshell) uint { return s.Lparen.Offset() + 1 }
 
 // appendStmtSequence walks a list of statements that are implicitly
 // sequenced — top-level "file.Stmts" (separated by ";" or a bare newline)
@@ -475,7 +517,7 @@ func walkBinaryChain(pc *ParsedCommand, cmd *syntax.BinaryCmd, raw string, depth
 func walkStmt(pc *ParsedCommand, stmt *syntax.Stmt, raw string, depth, maxDepth int, syms *ExecSymbols) {
 	stmtRedirects := make([]Redirect, 0, len(stmt.Redirs))
 	for _, redir := range stmt.Redirs {
-		r := Redirect{Op: redirectOpString(redir), Fd: redirectFd(redir)}
+		r := Redirect{Op: redirectOpString(redir), Fd: redirectFd(redir), At: stmt.Pos().Offset()}
 		if redir.Word != nil {
 			r.Path = WordToString(redir.Word)
 		}
@@ -507,6 +549,7 @@ func walkStmt(pc *ParsedCommand, stmt *syntax.Stmt, raw string, depth, maxDepth 
 		// with the "true" condition's segment instead). Attaching redirects to
 		// the segment that actually owns them removes the ambiguity entirely.
 		seg.Redirects = stmtRedirects
+		seg.At = stmt.Pos().Offset()
 		// A heredoc fed to a shell interpreter runs its body exactly like `-c`
 		// code (#3081) — "bash <<EOF\nrm -rf /\nEOF" is exactly as destructive
 		// as "bash -c 'rm -rf /'", just carried via stdin instead of argv. Only
@@ -586,6 +629,7 @@ func walkStmt(pc *ParsedCommand, stmt *syntax.Stmt, raw string, depth, maxDepth 
 			if inner != "" {
 				sub := parseWithDepth(inner, depth+1, maxDepth)
 				if sub != nil {
+					sub.At = seg.At
 					pc.Subcommands = append(pc.Subcommands, sub)
 				}
 			}
@@ -596,7 +640,18 @@ func walkStmt(pc *ParsedCommand, stmt *syntax.Stmt, raw string, depth, maxDepth 
 		walkBinaryChain(pc, cmd, raw, depth, maxDepth, syms)
 
 	case *syntax.Subshell:
+		segs, rds, subs := len(pc.Segments), len(pc.Redirects), len(pc.Subcommands)
 		appendStmtSequence(pc, cmd.Stmts, raw, depth, maxDepth, syms)
+		in := []uint{subshellID(cmd)}
+		for i := segs; i < len(pc.Segments); i++ {
+			pc.Segments[i].Subshells = slices.Concat(in, pc.Segments[i].Subshells)
+		}
+		for i := rds; i < len(pc.Redirects); i++ {
+			pc.Redirects[i].Subshells = slices.Concat(in, pc.Redirects[i].Subshells)
+		}
+		for _, sub := range pc.Subcommands[subs:] {
+			sub.Subshells = slices.Concat(in, sub.Subshells)
+		}
 
 	case *syntax.TimeClause:
 		// "time rm -rf /" — bash parses `time` as a reserved word wrapping a
@@ -2567,6 +2622,10 @@ var ExecWrappers = map[string]bool{
 	"env": true, "nohup": true, "setsid": true, "command": true, "exec": true,
 	"nice": true, "ionice": true, "stdbuf": true, "timeout": true,
 	"chrt": true, "taskset": true, "time": true,
+	// The same GNU programs under the names Homebrew's coreutils gives them.
+	// macOS has no `timeout` of its own, so there `gtimeout` is the usual name
+	// (#5699). `genv` is not here: `env -S` is handled by name elsewhere.
+	"gnohup": true, "gnice": true, "gstdbuf": true, "gtimeout": true,
 	"eatmydata": true, "proxychains": true, "proxychains4": true, "catchsegv": true,
 	// Tracers and sandboxes: all take flags (and flag values) before the
 	// target command, so isWrapperOption already describes their operands.

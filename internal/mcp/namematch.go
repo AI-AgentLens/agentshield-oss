@@ -84,6 +84,9 @@ func normalizeSeparators(s string) string {
 	// name pays a scan and no allocation. Folding can only ADD matches, never
 	// remove one, so the risk it carries is a false BLOCK on a name that
 	// renders as a blocked name — which is the thing we want blocked.
+	if alreadyNormalName(s) {
+		return s
+	}
 	if recovered, changed := unicode.RecoverRenderedText(s); changed {
 		s = recovered
 	}
@@ -94,6 +97,22 @@ func normalizeSeparators(s string) string {
 	// literal '_' still exists, and no benign tool name contains a space.
 	return strings.ReplaceAll(strings.ReplaceAll(strings.ToLower(s), "-", "_"), " ", "_")
 }
+
+// alreadyNormalName reports that normalizeSeparators has nothing to change: s
+// is ASCII with no capital, '-' or space. Most tool names and rule patterns are,
+// and both are normalized again for every rule.
+func alreadyNormalName(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 || (c >= 'A' && c <= 'Z') || c == '-' || c == ' ' {
+			return false
+		}
+	}
+	return true
+}
+
+// nameSeparators is built once: it ran for every argument name of every rule.
+var nameSeparators = strings.NewReplacer("_", "", "-", "", " ", "")
 
 // normalizeFieldName additionally strips separators entirely, collapsing
 // snake_case, kebab-case, and camelCase argument names into one comparable
@@ -129,7 +148,7 @@ func normalizeFieldName(s string) string {
 	}
 	// Space is stripped alongside the separators: recovery folds NBSP and its
 	// siblings to a plain space, and a real argument key never contains one.
-	return strings.NewReplacer("_", "", "-", "", " ", "").Replace(s)
+	return nameSeparators.Replace(s)
 }
 
 // fieldNameIs reports whether name normalizes to norm, an already normalized

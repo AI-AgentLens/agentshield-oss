@@ -181,8 +181,12 @@ func DefaultPolicy() *Policy {
 				Reason:   "In-place file edits flagged for audit review.",
 			},
 			{
-				ID:       "allow-safe-readonly",
-				Match:    Match{CommandPrefix: []string{"ls", "pwd", "whoami", "git status", "git diff", "cat README"}},
+				ID: "allow-safe-readonly",
+				Match: Match{
+					CommandPrefix: []string{"ls", "pwd", "whoami", "git status", "git diff", "cat README"},
+					// `git diff --output=FILE` writes a file.
+					CommandRegexExclude: `(?s)\bgit\s+diff\b.*\s--ou[a-z]*["'\\=\s]`,
+				},
 				Decision: DecisionAllow,
 				Reason:   "Read-only / low-risk command.",
 			},

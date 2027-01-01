@@ -35,7 +35,9 @@ func TestEngineWithoutSelfMgmt(t *testing.T) {
 		{"pipeline, exclude", call + "probe-word-a", "t-exclude", pipeline},
 		{"pipeline, downgrade", call + "probe-word-b", "t-downgrade", pipeline},
 		{"pipeline, wrapper function", wrapper, "t-exclude", pipeline},
-		{"pipeline, semantic", call + `"$(python3 -c 'import os; os.` + `fork()')"`, "sem-block-python-fork-bomb", pipeline},
+		// The argument is text that holds a Python program, which nothing runs. In
+		// a "$(…)" it would run, and no label excuses that (#5711).
+		{"pipeline, semantic", call + "\"python3 - <<'PY'\nimport os; os." + "fork()\nPY\n\"", "sem-block-python-fork-bomb", pipeline},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if r := c.e.WithoutSelfMgmt().Evaluate(c.cmd, nil); r.Decision != DecisionBlock || !slices.Contains(r.TriggeredRules, c.rule) {

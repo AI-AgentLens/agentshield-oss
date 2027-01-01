@@ -66,6 +66,35 @@ func TestCursorCommentedOutEntry_IsNotAHook_5184(t *testing.T) {
 		}
 	})
 
+	// Adding "version" makes Cursor load the file, but not run an entry it
+	// never runs, so setup must not call that a repair.
+	for name, content := range map[string]string{
+		"a narrow matcher":     `{"hooks":{"beforeShellExecution":[{"command":"agentshield hook","matcher":"^never$"}]}}`,
+		"under another event":  `{"hooks":{"afterFileEdit":[{"command":"agentshield hook"}]}}`,
+		"the words in a note":  `{"note":"agentshield hook","hooks":{}}`,
+		"a comment in a value": `{"note":"/*agentshield hook*/","hooks":{}}`,
+	} {
+		t.Run("setup does not claim a repair: "+name, func(t *testing.T) {
+			home := t.TempDir()
+			writeCursorHooks(t, home, content)
+			out := runSetupCursor(t, home)
+			if strings.Contains(out, "repaired") || !strings.Contains(out, "Existing hooks.json found") {
+				t.Fatalf("setup must give the add-it-by-hand instructions:\n%s", out)
+			}
+			if got := string(readCursorHooks(t, home)); got != content {
+				t.Fatalf("setup changed the file:\n%s", got)
+			}
+		})
+	}
+
+	t.Run("disable sets aside an entry that runs for some commands", func(t *testing.T) {
+		home := t.TempDir()
+		writeCursorHooks(t, home, `{"version":1,"hooks":{"beforeShellExecution":[{"command":"agentshield hook","matcher":"^git"}]}}`)
+		if out := runSetupCursor(t, home, "--disable"); !strings.Contains(out, "hook disabled for Cursor") {
+			t.Fatalf("disable left a hook Cursor runs:\n%s", out)
+		}
+	})
+
 	// Control: the same file with the comment marker removed is a live hook.
 	t.Run("control: the entry uncommented is active", func(t *testing.T) {
 		home := t.TempDir()

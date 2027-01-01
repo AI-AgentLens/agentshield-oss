@@ -444,7 +444,7 @@ func selfProtectReading(blocked *policy.EvalResult, cmdStr, cwd, source, session
 
 // readShellShaped reads cmdStr with one shell lane and returns the reading,
 // unwritten, with the writer its path has always used.
-func readShellShaped(cmdStr, cwd, source, sessionID string, notes []logger.Note, lane shellShapedEvaluation) *commandReading {
+func readShellShaped(cmdStr, cwd, source, sessionID string, notes []logger.Note, lane shellShapedEvaluation) (reading *commandReading) {
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
@@ -472,17 +472,33 @@ func readShellShaped(cmdStr, cwd, source, sessionID string, notes []logger.Note,
 		}
 	}
 
+	// #4334: a panic from here on is a failed evaluation like any other. Left
+	// alone it ends the process with Go's exit 2, which Claude Code and Codex
+	// read as a BLOCK, in audit-only mode too, with no record. at is what the
+	// evaluation had reached; each step below fills it in. The middleware
+	// above is not covered (docs/architecture.md, "A panic").
+	at := evalFailure{stage: "policy load", notes: notes}
+	var closeLog func()
+	defer func() {
+		if p := recover(); p != nil {
+			at.err = panicFailure(p)
+			reading = failSafe(at, closeLog)
+		}
+	}()
+
 	hookSlowPoint("load")
 	cfg, err := config.Load(policyPath, logPath, mode)
 	if err != nil {
 		return failSafe(evalFailure{stage: "config load", err: err, notes: notes}, nil)
 	}
+	at.cfg = cfg
 
 	auditLogger, err := logger.New(cfg.LogPath)
 	if err != nil {
 		return failSafe(evalFailure{stage: "audit log init", err: err, cfg: cfg, notes: notes}, nil)
 	}
-	closeLog := func() { _ = auditLogger.Close() }
+	closeLog = func() { _ = auditLogger.Close() }
+	at.log = auditLogger
 
 	cmdArgs := strings.Fields(cmdStr)
 
@@ -561,17 +577,22 @@ func readShellShaped(cmdStr, cwd, source, sessionID string, notes []logger.Note,
 	// budget's answer included.
 	labels := labelsFor(pol.DataLabels)
 	activeBudget.publishLabels(labels)
+	at.labels, at.stage = labels, "engine init"
 
 	// The mode (#1952) and the CI execution context (#3291) are applied in
 	// assembly.ShellEngine. The context is detected from this process's
 	// environment: the hook binary runs inside the CI runner, so its own
 	// environment is the ground truth.
-	engine, err := assembly.ShellEngine(pol, cfg.Analyzer.MaxParseDepth, cfg.Mode, assembly.DryRun(cfg.Analyzer.DryRun))
+	engine, err := assembly.ShellEngine(pol, cfg.Analyzer.MaxParseDepth, cfg.Mode, assembly.DryRun(cfg.Analyzer.DryRun), assembly.FailClosed(failClosedEnabled(cfg)))
 	if err != nil {
 		return failSafe(evalFailure{stage: "engine init", err: err, cfg: cfg, log: auditLogger, notes: notes, labels: labels}, closeLog)
 	}
 
+	if hookEngineBuilt != nil {
+		hookEngineBuilt(engine)
+	}
 	hookSlowPoint("evaluate")
+	at.stage = lane.stage
 	evalResult, err := lane.evaluate(engine, cfg, cmdStr, cwd)
 	if chain, ok := err.(*shellparse.ChainTooLongError); ok {
 		// A derived text past the chain bound (#4778).
@@ -1028,7 +1049,7 @@ type toolCallReading struct {
 	sessionID string
 	auditCwd  string
 	notes     []logger.Note
-	errText   string // the failure on a fail-safe reading's event; "" for an evaluation
+	errText   string // the failure on a fail-safe reading's event, or another lane's (combineLanes); "" for an evaluation
 	emitFor   func(r *toolCallReading)
 }
 
@@ -1074,7 +1095,7 @@ func toolCallArguments(rawToolInput json.RawMessage) (arguments map[string]inter
 }
 
 // readToolCall is handleClaudeCodeMCPCall up to the point it writes.
-func readToolCall(toolName string, rawToolInput json.RawMessage, source, sessionID, cwd string, routeNotes []logger.Note, harnessTool bool) *toolCallReading {
+func readToolCall(toolName string, rawToolInput json.RawMessage, source, sessionID, cwd string, routeNotes []logger.Note, harnessTool bool) (tool *toolCallReading) {
 	// #4452: the event records the directory the shell path evaluates
 	// against — the payload cwd when usable, else the process directory with
 	// a note. The managed config-write check below keeps reading the raw
@@ -1099,15 +1120,29 @@ func readToolCall(toolName string, rawToolInput json.RawMessage, source, session
 		return reading(result, "managed", emitManagedToolWriteBlock)
 	}
 
+	// #4334: as readShellShaped. A panic after the check above is a failed
+	// evaluation, recorded as one.
+	at := evalFailure{stage: "tool-call evaluation", notes: eventNotes}
+	defer func() {
+		if p := recover(); p != nil {
+			at.err = panicFailure(p)
+			tool = failSafeToolCallReading(at, toolName, rawToolInput, source, sessionID, auditCwd)
+		}
+	}()
+
+	// Issue #1952: load the AgentShield config so we can apply audit-only
+	// mode to MCP tool calls too. The mode resolution lives in config.Load —
+	// don't re-implement it here. Loaded first, so the record of a crash in
+	// any later step has the mode.
+	cfg, cfgErr := config.Load(policyPath, logPath, mode)
+	at.cfg = cfg
+
+	hookSlowPoint("mcp-load")
 	loaded := loadDeployedMCPPolicy("")
 	for _, w := range loaded.Warnings {
 		fmt.Fprintf(os.Stderr, "[AgentShield] warning: %s\n", w)
 	}
 
-	// Issue #1952: load the AgentShield config so we can apply audit-only
-	// mode to MCP tool calls too. The mode resolution lives in config.Load —
-	// don't re-implement it here.
-	cfg, cfgErr := config.Load(policyPath, logPath, mode)
 	modeForAudit := ""
 	if cfg != nil {
 		modeForAudit = cfg.Mode
@@ -1167,7 +1202,20 @@ func readToolCall(toolName string, rawToolInput json.RawMessage, source, session
 	if harnessTool {
 		evaluate = evaluator.EvaluateHarnessToolCall
 	}
-	result := evaluate(toolName, arguments)
+	// #4334: each reading of the call is judged on its own, so a crash in one
+	// does not cancel the other's BLOCK. Without a BLOCK, or on a host that
+	// refuses what it could not evaluate, the crash ends the evaluation.
+	var crashed any
+	read := func(name string, as func(string, map[string]interface{}) mcp.MCPEvalResult) (r mcp.MCPEvalResult) {
+		defer func() {
+			if p := recover(); p != nil {
+				crashed = p
+			}
+		}()
+		hookSlowPoint("read:" + name)
+		return as(name, arguments)
+	}
+	result := read(toolName, evaluate)
 
 	// #4351: Claude Code names an MCP server's tool mcp__<server>__<tool>, and
 	// the pack rules are authored against the bare <tool> (write_file, ...), so
@@ -1176,7 +1224,14 @@ func readToolCall(toolName string, rawToolInput json.RawMessage, source, session
 	// through the same helper. The bare name is an MCP server's tool, never the
 	// harness's own (#5324), so it is read with EvaluateToolCall.
 	if bare, ok := mcp.BareToolName(toolName); ok {
-		result = mcp.PreferBlockingBareResult(result, evaluator.EvaluateToolCall(bare, arguments))
+		result = mcp.PreferBlockingBareResult(result, read(bare, evaluator.EvaluateToolCall))
+	}
+	if crashed != nil {
+		if result.Decision != policy.DecisionBlock || failClosedEnabled(cfg) {
+			panic(crashed)
+		}
+		eventNotes = append(eventNotes, logger.Note{Kind: analyzer.NotePolicyDegraded,
+			Detail: "one reading of the tool call panicked; the other decided"})
 	}
 	// #5316: the value_limits pass every other tool-call surface runs, in
 	// shield-server's order: after the rule matcher and the bare-name reading,

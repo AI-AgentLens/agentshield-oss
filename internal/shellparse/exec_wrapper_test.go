@@ -1,6 +1,7 @@
 package shellparse
 
 import (
+	"maps"
 	"reflect"
 	"testing"
 )
@@ -42,6 +43,14 @@ func TestStripExecWrappers(t *testing.T) {
 		{"chrt", []string{"chrt", "-f", "99", "rm", "-rf", "/"}, []string{"rm", "-rf", "/"}},
 		{"taskset-cpu", []string{"taskset", "-c", "0", "rm", "-rf", "/"}, []string{"rm", "-rf", "/"}},
 		{"taskset-hex", []string{"taskset", "0x3", "rm", "-rf", "/"}, []string{"rm", "-rf", "/"}},
+
+		// Homebrew's names for the GNU programs (#5699).
+		{"gtimeout", []string{"gtimeout", "-k", "5", "30s", "rm", "-rf", "/"}, []string{"rm", "-rf", "/"}},
+		{"gtimeout-path", []string{"/opt/homebrew/bin/gtimeout", "30", "rm", "-rf", "/"}, []string{"rm", "-rf", "/"}},
+		{"gnice", []string{"gnice", "-n", "10", "rm", "-rf", "/"}, []string{"rm", "-rf", "/"}},
+		{"gnohup", []string{"gnohup", "rm", "-rf", "/"}, []string{"rm", "-rf", "/"}},
+		{"gstdbuf", []string{"gstdbuf", "-o", "L", "rm", "-rf", "/"}, []string{"rm", "-rf", "/"}},
+		{"gtimeout-npm", []string{"gtimeout", "30", "npm", "test"}, []string{"npm", "test"}},
 
 		// Nested wrappers.
 		{"sudo-nice", []string{"sudo", "nice", "rm", "-rf", "/"}, []string{"rm", "-rf", "/"}},
@@ -121,5 +130,18 @@ func TestExecWrapperParseIntegration(t *testing.T) {
 				t.Errorf("Parse(%q) executable = %q, want %q", tt.cmd, got, tt.wantExec)
 			}
 		})
+	}
+}
+
+// TestExecWrappers_GNUPrefixReadsAsThePlainName (#5699): a program Homebrew
+// installs with a g in front takes the same options as the plain one.
+func TestExecWrappers_GNUPrefixReadsAsThePlainName(t *testing.T) {
+	for _, name := range []string{"nohup", "nice", "stdbuf", "timeout"} {
+		if !ExecWrappers[name] || !ExecWrappers["g"+name] {
+			t.Errorf("%s: plain %v, g-prefixed %v; want both", name, ExecWrappers[name], ExecWrappers["g"+name])
+		}
+		if !maps.Equal(wrapperValueFlags[name], wrapperValueFlags["g"+name]) {
+			t.Errorf("g%s takes other value options than %s", name, name)
+		}
 	}
 }

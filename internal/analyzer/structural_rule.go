@@ -44,10 +44,16 @@ type StructuralRule struct {
 	// which never allows and never negates (word_pattern.go).
 	ArgsRegex []WordPattern // some operand, or value attached to a long option, matches one
 	ArgsAt    []ArgAt       // the operand at each position matches
+	// RedirectsTo: an output redirect writes a file that matches one. Of the
+	// command the block names, or of any in the text when it names none.
+	RedirectsTo []WordPattern
 
 	// wordHome is the home folder those patterns read as `~`. The structural
 	// analyzer sets it for one evaluation.
 	wordHome *homeSpelling
+	// wordDir is the folder a relative path starts from, for a command no `cd`
+	// stands before (withDirs). Set as wordHome is.
+	wordDir string
 
 	// slashGlobs makes `*` in ArgsAny and ArgsNone stop at '/' on Windows too
 	// (globOS). Set on a block of an `action:` rule.
@@ -138,6 +144,11 @@ func matchStructuralRuleAs(parsed *ParsedCommand, rule StructuralRule, r quoteRe
 		return false
 	}
 
+	// A redirect no command owns is seen by no segment.
+	if matchLooseWrites(parsed, rule, r) {
+		return true
+	}
+
 	// A structural rule must match at least one segment.
 	// We check all segments (including subcommands) for a matching segment.
 	segments := allSegments(parsed)
@@ -189,19 +200,7 @@ func matchSegment(seg CommandSegment, rule StructuralRule, r quoteReading, home 
 	// match any shell command. This prevents MCP-pack rules whose non-shell
 	// fields (args_match, tool_name_regex, etc.) are silently dropped by the
 	// YAML decoder from becoming catch-all BLOCKs.
-	noCommandConstraints := len(rule.Executable) == 0 &&
-		rule.SubCommand == "" &&
-		len(rule.FlagsAll) == 0 &&
-		len(rule.FlagsAny) == 0 &&
-		len(rule.FlagsNone) == 0 &&
-		len(rule.ArgsAny) == 0 &&
-		len(rule.ArgsNone) == 0 &&
-		len(rule.ArgsRegex) == 0 &&
-		len(rule.ArgsAt) == 0
-	noPipeConstraints := rule.HasPipe == nil &&
-		len(rule.PipeTo) == 0 &&
-		len(rule.PipeFrom) == 0
-	if noCommandConstraints && noPipeConstraints && !rule.Negate {
+	if rule.namesNoCommand() && len(rule.RedirectsTo) == 0 && !rule.Negate {
 		return false
 	}
 
@@ -217,6 +216,10 @@ func matchSegment(seg CommandSegment, rule StructuralRule, r quoteReading, home 
 		if !strings.EqualFold(seg.SubCommand, rule.SubCommand) {
 			return false
 		}
+	}
+
+	if rule.slashGlobs { // a block of an `action:` rule
+		seg.Flags = optionLetters(seg, r)
 	}
 
 	// --- FlagsAll: must have ALL ---
@@ -314,7 +317,24 @@ func matchSegment(seg CommandSegment, rule StructuralRule, r quoteReading, home 
 		}
 	}
 
-	return matchArgPatterns(seg, rule, r)
+	return matchArgPatterns(seg, rule, r) && matchWrites(seg.Redirects, seg.Dir, rule, r)
+}
+
+// namesNoCommand reports whether rule asks nothing about a command or its
+// pipe.
+func (rule StructuralRule) namesNoCommand() bool {
+	return len(rule.Executable) == 0 &&
+		rule.SubCommand == "" &&
+		len(rule.FlagsAll) == 0 &&
+		len(rule.FlagsAny) == 0 &&
+		len(rule.FlagsNone) == 0 &&
+		len(rule.ArgsAny) == 0 &&
+		len(rule.ArgsNone) == 0 &&
+		len(rule.ArgsRegex) == 0 &&
+		len(rule.ArgsAt) == 0 &&
+		rule.HasPipe == nil &&
+		len(rule.PipeTo) == 0 &&
+		len(rule.PipeFrom) == 0
 }
 
 // matchPipePredicates checks pipeline-level predicates against the full
@@ -462,7 +482,8 @@ func flagAliases(flag string) []string {
 //   - "/"       → exact match
 //   - "/etc/**" → prefix match (recursive)
 //   - "/dev/sd*" → filepath.Match glob
-//   - "*.py"    → suffix match
+//   - "*.py"    → suffix match, of a word without a separator
+//   - "**/*.py" → the same below any number of directories, none included
 func matchArgGlob(arg, pattern string) bool {
 	twoWays := wordReadsTwoWays(arg) || globsHaveBackslash([]string{pattern})
 	return combineReadingsIf(twoWays, true, func(r quoteReading) bool { return matchArgGlobAs(arg, pattern, r) })
@@ -505,7 +526,24 @@ func matchWordGlob(word, pattern, goos string) bool {
 	// (tar czf k.tgz ~/.?sh/) resolves identically at runtime, so it must not
 	// dodge an args_any / args_none glob any more than a quote-splice can
 	// (issue #3103).
-	word = shellparse.DeglobPath(word)
+	return matchDeglobbedWord(shellparse.DeglobPath(word), pattern, goos)
+}
+
+// matchDeglobbedWord compares a word DeglobPath has read. A leading "**/"
+// stands for any number of directories, none included, as it does in the MCP
+// rules (#5059): the rest is tried at the start of the word and after each
+// separator.
+func matchDeglobbedWord(word, pattern, goos string) bool {
+	if rest, ok := strings.CutPrefix(pattern, "**/"); ok {
+		for i := 0; i <= len(word); i++ {
+			if i == 0 || word[i-1] == '/' || (goos == "windows" && word[i-1] == '\\') {
+				if matchDeglobbedWord(word[i:], rest, goos) {
+					return true
+				}
+			}
+		}
+		// As before the prefix was read: one "*" may still cover part of a name.
+	}
 
 	// Handle recursive glob: "/etc/**"
 	if strings.HasSuffix(pattern, "/**") {

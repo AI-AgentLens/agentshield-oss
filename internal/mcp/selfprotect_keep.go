@@ -23,47 +23,46 @@ import (
 // The rule only ever keeps a BLOCK enforce mode already made. It never raises
 // a decision above enforce mode, and it never applies in enforce mode.
 
-// KeepsSelfProtectionBlock is the MCP proxies' keep reading
-// (MessageHandler.applyToolCallMode), unchanged from #4337: a self-protection
-// rule (IsSelfProtectionRule) is among rules, the rules that decided the
-// BLOCK, or the arguments name AgentShield's configuration or an agent hook or
-// MCP configuration file in any spelling, read or write
-// (argsNameSelfProtectTarget). The proxies add their whole config guard on
-// top. The other surfaces use the narrower ApplyModeKeepingSelfProtection,
-// which counts only a change to those files; aligning the proxies with it is
-// a separate decision.
+// KeepsSelfProtectionBlock is the MCP proxies' keep
+// (MessageHandler.applyToolCallMode): a self-protection rule
+// (IsSelfProtectionRule) is among rules, the rules that decided the BLOCK, or
+// the call may change AgentShield's configuration or an agent's hook or MCP
+// configuration file (mayChangeSelfProtectTarget, #4396).
+//
+// The other surfaces' keep (ApplyModeKeepingSelfProtection) asks the same
+// question and one more: the tool's name must be write-, move-, delete- or
+// exec-shaped, and a relative path is resolved, not matched by its tail. The
+// proxies do not ask it, because what it lets through can be a change:
+// `writeFile` and `set_config` have no such shape, and a server's working
+// directory is not known here (ADR-066).
 func (e *PolicyEvaluator) KeepsSelfProtectionBlock(toolName string, arguments map[string]interface{}, rules []string) bool {
-	keep, _ := e.keepsSelfProtectionBlock(toolName, arguments, rules)
-	return keep
+	return e.anySelfProtectionRule(rules) || mayChangeSelfProtectTarget(toolName, arguments)
 }
 
-// keepsSelfProtectionBlock is KeepsSelfProtectionBlock with the reason for
-// the proxies' record (#5095), as selfProtectionDecided's is for the other
-// surfaces: "" when a self-protection rule among rules decided, or the
-// record names the guard (config-file-guard), because the record already
-// says why it stands; otherwise what argsNamingSelfProtectTarget read. The
-// decision is the same reading as before.
-func (e *PolicyEvaluator) keepsSelfProtectionBlock(toolName string, arguments map[string]interface{}, rules []string) (bool, string) {
-	for _, id := range rules {
-		if e.IsSelfProtectionRule(id) {
-			return true, ""
-		}
+// anySelfProtectionRule reports whether a self-protection rule is among rules.
+func (e *PolicyEvaluator) anySelfProtectionRule(rules []string) bool {
+	return slices.ContainsFunc(rules, e.IsSelfProtectionRule)
+}
+
+// keptReason is why a BLOCK the proxies keep stands, for its record (#5095),
+// as selfProtectionDecided's reason is for the other surfaces: "" when a
+// self-protection rule among rules decided or the record names the guard
+// (config-file-guard), because the record already says why; otherwise what
+// argsNamingSelfProtectTarget read.
+func (e *PolicyEvaluator) keptReason(toolName string, arguments map[string]interface{}, rules []string) string {
+	if e.anySelfProtectionRule(rules) || slices.Contains(rules, configGuardRuleID) {
+		return ""
 	}
 	hit, ok := argsNamingSelfProtectTarget(toolName, arguments)
-	if !ok {
-		return false, ""
-	}
-	for _, id := range rules {
-		if id == configGuardRuleID {
-			return true, ""
-		}
-	}
-	if hit.command {
-		return true, keptForCommandTargetReason(hit.rel)
+	switch {
+	case !ok:
+		return ""
+	case hit.command:
+		return keptForCommandTargetReason(hit.rel)
 	}
 	// The argument's name is the agent's to choose: quoted, so it stays one
 	// token of the reason, newlines and all (#5196).
-	return true, policy.SelfProtectKeptReasonPrefix + fmt.Sprintf("the %q argument names ~/%s (%s)", hit.argName, hit.rel, targetClass(hit.rel))
+	return policy.SelfProtectKeptReasonPrefix + fmt.Sprintf("the %q argument names ~/%s (%s)", hit.argName, hit.rel, targetClass(hit.rel))
 }
 
 // configGuardRuleID is the rule id the proxies record a config-guard BLOCK
@@ -112,17 +111,15 @@ func (e *PolicyEvaluator) ApplyModeKeepingSelfProtection(r MCPEvalResult, mode, 
 // self-protection rule decided, because the record already names it, and
 // otherwise what the keep read (keptForFindingsReason).
 func (e *PolicyEvaluator) selfProtectionDecided(toolName string, arguments map[string]interface{}, rules []string) (bool, string) {
-	for _, id := range rules {
-		if e.IsSelfProtectionRule(id) {
-			return true, ""
-		}
+	if e.anySelfProtectionRule(rules) {
+		return true, ""
 	}
 	names := []string{toolName}
 	if bare, ok := BareToolName(toolName); ok {
 		names = append(names, bare)
 	}
 	for _, name := range names {
-		if findings := selfProtectFindings(name, arguments); len(findings) > 0 {
+		if findings := selfProtectFindings(name, arguments); len(findings) > 0 && mayChangeSelfProtectTarget(name, arguments) {
 			return true, keptForFindingsReason(name, findings)
 		}
 	}
@@ -187,14 +184,15 @@ func findingTarget(f ConfigGuardFinding) (string, bool) {
 // tool, or a HOME-anchored word in the command text of an exec-shaped tool
 // that is not a plain read. A read-shaped tool never counts, and neither do
 // the guard's other protected files (shell startup files; git, SSH,
-// package-manager, Docker and Kubernetes configuration): those are the
-// proxies' wider guard, which this does not change.
+// package-manager, Docker and Kubernetes configuration), nor command text
+// that only reads, such as a policy file piped into head
+// (mayChangeSelfProtectTarget, #4396).
 //
 // This is the second half of the audit-only keep rule on every surface but
 // the proxies (#4395 fix round 1): a BLOCK stays BLOCK when a self-protection
 // rule decided it or when the call changes such a file.
 func ChangesSelfProtectTarget(toolName string, arguments map[string]interface{}) bool {
-	return len(selfProtectFindings(toolName, arguments)) > 0
+	return len(selfProtectFindings(toolName, arguments)) > 0 && mayChangeSelfProtectTarget(toolName, arguments)
 }
 
 // shellCommandTool is the exec-shaped tool name the shell keep rule reads a

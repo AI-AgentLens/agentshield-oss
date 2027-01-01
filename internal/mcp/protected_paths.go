@@ -113,6 +113,16 @@ func (e *PolicyEvaluator) foldProtectedPath(result MCPEvalResult, arguments map[
 			try(folded, true)
 		}
 	}
+	// Windows only: a path with no drive letter, on the current drive (#5061).
+	if driven, ok := currentDriveArguments(arguments, false); ok {
+		if slashed, ok := slashWindowsPathArguments(driven); ok {
+			driven = slashed
+		}
+		if folded, ok := foldPathArguments(driven); ok {
+			driven = folded
+		}
+		try(driven, true)
+	}
 	if !hit {
 		return result
 	}

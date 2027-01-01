@@ -56,6 +56,9 @@ const (
 	// of the data labels appends a line to: "prefetch" or "watchdog"
 	// (hookLabelReadSeen, #4814).
 	envTestHookReadLog = "AGENTSHIELD_TEST_HOOK_READ_LOG"
+	// envTestHookPanic names the point at which the hook panics
+	// (hookPanicPoint, #4334), or "analyzer:<name>": that analyzer panics.
+	envTestHookPanic = "AGENTSHIELD_TEST_HOOK_PANIC"
 )
 
 func pinTestHookBudget() {
@@ -67,6 +70,10 @@ func pinTestHookBudget() {
 		if d, err := time.ParseDuration(v); err == nil && d > 0 {
 			hookBudgetOverride = d
 		}
+	}
+	hookPanicPoint = os.Getenv(envTestHookPanic)
+	if name, ok := strings.CutPrefix(hookPanicPoint, "analyzer:"); ok {
+		hookEngineBuilt = func(e *policy.Engine) { crashAnalyzer(e, name) }
 	}
 	if v := os.Getenv(envTestHookSlow); v != "" {
 		hookSlowPoints = map[string]time.Duration{}
@@ -811,7 +818,7 @@ func TestHookBudgetSeams_ProductionBinaryIgnoresThem(t *testing.T) {
 	}
 	bin := buildAgentshield(t)
 	payload := claudeShaped(t, "PreToolUse", "Bash", routingCmd(routingDestructive()), nil)
-	seams := []string{envTestHookBudget + "=1ns", envTestHookSlow + "=evaluate=3s", envTestHookRace + "=1", envTestHookLabelLimit + "=1h"}
+	seams := []string{envTestHookBudget + "=1ns", envTestHookSlow + "=evaluate=3s", envTestHookRace + "=1", envTestHookLabelLimit + "=1h", envTestHookPanic + "=evaluate"}
 
 	home, configDir := newFailSafeHome(t, false, failSafePolicyGood)
 	if code, _, stderr := runHookChild(t, home, payload, seams[:2]...); code != 0 {
@@ -840,7 +847,7 @@ func TestHookBudgetSeams_ProductionBinaryIgnoresThem(t *testing.T) {
 // them in tests. The binary test above proves the behaviour for this build;
 // this keeps a later edit from adding a reader on another path.
 func TestHookBudgetSeams_OnlyTestsSetThem(t *testing.T) {
-	seamVars := map[string]bool{"hookBudgetOverride": true, "hookSlowPoints": true, "hookRaceGate": true, "activeBudget": true, "hookLabelReadLimit": true, "hookLabelReadSeen": true}
+	seamVars := map[string]bool{"hookBudgetOverride": true, "hookSlowPoints": true, "hookRaceGate": true, "activeBudget": true, "hookLabelReadLimit": true, "hookLabelReadSeen": true, "hookPanicPoint": true, "hookEngineBuilt": true}
 	envNames := []string{envTestHookBudget, envTestHookSlow, envTestHookRace, "AGENTSHIELD_TEST_HOOK"}
 	root := filepath.Join("..", "..")
 	assigns := map[string]int{}

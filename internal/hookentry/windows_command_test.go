@@ -619,7 +619,8 @@ func FuzzRecognisers_POSIXUnchanged(f *testing.F) {
 	}
 	const metachars = " \t\r\n\x00\"'`$%!^&|;,=()<>[]{}*?#@+:"
 	f.Fuzz(func(t *testing.T, s string) {
-		files := []HookFile{WindsurfHookFile, CursorHookFile, GeminiCLIHookFile, CodexHookFile, CopilotCLIHookFile}
+		// Not CursorHookFile: its entry is read by structure on every OS (#5184).
+		files := []HookFile{WindsurfHookFile, GeminiCLIHookFile, CodexHookFile, CopilotCLIHookFile}
 		always := func(string) bool { return true }
 		hook := map[string]interface{}{"type": "command", "command": s}
 		for _, goos := range []string{"linux", "darwin"} {

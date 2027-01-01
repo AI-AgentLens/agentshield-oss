@@ -68,6 +68,13 @@ func DryRun(on bool) ShellOption {
 	return func(e *policy.Engine) { e.SetDryRun(on) }
 }
 
+// FailClosed tells the engine that this host refuses a call it could not
+// evaluate (managed fail_closed): one crashed analyzer is then a failed
+// evaluation, whatever the others found (#4334).
+func FailClosed(on bool) ShellOption {
+	return func(e *policy.Engine) { e.SetCrashDecides(on) }
+}
+
 // configWarnings is where ShellEngine reports Policy.ConfigWarnings. A
 // variable so tests can capture it.
 var configWarnings io.Writer = os.Stderr

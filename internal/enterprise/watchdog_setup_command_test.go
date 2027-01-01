@@ -224,8 +224,12 @@ func TestWatchdog_SetupCommandOnlyInMetadataIsMissing(t *testing.T) {
 		writeHookFiles(t, home, tc.cmd, map[string]interface{}{"statusMessage": tc.extra})
 		got := hookChecks(t, configDir)
 		for _, name := range nonClaudeHookChecks {
-			if c := got[name]; c.Passed != tc.want {
-				t.Errorf("%s: %s passed = %v on %s, want %v: %s", tc.name, name, c.Passed, runtime.GOOS, tc.want, c.Message)
+			want := tc.want
+			if name == "hook-cursor" && tc.extra == ours {
+				want = false // read by structure on every OS (#5184)
+			}
+			if c := got[name]; c.Passed != want {
+				t.Errorf("%s: %s passed = %v on %s, want %v: %s", tc.name, name, c.Passed, runtime.GOOS, want, c.Message)
 			}
 		}
 	}

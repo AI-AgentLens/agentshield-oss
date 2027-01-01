@@ -33,13 +33,17 @@ func TestPythonChecks_ExcusedPerStatement_5515(t *testing.T) {
 		{"heredoc program", "echo a\npython3 - <<'PY'\nimport shutil\nshutil.rmtree('/etc')\nPY", rm, true},
 		{"target set in another statement", `D=/etc; echo a; python3 -c "import shutil; shutil.rmtree('$D')"`, rm, true},
 		{"fork bomb after echo", "echo a && " + bomb, fork, true},
+		{"substitution in an echo", "echo $(" + danger + ")", rm, true}, // a known gap until #5711
+		{"fork bomb in a message", `git commit -m "$(` + bomb + `)"`, fork, true},
+
+		{"program spelled as a path, in an echo", "echo \"Done: $(/usr/bin/" + danger + ")\"", rm, true},
+		{"program spelled as a path, after an echo", "echo a && /usr/bin/" + danger, rm, true},
+		{"program spelled as a path, fork bomb", "echo \"$(/usr/bin/" + bomb + ")\"", fork, true},
 
 		{"harmless target", "echo a && " + tmp, rm, false},
 		{"written to a file", "cat >> f.py <<'EOF'\n" + danger + "\nEOF\necho ok", rm, false},
 		{"commit message", `git commit -m "python3 -c 'shutil.rmtree(p)' no longer blocks /"; echo ok`, rm, false},
 		{"printed into notes", `printf '%s\n' "python3 -c 'import shutil; shutil.rmtree(/)'" >> notes.md; ls`, rm, false},
-		// Known gap: the program sits inside the echo's own statement.
-		{"substitution in an echo", "echo $(" + danger + ")", rm, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := engine.Evaluate(c.cmd, nil)

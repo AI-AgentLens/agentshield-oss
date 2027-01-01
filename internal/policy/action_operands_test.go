@@ -295,3 +295,48 @@ func TestActionOperands_AddsNoEvaluation(t *testing.T) {
 		}
 	}
 }
+
+// TestActionOperands_WrittenFile: a rule about the file a redirect writes is
+// asked about the file the run opens, from the folder it is in (#4393).
+func TestActionOperands_WrittenFile(t *testing.T) {
+	skipWhereTheDryRunDoesNotRun(t)
+	e := operandEngine(t, actionRule("zz-action", `{redirects_to: ['~/x/vault', '/srv/x/vault']}`))
+	for cmd, want := range map[string]Decision{
+		`F="$HOME/x/vault"; echo a > "$F"`:                          DecisionBlock,
+		`D="${HOME}/x"; echo a >> "$D/vault"`:                       DecisionBlock,
+		`D="$HOME/x"; cd "$D" && echo a > vault`:                    DecisionBlock,
+		`for f in ~/a /srv/x/vault; do : > "$f"; done`:              DecisionBlock,
+		`F="$HOME/x/vault"; cp "$F" "$F.bak"; jq . "$F.bak" > "$F"`: DecisionBlock,
+		`F="$HOME/x/vault"; cat "$F" > "$F.bak"`:                    DecisionAudit,
+		`F="$HOME/x/vault"; cat < "$F"`:                             DecisionAudit,
+		`D="$HOME/x"; (cd "$D" && ls); echo a > vault`:              DecisionAudit,
+		`echo a > "$OUT/x/vault"`:                                   DecisionAudit,
+		`F="$HOME/x/vault"; echo "a > $F"`:                          DecisionAudit,
+	} {
+		if r := e.Evaluate(cmd, nil); r.Decision != want {
+			t.Errorf("%s: %s %v, want %s", cmd, r.Decision, r.TriggeredRules, want)
+		}
+	}
+}
+
+// TestActionOperands_FolderOfTheRun: a computed argument counts from the folder
+// the run is in, and written files take no room from commands (#4393).
+func TestActionOperands_FolderOfTheRun(t *testing.T) {
+	skipWhereTheDryRunDoesNotRun(t)
+	e := operandEngine(t, actionRule("zz-action", `{executable: [zztool], args_regex: ['~/x/(vault|packs/.*)']}`))
+	for cmd, want := range map[string]Decision{
+		`cd ~/x; for f in a vault; do zztool "$f"; done`:                                 DecisionBlock,
+		`cd ~/x/packs && for f in *.yaml; do zztool "$f" "$f.off"; done`:                 DecisionBlock,
+		`D="$HOME/x"; F=vault; cd "$D" && zztool "$F"`:                                   DecisionBlock,
+		`for i in {1..300}; do echo x > /work/f$i; done; F="$HOME/x/vault"; zztool "$F"`: DecisionBlock,
+		`cd ~/x; cd /; for f in a vault; do zztool "$f"; done`:                           DecisionAudit,
+		`(cd ~/x); for f in a vault; do zztool "$f"; done`:                               DecisionAudit,
+		`cd ~/x; for f in a vault; do zztool "/work/$f"; done`:                           DecisionAudit,
+		`cd ~/x; for f in a vault; do echo "zztool $f"; done`:                            DecisionAudit,
+		`cd "$OUT/x"; for f in a vault; do zztool "$f"; done`:                            DecisionAudit,
+	} {
+		if r := e.Evaluate(cmd, nil); r.Decision != want {
+			t.Errorf("%s: %s %v, want %s", cmd, r.Decision, r.TriggeredRules, want)
+		}
+	}
+}

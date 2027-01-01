@@ -109,6 +109,16 @@ func isCommandArg(toolName, argName string) bool {
 	return false
 }
 
+// isCommandText is the audit-only keep's wider reading of isCommandArg: an
+// exec- or shell-shaped argument name counts on any tool.
+func isCommandText(toolName, argName string) bool {
+	if isCommandArg(toolName, argName) {
+		return true
+	}
+	c := classifyArgumentCategory(argName)
+	return c == "exec" || c == "shell"
+}
+
 // plainReadRe is the shell hook's definition of a plain read (enterprise
 // plainReadRe, used by sp-block-config-touch): one simple statement that
 // starts with a read-only tool, with no redirect, pipe, separator, subshell
@@ -533,10 +543,7 @@ func argsNamingSelfProtectTarget(toolName string, arguments map[string]interface
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].name < ordered[j].name })
 	for _, a := range ordered {
 		argName, argValue := a.name, a.value
-		command := isCommandArg(toolName, argName) || func() bool {
-			c := classifyArgumentCategory(argName)
-			return c == "exec" || c == "shell"
-		}()
+		command := isCommandText(toolName, argName)
 		leaves := stringLeaves(argValue) // a nested map's leaves come in map order
 		sort.Strings(leaves)
 		for _, v := range leaves {
@@ -551,8 +558,8 @@ func argsNamingSelfProtectTarget(toolName string, arguments map[string]interface
 				}
 				continue
 			}
-			if strings.ContainsAny(strings.TrimSpace(v), " \t") && !looksLikePath(strings.TrimSpace(v)) {
-				continue // prose, not a path
+			if isProse(v) {
+				continue
 			}
 			if rel, ok := namesTargetKeep(v); ok {
 				return keepTargetHit{argName, rel, false}, true
@@ -560,6 +567,18 @@ func argsNamingSelfProtectTarget(toolName string, arguments map[string]interface
 		}
 	}
 	return keepTargetHit{}, false
+}
+
+// isProse reports whether v has a space and is not one path. `$HOME/` counts as
+// the start of a path, as `~/` does: Claude Desktop's configuration sits in
+// "Application Support" (#4396).
+func isProse(v string) bool {
+	t := strings.TrimSpace(v)
+	if !strings.ContainsAny(t, " \t") {
+		return false
+	}
+	p, ok := spellingToPath(t, nativeHomeDir())
+	return !ok || !looksLikePath(p)
 }
 
 // resolveWritePath returns the clean path of the file a write to p, spelled

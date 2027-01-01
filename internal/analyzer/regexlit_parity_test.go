@@ -54,7 +54,7 @@ type regexLitProbeRule struct {
 }
 
 // actionPatterns returns the regexps an action: value compiles to: every
-// args_regex and args_at pattern, as a whole-word pattern.
+// args_regex, redirects_to and args_at pattern, as a whole-word pattern.
 func actionPatterns(n *yaml.Node) []string {
 	var out []string
 	if n.Kind != yaml.MappingNode {
@@ -66,7 +66,7 @@ func actionPatterns(n *yaml.Node) []string {
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		value, step := n.Content[i+1], 0
 		switch n.Content[i].Value {
-		case "args_regex":
+		case "args_regex", "redirects_to":
 			step = 1
 		case "args_at":
 			step = 2 // position, pattern
@@ -74,7 +74,11 @@ func actionPatterns(n *yaml.Node) []string {
 			continue
 		}
 		for j := step - 1; j < len(value.Content); j += step {
-			out = append(out, analyzer.WholeWordPattern(value.Content[j].Value))
+			pattern := value.Content[j]
+			if pattern.Kind == yaml.AliasNode {
+				pattern = pattern.Alias
+			}
+			out = append(out, analyzer.WholeWordPattern(pattern.Value))
 		}
 	}
 	return out

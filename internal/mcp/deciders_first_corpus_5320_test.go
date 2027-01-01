@@ -149,19 +149,19 @@ func TestEveryToolCallBlockLeadsWithItsDeciders_5320(t *testing.T) {
 // knownDeciderNodeGaps5320 counts, per proxy scanner, the BLOCKs in the
 // default sample (one row in 16, by id hash) whose deciders put no taxonomy
 // node on the record, so the record's first node belongs to a rule that only
-// recorded. The scanners record their label, a sentinel rule id and finding
-// ids, but not the sentinel's node, and most content findings carry none;
-// fixing that adds nodes, it is not an order fix (#5320 follow-up). The
-// ceiling may only fall. Measured 2026-12-10 with the premium packs; the
-// local path-traversal, config-guard and symlink rows above count one each.
-// Over the whole corpus the proxies had 104 such BLOCKs: 84 content scan, 10
+// recorded. A scanner with a sentinel rule records that rule's node, and the
+// content scan and the config guard the node of each finding (#5328). The gaps
+// left are their findings without a node (finding_nodes.go says why each has
+// none) and the local path-traversal and symlink rows, whose policy has no
+// sentinel. The ceiling may only fall. Measured 2027-01-01 with the premium
+// packs; the local path-traversal and symlink rows above count one each.
+// Before #5328 the proxies had 104 such BLOCKs over the whole corpus: 84 content scan, 10
 // config guard, 5 value injection, 3 scheme hijack, 2 chat template.
 var knownDeciderNodeGaps5320 = map[string]int{
-	// A content finding with no node of its own. The second is a Write of a key
-	// on a proxy: the file-write rule only records since ADR-049, and its node
-	// names what happened.
-	"argument-content-scan":          2,
-	configGuardRuleID:                3,
+	// A Write of a key on a proxy: the file-write rule only records since
+	// ADR-049, and its node names what happened (secretHasItsOwnNode).
+	"argument-content-scan":          1,
+	configGuardRuleID:                2,
 	"filesystem-path-traversal-scan": 1,
 	"filesystem-symlink-escape-scan": 1, // the local mixed row: a read_file rider with a node
 }

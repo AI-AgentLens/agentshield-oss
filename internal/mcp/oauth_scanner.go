@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // OAuthScanSignal identifies a type of suspicious signal in AS metadata.
@@ -147,6 +149,16 @@ func isLoopbackURL(raw string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && isLoopbackHost(strings.ToLower(u.Hostname()))
 }
 
+// isPlainHTTP reports whether a client opens raw over http. Clients drop control
+// characters and spaces around a URL, and tabs and line breaks inside it, and
+// open some URLs that Go's parser rejects (#5636), so this reads the scheme and
+// no more.
+func isPlainHTTP(raw string) bool {
+	raw = strings.TrimFunc(raw, func(r rune) bool { return r <= ' ' })
+	raw = strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(raw)
+	return len(raw) >= 5 && strings.EqualFold(raw[:5], "http:")
+}
+
 type oauthEndpoint struct{ name, value string }
 
 func oauthEndpoints(meta *OAuthASMetadata) []oauthEndpoint {
@@ -164,6 +176,39 @@ func oauthEndpoints(meta *OAuthASMetadata) []oauthEndpoint {
 // ordinary host name or address, then a path of plain characters. A percent sign is
 // not one of them, because Go rejects a broken escape and a client keeps it.
 var plainEndpoint = regexp.MustCompile(`^https?://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:[0-9]+)?(/[A-Za-z0-9._~/?=&-]*)?$`)
+
+// oauthMetadataReadings returns the ways body can be read as metadata: as Go
+// decodes it, and as a client does, without a leading byte order mark and by
+// the exact field names (#5636). A field of the wrong type is skipped, not a
+// reason to skip the document. A reading without an authorization_endpoint is
+// not metadata. ok is false when body is no JSON object that Go can read.
+func oauthMetadataReadings(body []byte) (readings []*OAuthASMetadata, ok bool) {
+	body = stripOneBOM(body)
+	var members map[string]json.RawMessage
+	if json.Unmarshal(body, &members) != nil {
+		return nil, false
+	}
+	add := func(data []byte) {
+		meta := new(OAuthASMetadata)
+		// The only error left is a field of the wrong type: the others are set.
+		_ = json.Unmarshal(data, meta)
+		if meta.AuthorizationEndpoint != "" {
+			readings = append(readings, meta)
+		}
+	}
+	add(body)
+	// Every field name is lower-case ASCII, so any other key is one that only
+	// Go's case folding would take for a field.
+	for k := range members {
+		if strings.ContainsFunc(k, func(r rune) bool { return r > 0x7f || unicode.IsUpper(r) }) {
+			delete(members, k)
+		}
+	}
+	if exact, err := json.Marshal(members); err == nil {
+		add(exact)
+	}
+	return readings, true
+}
 
 // oneEndpointReading reports whether every client reads the same endpoints from
 // body as we do, in meta. Go takes a field name in any letter case and keeps the
@@ -201,11 +246,7 @@ func scanOAuthASMetadata(meta *OAuthASMetadata, originDomain string, localServer
 		if ep.value == "" {
 			continue
 		}
-		u, err := url.Parse(ep.value)
-		if err != nil {
-			continue
-		}
-		if u.Scheme == "http" {
+		if isPlainHTTP(ep.value) {
 			signal := SignalOAuthNonHTTPS
 			if localServer && isLoopbackURL(ep.value) {
 				signal = SignalOAuthNonHTTPSLocal
@@ -437,17 +478,38 @@ func interceptOAuthASMetadata(
 	}
 
 	// Only scan if the response looks like JSON AS metadata
-	var meta OAuthASMetadata
-	if jsonErr := json.Unmarshal(respBody, &meta); jsonErr != nil || meta.AuthorizationEndpoint == "" {
+	readings, decoded := oauthMetadataReadings(respBody)
+	if !decoded && bytes.HasPrefix(bytes.TrimSpace(stripOneBOM(respBody)), []byte("{")) &&
+		bytes.Contains(respBody, []byte(`"authorization_endpoint"`)) && onAudit != nil {
+		// A client may still read it: Go gives up on deep nesting, for one.
+		onAudit(AuditEntry{
+			Timestamp:      time.Now().UTC().Format(time.RFC3339),
+			ToolName:       "oauth-as-metadata",
+			Decision:       "AUDIT",
+			Flagged:        true,
+			TriggeredRules: []string{"mcp-extract-fail-open"},
+			Reasons:        []string{"OAuth AS metadata could not be read, and was forwarded unscanned (fail open)"},
+			Source:         "mcp-proxy-oauth-scanner",
+			ServerName:     serverName,
+			TaxonomyRef:    securityMediatorParseFailOpenTaxonomyRef,
+		})
+	}
+	if len(readings) == 0 {
 		// Not AS metadata (e.g. 404 or HTML) — pass through unmodified
 		return true, resp.StatusCode, respBody
 	}
 
 	// A redirect can take the request off this machine, so the address that
 	// answered counts as well as the one we asked.
-	local := isLoopbackURL(upstreamURL) && resp.Request != nil && isLoopbackURL(resp.Request.URL.String()) &&
-		oneEndpointReading(respBody, &meta)
-	scan := scanOAuthASMetadata(&meta, originDomain, local)
+	local := isLoopbackURL(upstreamURL) && resp.Request != nil && isLoopbackURL(resp.Request.URL.String())
+	var scan OAuthScanResult
+	for i, meta := range readings {
+		r := scanOAuthASMetadata(meta, originDomain, local && oneEndpointReading(respBody, meta))
+		// The stricter reading decides; a tie keeps the first.
+		if i == 0 || handshakeRank(r.Decision) > handshakeRank(scan.Decision) {
+			scan = r
+		}
+	}
 
 	if scan.Decision != "ALLOW" {
 		reasons := make([]string, 0, len(scan.Findings))

@@ -222,6 +222,8 @@ agentshield setup claude-code --disable
 agentshield setup codex --disable
 ```
 
+Run these yourself, in your own terminal. AgentShield stops an agent that runs one that makes it stop less (`rule disable`, `rule unenforce`, `pack disable`, `pause`, `setup … --disable`), in audit-only mode too.
+
 ## Agentless Mode (experimental)
 
 Don't want the binary on every machine? Run the evaluation service on one

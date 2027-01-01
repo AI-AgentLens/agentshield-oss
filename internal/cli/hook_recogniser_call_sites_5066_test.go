@@ -128,6 +128,7 @@ func TestHookRecognisers_EveryCallSiteAcceptsSetupsCommand_5066(t *testing.T) {
 		reporter bool
 		// substring: main judged the whole file by the "agentshield hook"
 		// substring, so off Windows a copy anywhere in it still counts.
+		// Cursor's file is read by structure since #5184.
 		substring bool
 		// recognised feeds cmd to the call site, with extra keys beside it
 		// in the hook object, and reports whether it took the command for
@@ -162,7 +163,7 @@ func TestHookRecognisers_EveryCallSiteAcceptsSetupsCommand_5066(t *testing.T) {
 		{"setup windsurf --disable (disableHook)", false, true, func(t *testing.T, cmd string, extra map[string]interface{}) bool {
 			return disable(t, windsurfFile(cmd, extra), windsurfPath, setupWindsurfCommand, setupWindsurfCmd)
 		}},
-		{"setup cursor --disable (disableHook)", false, true, func(t *testing.T, cmd string, extra map[string]interface{}) bool {
+		{"setup cursor --disable (disableHook)", false, false, func(t *testing.T, cmd string, extra map[string]interface{}) bool {
 			return disable(t, cursorFile(cmd, extra), cursorPath, setupCursorCommand, setupCursorCmd)
 		}},
 		{"setup windsurf, already configured", false, true, func(t *testing.T, cmd string, extra map[string]interface{}) bool {
@@ -175,7 +176,7 @@ func TestHookRecognisers_EveryCallSiteAcceptsSetupsCommand_5066(t *testing.T) {
 			})
 			return strings.Contains(out, "Cascade Hook already configured")
 		}},
-		{"setup cursor, already configured", false, true, func(t *testing.T, cmd string, extra map[string]interface{}) bool {
+		{"setup cursor, already configured", false, false, func(t *testing.T, cmd string, extra map[string]interface{}) bool {
 			writeJSON(t, cursorPath, cursorFile(cmd, extra))
 			disableFlag = false
 			out := captureStdout(t, func() {
@@ -188,7 +189,7 @@ func TestHookRecognisers_EveryCallSiteAcceptsSetupsCommand_5066(t *testing.T) {
 		{"status, Windsurf (checkShellHook)", true, true, func(t *testing.T, cmd string, extra map[string]interface{}) bool {
 			return status(t, windsurfFile(cmd, extra), windsurfPath, "Windsurf")
 		}},
-		{"status, Cursor (checkShellHook)", true, true, func(t *testing.T, cmd string, extra map[string]interface{}) bool {
+		{"status, Cursor (checkCursorHook)", true, false, func(t *testing.T, cmd string, extra map[string]interface{}) bool {
 			return status(t, cursorFile(cmd, extra), cursorPath, "Cursor")
 		}},
 	}

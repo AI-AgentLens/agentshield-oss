@@ -41,6 +41,7 @@ import (
 //   - a command past the chain bound (#4778) on a managed host without
 //     fail_closed → BLOCK, rule id enterprise-chain-too-long (Gary,
 //     2026-11-04: past the bound every managed host BLOCKs);
+//   - a panic during evaluation (#4334) → the same as any other failure;
 //   - otherwise → the fail-safe default, AUDIT (the command runs), with a
 //     flagged event carrying the error so the failure is visible in the audit
 //     log and on the SaaS — never a silent allow.
@@ -51,7 +52,7 @@ import (
 const (
 	// failClosedRuleID is the sentinel rule id on a BLOCK produced by the
 	// boundary under managed fail_closed.
-	failClosedRuleID = "enterprise-fail-closed"
+	failClosedRuleID = enterprise.FailClosedRuleID
 	// evalErrorRuleID is the sentinel rule id on the AUDIT produced by the
 	// boundary outside managed fail_closed.
 	evalErrorRuleID = "agentshield-eval-error"
@@ -243,6 +244,16 @@ func withheldCause(err error) string {
 	return "(cause withheld)"
 }
 
+// panicFailure is a recovered panic as the error of a failed evaluation
+// (#4334).
+func panicFailure(p any) error {
+	var crashed *analyzer.PanicError
+	if err, ok := p.(error); ok && errors.As(err, &crashed) {
+		return crashed
+	}
+	return fmt.Errorf("the evaluation panicked: %v", p)
+}
+
 // failClosedEnabled reports whether managed fail-closed mode is on. It
 // prefers the loaded config (one definition of "managed" — see
 // internal/policy/remediation) and falls back to reading managed.json
@@ -411,7 +422,7 @@ func failSafeReading(f evalFailure, cmdStr, cwd, source, sessionID string) (*pol
 }
 
 // failSafeToolCallReading is failSafeReading for a call only MCP policy
-// reads (the hook's decision budget is its one caller): the same decision,
+// reads (the hook's decision budget, and a crash in readToolCall): the same decision,
 // recorded as the tool-call event auditMCPCall writes for that call, with the
 // error on it, and emitted as the MCP path emits a decision. Like that event
 // it is not scrubbed of data labels: the hook's MCP path reads none (#4448's

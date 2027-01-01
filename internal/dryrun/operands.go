@@ -2,6 +2,7 @@ package dryrun
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -40,6 +41,9 @@ const (
 	MaxOperandCommands = 256
 	// MaxOperandBytes is their size in all.
 	MaxOperandBytes = 64 << 10
+	// MaxWrittenFiles is the number of written files one run returns besides,
+	// so that a script that writes many hides no command.
+	MaxWrittenFiles = 256
 )
 
 // unknownWord is how a command line spells what the run cannot know. A pattern
@@ -52,6 +56,8 @@ type operandLog struct {
 	lines []string
 	seen  map[string]bool
 	bytes int
+	files int    // the written files among lines, which bytes does not count
+	dir   string // the folder the run starts in
 	// unset are the variables the command reads that count as Unknown while
 	// nothing sets them.
 	unset map[string]bool
@@ -63,7 +69,8 @@ type operandLog struct {
 // commands whose arguments it computed, each as a command line with its words
 // quoted, in the order they would start. A command whose words are all literal
 // is left out, because the caller has read it as written, and so is one whose
-// program is named at run time. stop is why the run ended
+// program is named at run time. One that starts in another folder than dir has
+// the `cd` before it. stop is why the run ended
 // early, "" when it did not. It never panics.
 func Operands(script, dir string) (lines []string, stop string) {
 	log := &operandLog{seen: map[string]bool{}, unset: map[string]bool{}, defaulted: map[string]bool{}}
@@ -72,8 +79,8 @@ func Operands(script, dir string) (lines []string, stop string) {
 }
 
 // recordOperands records args, a program the run would start or a builtin it
-// calls, when the call at pos names it literally and computes another word.
-func (s *session) recordOperands(args []string, at syntax.Pos, pos *positions) {
+// calls in dir, when the call at pos names it literally and computes another word.
+func (s *session) recordOperands(args []string, dir string, at syntax.Pos, pos *positions) {
 	// A name from data the run cannot know, or one that holds a space or a
 	// control character, names no program a rule can name.
 	if len(args) < 2 || args[0] == "" || !writable(args[:1]) || strings.Contains(args[0], "=") {
@@ -89,14 +96,60 @@ func (s *session) recordOperands(args []string, at syntax.Pos, pos *positions) {
 		}
 	}
 	line := commandLine(args)
+	if dir != s.operands.dir && args[0] != "cd" && !strings.Contains(dir, Unknown) {
+		line = "cd " + commandWord(fromHome(dir)) + " && " + line
+	}
+	s.record(line, false)
+}
+
+// fromHome is path from the home folder where it goes through it: $HOME is `~`
+// in this run (Env), so a folder reached through it reads /cwd/~/x.
+func fromHome(path string) string {
+	if i := strings.LastIndex(path+"/", "/~/"); i >= 0 {
+		return path[i+1:]
+	}
+	return path
+}
+
+// recordWritten records a redirect that writes path from dir, as a line of its
+// own (`> FILE`). The parser gives the target as written, so `> "$F"` names no
+// file, and nor does `> f` after `cd "$D"`. The path is the one the shell would
+// open, and as given when it starts with a value the run cannot know.
+func (s *session) recordWritten(dir, path string) {
+	if s.operands == nil {
+		return
+	}
+	path = strings.Trim(path, " \t\n")
+	if !strings.HasPrefix(path, "~/") && !strings.HasPrefix(path, Unknown) && !filepath.IsAbs(path) && filepath.IsAbs(dir) {
+		path = filepath.Join(dir, path)
+	}
+	if path != "" && len(path) <= maxWrittenPath {
+		s.record("> "+commandWord(fromHome(path)), true)
+	}
+}
+
+// maxWrittenPath is past any path a system opens (PATH_MAX on Linux).
+const maxWrittenPath = 4096
+
+// record adds line, a command or a written file, to what the run returns.
+func (s *session) record(line string, file bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o := s.operands
-	if s.closed || s.stop != "" || o.seen[line] || len(o.lines) >= MaxOperandCommands || o.bytes+len(line) > MaxOperandBytes {
+	switch {
+	case s.closed || s.stop != "" || o.seen[line]:
+		return
+	case file && o.files >= MaxWrittenFiles:
+		return
+	case !file && (len(o.lines)-o.files >= MaxOperandCommands || o.bytes+len(line) > MaxOperandBytes):
 		return
 	}
 	o.seen[line] = true
-	o.bytes += len(line)
+	if file {
+		o.files++
+	} else {
+		o.bytes += len(line)
+	}
 	o.lines = append(o.lines, line)
 }
 
@@ -138,8 +191,6 @@ func commandLine(args []string) string {
 		switch {
 		case a == "-" || a == "--" || a == "~":
 			words[i] = a
-		case strings.HasPrefix(a, "~/"):
-			words[i] = "~/" + quoteRest(a[2:])
 		case i > 0 && strings.HasPrefix(a, "--"):
 			if name, value, ok := strings.Cut(a[2:], "="); ok {
 				words[i] = "--" + quoteRest(name) + "=" + quoteRest(value)
@@ -154,10 +205,18 @@ func commandLine(args []string) string {
 			}
 			words[i] = a[:n] + quoteRest(a[n:])
 		default:
-			words[i] = quoteWord(a)
+			words[i] = commandWord(a)
 		}
 	}
 	return strings.Join(words, " ")
+}
+
+// commandWord is a as a quoted word that keeps the home folder's `~`.
+func commandWord(a string) string {
+	if strings.HasPrefix(a, "~/") {
+		return "~/" + quoteRest(a[2:])
+	}
+	return quoteWord(a)
 }
 
 // quoteRest is quoteWord for the end of a word: nothing for an empty one.

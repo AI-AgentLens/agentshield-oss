@@ -53,11 +53,11 @@ type MessageHandler struct {
 
 	// Mode is the enforcement mode (#1952). In "audit-only" a tools/call that
 	// enforce mode would block is forwarded and recorded as AUDIT with
-	// OriginalDecision BLOCK, as the hook does for the same call (#4337). The
-	// config guard keeps blocking in either mode: it is the proxy's
-	// self-protection. Every other message type, and the server-to-client
-	// filters (tools/list hiding, response scanning), are unaffected. ""
-	// means enforce. The Evaluator stays in enforce mode, so every decision
+	// OriginalDecision BLOCK, as the hook does for the same call (#4337). A
+	// call that may change AgentShield's configuration or an agent's hook or
+	// MCP configuration file blocks in either mode (#4396). Every other
+	// message type, and the server-to-client filters (tools/list hiding,
+	// response scanning), are unaffected. "" means enforce. The Evaluator stays in enforce mode, so every decision
 	// below is computed as enforce would compute it, and audit-only is
 	// applied once, at the end of HandleToolCall.
 	Mode string
@@ -79,7 +79,8 @@ func (h *MessageHandler) managedHost() bool {
 // configGuard is the proxy's self-protection check for a tools/call: the
 // config guard (spelling-proof for AgentShield's own directory) and, on a
 // managed host, the shell's self-protection rules over command-text
-// arguments. It blocks in every mode.
+// arguments. In audit-only mode only its self-protection part stands
+// (keepsSelfProtectionBlock).
 func (h *MessageHandler) configGuard(toolName string, arguments map[string]interface{}) ConfigGuardResult {
 	result := h.configGuardFindings(toolName, arguments)
 	// Its reasons lead the record of a BLOCK it raises: in an order that does
@@ -91,16 +92,26 @@ func (h *MessageHandler) configGuard(toolName string, arguments map[string]inter
 // configGuardFindings is configGuard's reading, in the order it finds them.
 func (h *MessageHandler) configGuardFindings(toolName string, arguments map[string]interface{}) ConfigGuardResult {
 	result := CheckConfigGuard(toolName, arguments)
+	result.Findings = append(result.Findings, h.managedCommandFindings(toolName, arguments)...)
+	result.Blocked = len(result.Findings) > 0
+	return result
+}
+
+// managedCommandFindings is the managed host's half of configGuardFindings:
+// the shell's self-protection rules over command-text arguments. It is empty
+// on an unmanaged host.
+func (h *MessageHandler) managedCommandFindings(toolName string, arguments map[string]interface{}) []ConfigGuardFinding {
 	if h.SelfProtectCommand == nil || !h.managedHost() {
-		return result
+		return nil
 	}
+	var findings []ConfigGuardFinding
 	for argName, argValue := range arguments {
 		if !isCommandArg(toolName, argName) {
 			continue
 		}
 		for _, v := range stringLeaves(argValue) {
 			if id, ok := h.SelfProtectCommand(v); ok {
-				result.Findings = append(result.Findings, ConfigGuardFinding{
+				findings = append(findings, ConfigGuardFinding{
 					Path:     v,
 					Pattern:  id,
 					Category: "agentshield-self-protect",
@@ -111,8 +122,7 @@ func (h *MessageHandler) configGuardFindings(toolName string, arguments map[stri
 			}
 		}
 	}
-	result.Blocked = len(result.Findings) > 0
-	return result
+	return findings
 }
 
 // auditOnly reports whether tools/call BLOCKs are recorded instead of
@@ -140,18 +150,12 @@ func (h *MessageHandler) holdForAuditOnly(held *[]MCPEvalResult, r MCPEvalResult
 // would have blocked the call before it was evaluated; their findings lead
 // the record, because enforce mode would have reported them first. A BLOCK
 // becomes AUDIT with OriginalDecision BLOCK unless self-protection blocks the
-// call, which it does in either mode: the guard (configGuard), a
-// self-protection rule among the rules that decided the BLOCK (#4337 review
-// B1: the premium rules guard spellings the guard alone missed, and the OSS
-// build has only the guard), or a call that names AgentShield's config or an
-// agent hook file in any spelling (argsNameSelfProtectTarget, review pass 2).
-// The last two are PolicyEvaluator.KeepsSelfProtectionBlock, which the other
-// surfaces share (ApplyModeKeepingSelfProtection).
-// The last only keeps a BLOCK enforce mode already made, so it reads broadly:
-// any path-shaped value, command words, and a relative path by its tail. guardBlocked says whether the guard already
-// blocked in the scan chain; when an earlier scanner blocked first the guard
-// has not run, so it runs here. REQUIRE_APPROVAL is recorded the same way, as the evaluator's
-// own downgrade does. In enforce mode the verdict is returned unchanged.
+// call, which it does in either mode (keepsSelfProtectionBlock). It only keeps
+// a BLOCK enforce mode already made. guardBlocked says whether the config
+// guard already blocked in the scan chain; when an earlier scanner blocked
+// first the guard has not run, so it runs here, for the kept call's record.
+// REQUIRE_APPROVAL is recorded the same way, as the evaluator's own downgrade
+// does. In enforce mode the verdict is returned unchanged.
 func (h *MessageHandler) applyToolCallMode(result MCPEvalResult, held []MCPEvalResult, guardBlocked bool, toolName string, arguments map[string]interface{}) MCPEvalResult {
 	if !h.auditOnly() {
 		return result
@@ -184,33 +188,14 @@ func (h *MessageHandler) applyToolCallMode(result MCPEvalResult, held []MCPEvalR
 		result.Decision = policy.DecisionBlock
 		result.TriggeredRules = append(rules, result.TriggeredRules...)
 		result.Reasons = append(reasons, result.Reasons...)
-		result.TaxonomyRefs = append(taxonomy, result.TaxonomyRefs...)
+		// One list, so the composites' nodes lead as their rules do: a node the
+		// call's own verdict put in TaxonomyRef would be read before them.
+		result.TaxonomyRef, result.TaxonomyRefs = "", append(taxonomy, result.AllTaxonomyRefs()...)
 	}
 	switch result.Decision {
 	case policy.DecisionBlock:
-		if !guardBlocked {
-			if g := h.configGuard(toolName, arguments); g.Blocked {
-				// The guard is why this call still blocks, so it leads:
-				// the block response carries Reasons[0].
-				guardBlocked = true
-				reasons := make([]string, 0, len(g.Findings)+len(result.Reasons))
-				for _, f := range g.Findings {
-					reasons = append(reasons, "["+f.Category+"] "+f.Reason+" (path: "+f.Path+")")
-				}
-				result.TriggeredRules = append([]string{"config-file-guard"}, result.TriggeredRules...)
-				result.Reasons = append(reasons, result.Reasons...)
-			}
-		}
-		if guardBlocked {
-			return result
-		}
-		// Kept without the guard: when the record names no self-protection
-		// rule, it leads with why the BLOCK stands (#5095), as on the other
-		// surfaces (ApplyModeKeepingSelfProtection). The decision is
-		// KeepsSelfProtectionBlock's, unchanged.
-		if keep, why := h.Evaluator.keepsSelfProtectionBlock(toolName, arguments, result.TriggeredRules); keep {
-			result.TriggeredRules, result.Reasons, _ = policy.LeadKeptRecord(result.TriggeredRules, result.Reasons, why)
-			return result
+		if h.keepsSelfProtectionBlock(toolName, arguments, result.TriggeredRules) {
+			return h.keptBlockRecord(result, guardBlocked, toolName, arguments)
 		}
 		// The policy's enforce_rules (#5302): a BLOCK a listed rule decided
 		// stands, with the marker after its rules, as on every surface. A
@@ -229,6 +214,37 @@ func (h *MessageHandler) applyToolCallMode(result MCPEvalResult, held []MCPEvalR
 		result.OriginalDecision = result.Decision
 		result.Decision = policy.DecisionAudit
 	}
+	return result
+}
+
+// keepsSelfProtectionBlock is the proxies' audit-only keep: a managed host's
+// self-protection rule matches the call's command text, or
+// PolicyEvaluator.KeepsSelfProtectionBlock holds.
+func (h *MessageHandler) keepsSelfProtectionBlock(toolName string, arguments map[string]interface{}, rules []string) bool {
+	return len(h.managedCommandFindings(toolName, arguments)) > 0 || h.Evaluator.KeepsSelfProtectionBlock(toolName, arguments, rules)
+}
+
+// keptBlockRecord is the record of a BLOCK the keep kept. The guard leads when
+// it blocks the call too, because the block response carries Reasons[0].
+// Otherwise, when the record names no self-protection rule, it leads with why
+// the BLOCK stands (#5095), as on the other surfaces
+// (ApplyModeKeepingSelfProtection).
+func (h *MessageHandler) keptBlockRecord(result MCPEvalResult, guardBlocked bool, toolName string, arguments map[string]interface{}) MCPEvalResult {
+	if guardBlocked {
+		return result
+	}
+	if g := h.configGuard(toolName, arguments); g.Blocked {
+		reasons := make([]string, 0, len(g.Findings)+len(result.Reasons))
+		for _, f := range g.Findings {
+			reasons = append(reasons, "["+f.Category+"] "+f.Reason+" (path: "+f.Path+")")
+		}
+		result.TriggeredRules = append([]string{configGuardRuleID}, result.TriggeredRules...)
+		result.Reasons = append(reasons, result.Reasons...)
+		citeFindings(&result, g.Findings, func(f ConfigGuardFinding) string { return f.TaxonomyRef })
+		return result
+	}
+	why := h.Evaluator.keptReason(toolName, arguments, result.TriggeredRules)
+	result.TriggeredRules, result.Reasons, _ = policy.LeadKeptRecord(result.TriggeredRules, result.Reasons, why)
 	return result
 }
 
@@ -706,10 +722,8 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 			for _, f := range contentResult.Findings {
 				result.TriggeredRules = append(result.TriggeredRules, "content:"+string(f.Signal))
 				result.Reasons = append(result.Reasons, string(f.Signal)+": "+f.Detail+" (arg: "+f.ArgName+")")
-				if result.TaxonomyRef == "" && f.TaxonomyRef != "" {
-					result.TaxonomyRef = f.TaxonomyRef
-				}
 			}
+			citeFindings(&result, contentResult.Findings, func(f ContentFinding) string { return f.TaxonomyRef })
 			result.decideAppended()
 			_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] BLOCKED by content scan: %s (%d signals)\n",
 				params.Name, len(contentResult.Findings))
@@ -733,9 +747,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 			orderFindings(ptResult.Findings, nil, func(f PathTraversalFinding) string { return f.ArgName })
 			result.markBlock()
 			result.TriggeredRules = append(result.TriggeredRules, "filesystem-path-traversal-scan")
-			if sent := h.Evaluator.LookupSentinel("mcp-filesystem-path-traversal"); sent != nil {
-				result.TriggeredRules = append(result.TriggeredRules, sent.ID)
-			}
+			result.citeDecider(h.Evaluator.LookupSentinel("mcp-filesystem-path-traversal"))
 			for _, f := range ptResult.Findings {
 				result.TriggeredRules = append(result.TriggeredRules, "path-traversal:"+f.ArgName)
 				result.Reasons = append(result.Reasons, "path_traversal: "+f.Detail+" (arg: "+f.ArgName+")")
@@ -763,9 +775,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 			orderFindings(shResult.Findings, nil, func(f SchemeHijackFinding) string { return f.ArgName })
 			result.markBlock()
 			result.TriggeredRules = append(result.TriggeredRules, "filesystem-scheme-hijack-scan")
-			if sent := h.Evaluator.LookupSentinel("mcp-filesystem-scheme-hijack"); sent != nil {
-				result.TriggeredRules = append(result.TriggeredRules, sent.ID)
-			}
+			result.citeDecider(h.Evaluator.LookupSentinel("mcp-filesystem-scheme-hijack"))
 			for _, f := range shResult.Findings {
 				result.TriggeredRules = append(result.TriggeredRules, "scheme-hijack:"+f.ArgName)
 				result.Reasons = append(result.Reasons, "scheme_hijack: filesystem tool argument "+f.ArgName+" carries remote URL scheme "+f.Scheme+":// — coerces an outbound request (SSRF/remote fetch)")
@@ -798,9 +808,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 		if symlinkResult.Blocked {
 			result.markBlock()
 			result.TriggeredRules = append(result.TriggeredRules, "filesystem-symlink-escape-scan")
-			if sent := h.Evaluator.LookupSentinel("mcp-filesystem-symlink-escape"); sent != nil {
-				result.TriggeredRules = append(result.TriggeredRules, sent.ID)
-			}
+			result.citeDecider(h.Evaluator.LookupSentinel("mcp-filesystem-symlink-escape"))
 			// A link to a credential file decides; one to a system directory
 			// only records, after what was on the record before (#5320).
 			for _, f := range symlinkResult.Findings {
@@ -822,9 +830,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 		} else if symlinkResult.Audited && result.Decision != "AUDIT" {
 			result.Decision = "AUDIT"
 			result.TriggeredRules = append(result.TriggeredRules, "filesystem-symlink-escape-scan")
-			if sent := h.Evaluator.LookupSentinel("mcp-filesystem-symlink-escape"); sent != nil {
-				result.TriggeredRules = append(result.TriggeredRules, sent.ID)
-			}
+			result.citeRecorder(h.Evaluator.LookupSentinel("mcp-filesystem-symlink-escape"))
 			for _, f := range symlinkResult.Findings {
 				recordSymlink(f)
 			}
@@ -845,9 +851,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 			orderFindings(coherenceResult.Findings, nil, func(f CoherenceFinding) string { return f.ArgName })
 			result.markBlock()
 			result.TriggeredRules = append(result.TriggeredRules, "argument-coherence-scan")
-			if sent := h.Evaluator.LookupSentinel("mcp-argument-coherence"); sent != nil {
-				result.TriggeredRules = append(result.TriggeredRules, sent.ID)
-			}
+			result.citeDecider(h.Evaluator.LookupSentinel("mcp-argument-coherence"))
 			for _, f := range coherenceResult.Findings {
 				result.TriggeredRules = append(result.TriggeredRules, "coherence:"+string(f.Signal))
 				result.Reasons = append(result.Reasons, string(f.Signal)+": "+f.Detail)
@@ -873,9 +877,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 			orderFindings(annCoherenceResult.Findings, nil, func(f CoherenceFinding) string { return f.ArgName })
 			result.markBlock()
 			result.TriggeredRules = append(result.TriggeredRules, "annotation-argument-coherence-scan")
-			if sent := h.Evaluator.LookupSentinel("mcp-annotation-argument-coherence"); sent != nil {
-				result.TriggeredRules = append(result.TriggeredRules, sent.ID)
-			}
+			result.citeDecider(h.Evaluator.LookupSentinel("mcp-annotation-argument-coherence"))
 			for _, f := range annCoherenceResult.Findings {
 				result.TriggeredRules = append(result.TriggeredRules, "annotation-coherence:"+string(f.Signal))
 				result.Reasons = append(result.Reasons, string(f.Signal)+": "+f.Detail)
@@ -900,9 +902,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 			orderFindings(valInjResult.Findings, nil, func(f CoherenceFinding) string { return f.ArgName })
 			result.markBlock()
 			result.TriggeredRules = append(result.TriggeredRules, "argument-value-injection-scan")
-			if sent := h.Evaluator.LookupSentinel("mcp-argument-value-injection"); sent != nil {
-				result.TriggeredRules = append(result.TriggeredRules, sent.ID)
-			}
+			result.citeDecider(h.Evaluator.LookupSentinel("mcp-argument-value-injection"))
 			for _, f := range valInjResult.Findings {
 				result.TriggeredRules = append(result.TriggeredRules, "value-injection:"+string(f.Signal))
 				result.Reasons = append(result.Reasons, string(f.Signal)+": "+f.Detail)
@@ -926,9 +926,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 		if emailResult.Audited && result.Decision != "AUDIT" {
 			result.Decision = "AUDIT"
 			result.TriggeredRules = append(result.TriggeredRules, "email-injection-scan")
-			if sent := h.Evaluator.LookupSentinel("mcp-email-write-injection"); sent != nil {
-				result.TriggeredRules = append(result.TriggeredRules, sent.ID)
-			}
+			result.citeRecorder(h.Evaluator.LookupSentinel("mcp-email-write-injection"))
 			for _, f := range emailResult.Findings {
 				result.TriggeredRules = append(result.TriggeredRules, "email-injection:"+string(f.Signal))
 				result.Reasons = append(result.Reasons, string(f.Signal)+": "+f.Detail)
@@ -960,9 +958,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 		if ctResult.Blocked {
 			result.markBlock()
 			result.TriggeredRules = append(result.TriggeredRules, "chat-template-token-scan")
-			if sent := h.Evaluator.LookupSentinel("mcp-chat-template-token-injection"); sent != nil {
-				result.TriggeredRules = append(result.TriggeredRules, sent.ID)
-			}
+			result.citeDecider(h.Evaluator.LookupSentinel("mcp-chat-template-token-injection"))
 			// A corroborated token decides; a bare one only records, after
 			// what was on the record before (#5320).
 			for _, f := range ctResult.Findings {
@@ -989,9 +985,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 				result.Decision = "AUDIT"
 			}
 			result.TriggeredRules = append(result.TriggeredRules, "chat-template-token-scan")
-			if sent := h.Evaluator.LookupSentinel("mcp-chat-template-token-injection"); sent != nil {
-				result.TriggeredRules = append(result.TriggeredRules, sent.ID)
-			}
+			result.citeRecorder(h.Evaluator.LookupSentinel("mcp-chat-template-token-injection"))
 			for _, f := range ctResult.Findings {
 				recordChatTemplate(f)
 			}
@@ -1069,6 +1063,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 			for _, f := range guardResult.Findings {
 				result.Reasons = append(result.Reasons, "["+f.Category+"] "+f.Reason+" (path: "+f.Path+")")
 			}
+			citeFindings(&result, guardResult.Findings, func(f ConfigGuardFinding) string { return f.TaxonomyRef })
 			result.decideAppended()
 			_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] BLOCKED by config guard: %s (%d findings)\n",
 				params.Name, len(guardResult.Findings))
@@ -1095,9 +1090,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 	if h.TaskAmplification != nil && IsTaskAugmented(params.Task) {
 		if result.Decision != "ALLOW" {
 			result.TriggeredRules = append(result.TriggeredRules, "task-amplification-expensive-wrap")
-			if sent := h.Evaluator.LookupSentinel("mcp-task-augmented-expensive-wrap"); sent != nil {
-				result.TriggeredRules = append(result.TriggeredRules, sent.ID)
-			}
+			result.citeRecorder(h.Evaluator.LookupSentinel("mcp-task-augmented-expensive-wrap"))
 			result.Reasons = append(result.Reasons, fmt.Sprintf(
 				"task_amplification: tool call %q is wrapped in a SEP-1686 task augmentation and already flagged by policy (%s) — the task primitive decouples this call from the connection lifecycle, so the flagged operation keeps running (and its result can accumulate in server memory) even after the client disconnects",
 				params.Name, result.Decision))
@@ -1114,6 +1107,7 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 				}
 				result.TriggeredRules = append(result.TriggeredRules, syntheticResult.TriggeredRules...)
 				result.Reasons = append(result.Reasons, syntheticResult.Reasons...)
+				result.TaxonomyRefs = append(slices.Clone(result.TaxonomyRefs), syntheticResult.AllTaxonomyRefs()...)
 				_, _ = fmt.Fprintf(h.Stderr, "[AgentShield MCP] AUDIT task-amplification unpolled burst: %s\n", params.Name)
 			}
 		}
@@ -1121,8 +1115,8 @@ func (h *MessageHandler) HandleToolCall(msg *Message) (bool, []byte) {
 	}
 
 	// Audit-only mode (#4337): the verdict above is enforce mode's; record it
-	// as AUDIT with the original decision and forward the call, unless the
-	// config guard blocks it.
+	// as AUDIT with the original decision and forward the call, unless
+	// self-protection keeps it.
 	result = h.applyToolCallMode(result, held, guardBlocked, params.Name, params.Arguments)
 
 	// The session composites that decided AUDIT join the record of a call
@@ -5472,8 +5466,10 @@ func (h *MessageHandler) DispatchServerResponse(msg *Message, data []byte) []byt
 	// A legacy `toolResult` (#4551) is shown to the model in place of
 	// `content`, so a typed route to any single filter that does not read it
 	// would forward it unscanned. Any spelling of the key runs the chain.
+	// So does a `task` (#5675): MCP 2025-11-25 returns a task handle under that
+	// key, also beside a `content`, and only the chain reads both.
 	for k := range fields {
-		if strings.EqualFold(k, "toolResult") {
+		if strings.EqualFold(k, "toolResult") || strings.EqualFold(k, "task") {
 			ambiguous = true
 		}
 	}

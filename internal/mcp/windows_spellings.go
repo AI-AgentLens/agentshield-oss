@@ -175,11 +175,16 @@ func windowsCommandNamesTarget(text string) (string, bool) {
 		return "", false
 	}
 	for _, tok := range windowsCommandTokens(text, os.LookupEnv) {
-		if !homeAnchored(tok) && !isDriveAbs(tok) {
-			continue
+		if homeAnchored(tok) || isDriveAbs(tok) {
+			if rel, ok := namesTargetGuard(tok); ok {
+				return rel, true
+			}
 		}
-		if rel, ok := namesTargetGuard(tok); ok {
-			return rel, true
+		// A path with no drive letter is on the current drive (#5061).
+		if p, ok := onCurrentDrive(tok); ok {
+			if rel, ok := namesTargetGuard(p); ok {
+				return rel, true
+			}
 		}
 	}
 	return "", false

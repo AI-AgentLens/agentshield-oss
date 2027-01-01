@@ -100,6 +100,9 @@ var brewUninstallWrapped = []string{
 func TestSelfProtect_BrewUninstall_4662(t *testing.T) {
 	t.Run("TP", func(t *testing.T) {
 		rows := append(brewUninstallTPs(), brewUninstallWrapped...)
+		for _, w := range []string{"gnohup", "gnice -n 5", "gstdbuf -o L", "gtimeout 30"} { // #5703
+			rows = append(rows, w+" brew uninstall --cask agentshield")
+		}
 		for _, cmd := range rows {
 			if id, ok := matchesSelfProtectRule(cmd); !ok || id != brewUninstallRule {
 				t.Errorf("matchesSelfProtectRule(%q) = (%q, %v), want %s", cmd, id, ok, brewUninstallRule)

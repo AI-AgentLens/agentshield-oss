@@ -17,7 +17,8 @@ Configuration (environment):
   AGENTSHIELD_SERVER_URL              default http://127.0.0.1:8383
   AGENTSHIELD_SERVER_TOKEN            bearer token, if the server requires one
   AGENTSHIELD_REMOTE_TIMEOUT_SECONDS  default 5
-  AGENTSHIELD_REMOTE_FAIL_CLOSED      "1" = block when the server is unreachable
+  AGENTSHIELD_REMOTE_FAIL_CLOSED      "1" = block when the server is unreachable or
+                                      the hook input cannot be read
                                       (default: fail open, matching the local
                                       hook's non-managed behavior)
 
@@ -53,12 +54,12 @@ def warn(msg: str) -> None:
     print(f"[AgentShield] warning: {msg}", file=sys.stderr)
 
 
-def fail_open_or_closed(msg: str) -> int:
-    """Server unreachable / unusable: mirror the local hook's fail-open default,
+def fail_open_or_closed(msg: str, what: str = "shield-server unreachable") -> int:
+    """No verdict (server unreachable, input unreadable): mirror the local hook's fail-open default,
     with an explicit opt-in to fail closed for managed environments."""
     if os.environ.get("AGENTSHIELD_REMOTE_FAIL_CLOSED") == "1":
         print("\U0001F6E1️ AgentShield BLOCKED this action", file=sys.stderr)
-        print(f"   Reason: shield-server unreachable and fail-closed is enabled ({msg})", file=sys.stderr)
+        print(f"   Reason: {what} and fail-closed is enabled ({msg})", file=sys.stderr)
         return BLOCK_EXIT
     warn(f"{msg} — allowing (fail open; set AGENTSHIELD_REMOTE_FAIL_CLOSED=1 to block instead)")
     return 0
@@ -121,10 +122,11 @@ def read_payload(stream):
 
 def main() -> int:
     try:
+        if sys.stdin is None:
+            raise OSError("stdin is closed")
         payload = read_payload(sys.stdin)
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
-        warn(f"could not parse hook input: {e}")
-        return 0  # fail open, mirroring the local hook
+    except (OSError, ValueError, RecursionError) as e:
+        return fail_open_or_closed(f"could not parse hook input: {e}", "hook input unreadable")
 
     if not isinstance(payload, dict) or not payload.get("hook_event_name"):
         return 0  # not a PreToolUse payload this client understands — pass through
@@ -148,13 +150,15 @@ def main() -> int:
     }
 
     if tool_name == "Bash":
-        command = tool_input.get("command") if isinstance(tool_input, dict) else ""
+        if not isinstance(tool_input, dict) or "command" not in tool_input:
+            return fail_open_or_closed("shell tool call has no 'command' argument, payload shape not recognised", "hook input unreadable")
+        command = tool_input["command"]
         if not command:
             return 0
         body = {"command": command, "arguments": tool_input, "cwd": payload.get("cwd") or os.getcwd(), **identity}
         try:
             verdict = evaluate(body)
-        except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError, TimeoutError) as e:
+        except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError, TimeoutError, RecursionError) as e:
             return fail_open_or_closed(f"shield-server evaluation failed: {e}")
         if verdict.get("decision") == "BLOCK":
             print_block("\U0001F6E1️ AgentShield BLOCKED this command", verdict)
@@ -171,7 +175,7 @@ def main() -> int:
     body = {"tool_name": tool_name, "arguments": arguments, "cwd": payload.get("cwd") or os.getcwd(), **identity}
     try:
         verdict = evaluate(body)
-    except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError, TimeoutError) as e:
+    except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError, TimeoutError, RecursionError) as e:
         return fail_open_or_closed(f"shield-server evaluation failed: {e}")
 
     decision = verdict.get("decision")

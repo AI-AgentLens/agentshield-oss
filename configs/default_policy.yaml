@@ -157,5 +157,8 @@ rules:
         - "git diff"
         - "git log"
         - "git branch"
+      # Not read-only: a find that deletes, runs or writes, a log or diff
+      # written to a file, a branch deleted, moved or forced.
+      command_regex_exclude: '(?s)\bfind\b.*\s["''$\\]*-(?:delete|rm|exec|ok|fprint|fls)|\bgit\s+(?:diff|log)\b.*\s--ou|\bgit\s+branch\b.*\s(?:-[A-Za-z]*[dDmMfcCu](?:\s|$)|--(?:de|forc|mo|cop|se|un|ed))'
     decision: "ALLOW"
     reason: "Read-only commands are safe."

@@ -112,7 +112,8 @@ func watchdogTick(configDir string, t *watchdogTracker, log func(logger.AuditEve
 // working entry from a broken one.
 //
 // The test is hookentry.HookFile.Present for each file's shape: off Windows
-// exactly this substring. On Windows it also accepts the
+// exactly this substring, except Cursor's file, which is read by structure
+// (#5184). On Windows it also accepts the
 // `C:\...\agentshield.exe hook` that Gemini and Codex setup write there, which
 // the substring misses, so every pass reported their hooks as disabled
 // (#5066), and Copilot's PowerShell command (#5067). It accepts such a command
@@ -159,7 +160,19 @@ func checkHookFiles() []WatchdogCheck {
 			checks = append(checks, checkClaudeCodeHookFile(hp.path, data))
 			continue
 		}
-		if !hp.file.Present(data) {
+		// Cursor's file has two ways to fail with the entry's text still in
+		// it (#5184): Cursor rejects the file, reported below with its reason,
+		// or it loads the file and never runs the entry.
+		if hp.name == "cursor" && bytes.Contains(data, []byte(hookCommandMarker)) {
+			if hookentry.CursorConfigProblem(data) == "" && !hp.file.Present(data) {
+				checks = append(checks, WatchdogCheck{
+					Name:    "hook-" + hp.name,
+					Passed:  false,
+					Message: fmt.Sprintf("hook file %s does not contain a beforeShellExecution hook that runs %q for every command — AgentShield hook may have been disabled or replaced", hp.path, hookCommandMarker),
+				})
+				continue
+			}
+		} else if !hp.file.Present(data) {
 			checks = append(checks, WatchdogCheck{
 				Name:    "hook-" + hp.name,
 				Passed:  false,
@@ -168,9 +181,9 @@ func checkHookFiles() []WatchdogCheck {
 			continue
 		}
 		// #5114: Present only finds AgentShield's entry. Cursor first checks
-		// the file's top level (a numeric "version" that is a positive
-		// integer, an object "hooks") and runs no hook from a file that fails
-		// it, so the entry can be present and dead. Deleting the one
+		// the whole file (a numeric "version" that is a positive integer, an
+		// object "hooks", and since #5184 every hook in it) and runs no hook
+		// from a file that fails, so the entry can be present and dead. Deleting the one
 		// "version" line, or setting it to "1", 0 or null, switches Shield
 		// off in Cursor while the entry stays: a cheaper tamper than removing
 		// the entry, and one this check passed until now. It only adds a
@@ -182,7 +195,7 @@ func checkHookFiles() []WatchdogCheck {
 				checks = append(checks, WatchdogCheck{
 					Name:    "hook-" + hp.name,
 					Passed:  false,
-					Message: fmt.Sprintf("hook file %s holds AgentShield's entry, but Cursor ignores the file (%s) — the hook is not active; run `agentshield setup cursor`", hp.path, problem),
+					Message: fmt.Sprintf("Cursor ignores hook file %s (%s), so no hook in it runs — AgentShield's hook is not active; run `agentshield setup cursor`", hp.path, problem),
 				})
 				continue
 			}

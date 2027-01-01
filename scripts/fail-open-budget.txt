@@ -52,7 +52,7 @@ long_option_prefix:maxLeaks 0
 paramop_fold:maxLeaksExecReplace 24
 paramop_fold:maxLeaksExecSlice 21
 paramop_fold:maxLeaksArgReplace 525
-private_alias:maxLeaksTmpAlias 98
+private_alias:maxLeaksTmpAlias 97
 procsubst_echo:maxLeaks 86
 procsubst_echo:maxLeaks#2 88
 quoted_command_word:maxLeaks 0
@@ -81,4 +81,4 @@ zsh_reading:brace-if-prefix 0
 zsh_reading:short-for-body 0
 zsh_reading:always-body 0
 zsh_reading:broken-last-line 0
-TOTAL 2101
+TOTAL 2100

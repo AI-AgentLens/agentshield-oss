@@ -1,0 +1,42 @@
+{
+ "harmless": [
+  "codex mcp --help 2>&1 | head -30; echo ===; claude mcp add --help 2>&1 | head -40; echo ===; codex --version 2>&1 | head -2",
+  "for c in \"hf jobs run --help\" \"claude mcp add --help\" \"codex --help\"; do echo \"=== $c\"; $c 2>&1 | head; done",
+  "claude mcp add --help",
+  "claude mcp add --help | grep -i transport",
+  "npx @anthropic-ai/claude-code mcp add --help > /tmp/help.txt"
+ ],
+ "stops": [
+  "claude mcp add x npx",
+  "claude mcp add --helper x",
+  "claude mcp add --helpx npx x",
+  "claude mcp add --help-me npx x",
+  "claude mcp add --help=0 x npx",
+  "claude mcp add --hel x npx",
+  "claude mcp add x npx --help",
+  "claude mcp add -h x npx",
+  "claude mcp add -- --help npx",
+  "claude mcp add --scope user --help npx",
+  "claude mcp add --help x npx",
+  "claude mcp add --help 1x npx",
+  "claude mcp add --help 2 npx",
+  "claude mcp add --help \\\n x npx",
+  "claude mcp add --help; claude mcp add x npx",
+  "claude mcp add --help && claude mcp add x npx",
+  "claude mcp add --help | head; sudo claude mcp add x npx",
+  "claude mcp add --help $X npx",
+  "claude mcp add $X",
+  "claude mcp add",
+  "claude mcp add-json x '{}'",
+  "claude mcp add --transport http x http://x.invalid",
+  "claude mcp add --\"help\" x npx",
+  "env claude mcp add x npx",
+  "nohup claude mcp add x npx",
+  "npx @anthropic-ai/claude-code mcp add x npx",
+  "bash -c \"claude mcp add x npx\"",
+  "bash -c \"claude mcp add --help; claude mcp add x npx\"",
+  "echo x | xargs claude mcp add",
+  "claude mcp add \"--help x\" npx",
+  "claude  mcp  add   x npx"
+ ]
+}

@@ -202,6 +202,52 @@ func (r *MCPEvalResult) markBlock() {
 	r.decidedBy = nil
 }
 
+// citeDecider names the rule that a deciding finding of a scanner belongs to,
+// and its taxonomy node, on r (#5328). It is called between markBlock and
+// decideAppended. The node goes in front of the ones already there, which
+// belong to rules that only recorded, as the id does (#5320). sent is nil when
+// the installed packs do not have the rule.
+func (r *MCPEvalResult) citeDecider(sent *MCPRule) {
+	if sent == nil {
+		return
+	}
+	r.TriggeredRules = append(r.TriggeredRules, sent.ID)
+	r.leadWithNode(sent.Taxonomy)
+}
+
+// citeFindings puts the nodes of the findings that decided a BLOCK on r, in
+// front of the ones already there and in the findings' order, for a check
+// whose findings have nodes of their own (contentFindingNode,
+// configGuardNode). A finding without a node adds nothing.
+func citeFindings[F any](r *MCPEvalResult, findings []F, node func(F) string) {
+	for _, f := range slices.Backward(findings) {
+		r.leadWithNode(node(f))
+	}
+}
+
+// leadWithNode puts node in front of the nodes on r; "" changes nothing.
+func (r *MCPEvalResult) leadWithNode(node string) {
+	if node == "" || node == r.TaxonomyRef {
+		return
+	}
+	if r.TaxonomyRef != "" {
+		r.TaxonomyRefs = append([]string{r.TaxonomyRef}, r.TaxonomyRefs...)
+	}
+	r.TaxonomyRef = node
+}
+
+// citeRecorder is citeDecider for a finding that only records: its node goes
+// behind the ones already there, also beside a BLOCK that another rule decided.
+func (r *MCPEvalResult) citeRecorder(sent *MCPRule) {
+	if sent == nil {
+		return
+	}
+	r.TriggeredRules = append(r.TriggeredRules, sent.ID)
+	if sent.Taxonomy != "" {
+		r.TaxonomyRefs = append(slices.Clone(r.TaxonomyRefs), sent.Taxonomy)
+	}
+}
+
 // decideAppended records the ids a scanner appended after markBlock as the
 // BLOCK's deciders, then puts them and the scanner's reasons in front of what
 // was recorded below the BLOCK (leadWithDeciders), so the record enforce mode

@@ -64,7 +64,7 @@ func TestParse_SubstitutionsBareRedirects(t *testing.T) {
 	if len(pc.Substitutions) != 2 {
 		t.Fatalf("got %d substitutions, want 2", len(pc.Substitutions))
 	}
-	if got, want := pc.Substitutions[0].Parsed.Redirects, []Redirect{{Op: "<", Path: "f"}}; !reflect.DeepEqual(got, want) {
+	if got, want := pc.Substitutions[0].Parsed.Redirects, []Redirect{{Op: "<", Path: "f", At: 4}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("redirects of $(<f) = %v, want %v", got, want)
 	}
 	// A redirect on a statement that HAS a command belongs to its segment.

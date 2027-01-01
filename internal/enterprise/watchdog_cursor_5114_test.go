@@ -67,10 +67,10 @@ func TestWatchdog_CursorHookFileCursorIgnores(t *testing.T) {
 		// Cursor strips comments as text, so two slashes inside a string cut
 		// the file in half and Cursor cannot parse it.
 		{"two slashes inside a string, after the entry", `{"version": 1, ` + cursorEntry + `, "note": "see https://example.com/x"}`, false, "not a JSON object"},
-		// #5184: the entry is looked for in the text Cursor parses. When the
-		// two slashes come first, Cursor's stripping cuts the entry away too.
-		{"two slashes inside a string, before the entry", `{"version": 1, "note": "see https://example.com/x", ` + cursorEntry + `}`, false, "does not contain"},
-		// #5184: an entry that is commented out is not a hook Cursor runs.
+		// When the two slashes come first, Cursor's stripping cuts the entry
+		// away too.
+		{"two slashes inside a string, before the entry", `{"version": 1, "note": "see https://example.com/x", ` + cursorEntry + `}`, false, "not a JSON object"},
+		// An entry that is commented out is not a hook Cursor runs (#5185).
 		// Cursor loads these files, so the version check has nothing to say;
 		// the raw-text entry test passed them, on main as well.
 		{"the entry is commented out with a line comment", `{"version": 1, "hooks": {"beforeShellExecution": [` + "\n" + `// {"command": "agentshield hook", "show_output": true}` + "\n" + `]}}`, false, "does not contain"},
@@ -81,12 +81,24 @@ func TestWatchdog_CursorHookFileCursorIgnores(t *testing.T) {
 		// `echo ok` from this file and nothing else. It failed before #5185
 		// and must keep failing.
 		{"a note that becomes the entry text only after stripping", `{"version": 1, "hooks": {"beforeShellExecution": [{"command": "echo ok"}]}, "note": "agentshield /**/hook"}`, false, "does not contain"},
-		// Known residual, pinned (same answer as main): Cursor removes the
-		// comment inside this command string and does run the hook, so this
-		// failure is a false alarm. The raw text never holds the entry, and
-		// accepting text joined by stripping is what finding 1 forbids. It
-		// needs the structural entry test (#5184).
-		{"residual: a block comment inside the command string", `{"version": 1, "hooks": {"beforeShellExecution": [{"command": "agentshield /**/hook", "show_output": true}]}}`, false, "does not contain"},
+		// Cursor removes the comment inside this command string and does run
+		// the hook. A false alarm until the entry test became structural.
+		{"a block comment inside the command string", `{"version": 1, "hooks": {"beforeShellExecution": [{"command": "agentshield /**/hook", "show_output": true}]}}`, true, ""},
+
+		// #5184: one bad hook anywhere, and Cursor runs none of them.
+		{"an unknown event beside the entry", `{"version": 1, "hooks": {"notAnEvent": [], "beforeShellExecution": [{"command": "agentshield hook"}]}}`, false, `"notAnEvent" is not a hook event`},
+		{"a second hook with no command", `{"version": 1, "hooks": {"beforeShellExecution": [{"command": "agentshield hook"}, {"show_output": true}]}}`, false, `hook 2 under "beforeShellExecution"`},
+		{"a bad matcher under another event", `{"version": 1, "hooks": {"stop": [{"command": "x", "matcher": "("}], "beforeShellExecution": [{"command": "agentshield hook"}]}}`, false, `hook 1 under "stop"`},
+		{"our entry with a timeout written as text", `{"version": 1, "hooks": {"beforeShellExecution": [{"command": "agentshield hook", "timeout": "5"}]}}`, false, `"timeout"`},
+		{"our entry only in a comment, another hook invalid", `{"version": 1, /* agentshield hook */ "hooks": {"stop": [{"command": "x", "timeout": 0}]}}`, false, "Cursor ignores hook file"},
+		{"the event is an object", `{"version": 1, "hooks": {"beforeShellExecution": {"command": "agentshield hook"}}}`, false, "not a list of hooks"},
+		// #5184: Cursor loads these files and never runs the entry, or not
+		// for every command.
+		{"the entry under another event", `{"version": 1, "hooks": {"afterFileEdit": [{"command": "agentshield hook"}]}}`, false, "for every command"},
+		{"a later duplicate hooks key", `{"version": 1, ` + cursorEntry + `, "hooks": {}}`, false, "for every command"},
+		{"a timeout so long that Node stops the hook at once", `{"version": 1, "hooks": {"beforeShellExecution": [{"command": "agentshield hook", "timeout": 9999999}]}}`, false, "for every command"},
+		{"a matcher that lets commands past the entry", `{"version": 1, "hooks": {"beforeShellExecution": [{"command": "agentshield hook", "matcher": "^never$"}]}}`, false, "for every command"},
+		{"the entry on a prompt hook, which runs no command", `{"version": 1, "hooks": {"beforeShellExecution": [{"type": "prompt", "prompt": "ok?", "command": "agentshield hook"}]}}`, false, "for every command"},
 		{"the version sits only inside a comment", `{/* "version": 1, */ ` + cursorEntry + `}`, false, `no "version"`},
 
 		// Files Cursor loads, with the entry: still pass.

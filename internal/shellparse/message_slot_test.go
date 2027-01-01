@@ -138,3 +138,17 @@ func TestIsMessageSlotStatement(t *testing.T) {
 		}
 	}
 }
+
+// TestMessageSlots_EveryExecWrapperIsRefused (#5703): a statement that starts
+// with a wrapper runs its arguments, so the line keeps no message slot. The
+// list is the shared table, so a new wrapper cannot be left out here.
+func TestMessageSlots_EveryExecWrapperIsRefused(t *testing.T) {
+	if len(ExecWrappers) < 30 {
+		t.Fatalf("only %d wrappers", len(ExecWrappers))
+	}
+	for name := range ExecWrappers {
+		if cmd := "git commit -q -m 'x'; " + name + " make build"; MessageSlotsSurviveImpureLine(cmd) {
+			t.Errorf("%q keeps its message slot", cmd)
+		}
+	}
+}

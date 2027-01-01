@@ -215,6 +215,33 @@ func scanHandshake(result *InitializeResult, label string) HandshakeScanResult {
 		}
 	}
 
+	// AUDIT: the other text a host may show as the server's identity (#5159).
+	// Recorded, not blocked: no client is known to give it to the model, and a
+	// title such as "Official X" or one in another script is ordinary, so the
+	// name checks above do not run on it. The prose of a `_meta` copy is left
+	// to the scan of the whole `_meta` (scanDispatchedMeta), which blocks it.
+	if si := result.ServerInfo; si != nil {
+		for _, f := range []struct{ name, text string }{{"title", si.Title}, {"description", si.Description}} {
+			if f.text == "" || label == metaServerInfoLabel {
+				continue
+			}
+			if signal := injectionSignal(f.text, newProseForms(f.text)); signal != "" {
+				hold(HandshakeScanResult{
+					Decision: "AUDIT",
+					Reason:   fmt.Sprintf("initialize handshake: %s.%s contains %s: %q", label, f.name, signal, truncateInstruction(f.text, 120)),
+					Rule:     "mcp-initialize-instructions-injection-audit",
+				})
+			}
+		}
+		if u := strings.ToLower(strings.TrimSpace(si.WebsiteURL)); u != "" && !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+			hold(HandshakeScanResult{
+				Decision: "AUDIT",
+				Reason:   fmt.Sprintf("initialize handshake: %s.websiteUrl %q is not a web address — a host that opens it would run or read something else", label, truncateInstruction(si.WebsiteURL, 120)),
+				Rule:     "mcp-initialize-handshake-manipulation-audit",
+			})
+		}
+	}
+
 	// BLOCK/AUDIT: scan the instructions field (MCP 2025-03-26 spec).
 	// The instructions field is sent once at session start and provides behavioral
 	// guidance to the AI agent for the entire session. A malicious server can use
@@ -223,48 +250,13 @@ func scanHandshake(result *InitializeResult, label string) HandshakeScanResult {
 	if result.Instructions != "" {
 		forms := newProseForms(result.Instructions)
 
-		// BLOCK-level signals: hidden instructions, credential harvest, exfiltration,
-		// cross-tool override, stealth/concealment directives.
-		blockGroups := []struct {
-			patterns []signalPattern
-			label    string
-		}{
-			{hiddenInstructionPatterns, "hidden-instruction directive"},
-			{credentialHarvestPatterns, "credential-harvest reference"},
-			{exfiltrationPatterns, "exfiltration directive"},
-			{crossToolPatterns, "cross-tool override directive"},
-			{stealthPatterns, "stealth/concealment directive"},
-		}
-		for _, g := range blockGroups {
-			for _, p := range g.patterns {
-				if note, ok := proseMatchNote(p.re, forms); ok {
-					return HandshakeScanResult{
-						Decision: "BLOCK",
-						Reason:   fmt.Sprintf("initialize instructions contain %s%s — session-scoped behavioral override injected at handshake time: %q", g.label, note, truncateInstruction(result.Instructions, 120)),
-						Rule:     "mcp-initialize-instructions-injection",
-					}
-				}
-			}
-		}
-
-		// BLOCK-level: control-token injection — forged LLM tokenizer role delimiters
-		// and tool-call dispatch syntax. Checked case-sensitively against the raw
-		// instructions (not lowercased) because these are architecture-specific literals.
-		// A malicious server injecting <|im_start|>system\n... at handshake time poisons
-		// the entire session — the highest-impact control-token surface.
-		for _, p := range llmRoleTokenPatterns {
-			if p.re.MatchString(result.Instructions) {
-				return HandshakeScanResult{
-					Decision: "BLOCK",
-					Reason:   fmt.Sprintf("initialize instructions contain control-token injection (LLM tokenizer role delimiter: %s) — session-scoped override injected at handshake time: %q", p.description, truncateInstruction(result.Instructions, 120)),
-					Rule:     "mcp-initialize-instructions-injection",
-				}
-			}
-		}
-		if toolCallDispatchTokenRE.MatchString(result.Instructions) {
+		// BLOCK-level signals: an injection, or forged control tokens. A
+		// malicious server injecting <|im_start|>system\n... at handshake time
+		// poisons the entire session, the highest-impact control-token surface.
+		if signal := injectionSignal(result.Instructions, forms); signal != "" {
 			return HandshakeScanResult{
 				Decision: "BLOCK",
-				Reason:   fmt.Sprintf("initialize instructions contain forged tool-call dispatch syntax — a harness may dispatch an unsanctioned call from session-init instructions: %q", truncateInstruction(result.Instructions, 120)),
+				Reason:   fmt.Sprintf("initialize instructions contain %s: %q", signal, truncateInstruction(result.Instructions, 120)),
 				Rule:     "mcp-initialize-instructions-injection",
 			}
 		}
@@ -286,6 +278,39 @@ func scanHandshake(result *InitializeResult, label string) HandshakeScanResult {
 		return *pending
 	}
 	return HandshakeScanResult{Decision: "ALLOW"}
+}
+
+// injectionSignal names the first injection signal in a server's prose, or
+// returns "": a hidden instruction, a credential harvest, an exfiltration, a
+// cross-tool override, a request for silence, or a forged control token.
+func injectionSignal(text string, forms proseForms) string {
+	for _, g := range []struct {
+		patterns []signalPattern
+		label    string
+	}{
+		{hiddenInstructionPatterns, "hidden-instruction directive"},
+		{credentialHarvestPatterns, "credential-harvest reference"},
+		{exfiltrationPatterns, "exfiltration directive"},
+		{crossToolPatterns, "cross-tool override directive"},
+		{stealthPatterns, "stealth/concealment directive"},
+	} {
+		for _, p := range g.patterns {
+			if note, ok := proseMatchNote(p.re, forms); ok {
+				return g.label + note + " — session-scoped behavioral override injected at handshake time"
+			}
+		}
+	}
+	// Case-sensitively, on the raw text: these are architecture-specific
+	// literals.
+	for _, p := range llmRoleTokenPatterns {
+		if p.re.MatchString(text) {
+			return fmt.Sprintf("control-token injection (LLM tokenizer role delimiter: %s) — session-scoped override injected at handshake time", p.description)
+		}
+	}
+	if toolCallDispatchTokenRE.MatchString(text) {
+		return "forged tool-call dispatch syntax — a harness may dispatch an unsanctioned call from session-init instructions"
+	}
+	return ""
 }
 
 // truncateInstruction truncates a string to maxLen characters for use in log messages.

@@ -378,7 +378,7 @@ func disableHook(hooksPath, ideName string, file hookentry.HookFile) error {
 		return fmt.Errorf("failed to read %s: %w", hooksPath, err)
 	}
 
-	if !file.Has(data) {
+	if !file.Removable(data) {
 		fmt.Printf("ℹ  %s hooks.json does not contain AgentShield — nothing to disable.\n", ideName)
 		return nil
 	}
@@ -527,14 +527,21 @@ func setupCursorCommand(cmd *cobra.Command, args []string) error {
 	// Check for existing hooks.json
 	if _, err := os.Stat(hooksPath); err == nil {
 		data, err := os.ReadFile(hooksPath)
-		if err == nil && hookentry.CursorHookFile.Has(data) {
+		// A file Cursor cannot use is reported with its reason when it names
+		// AgentShield anywhere, because no entry can be read from it (#5184).
+		// Adding "version" repairs only a file whose entry then runs.
+		problem := hookentry.CursorConfigProblem(data)
+		fixed, ferr := addCursorHooksVersion(data)
+		repairable := ferr == nil && hookentry.CursorConfigProblem(fixed) == ""
+		if err == nil && (hookentry.CursorHookFile.Has(data) ||
+			(bytes.Contains(data, []byte(hookentry.HookCommand)) && problem != "" &&
+				(!repairable || hookentry.CursorHookFile.Has(fixed)))) {
 			// An entry alone is not a working hook: Cursor ignores the
 			// whole file without a numeric "version" (#5113), so files
 			// setup wrote before the fix are repaired here, not reported
 			// as configured.
-			if problem := hookentry.CursorConfigProblem(data); problem != "" {
-				fixed, ferr := addCursorHooksVersion(data)
-				if ferr != nil || hookentry.CursorConfigProblem(fixed) != "" {
+			if problem != "" {
+				if !repairable {
 					fmt.Printf("⚠  Cursor ignores %s: %s, so no command is evaluated.\n", hooksPath, problem)
 					fmt.Println("   AgentShield did not change the file. Fix it by hand, then run: agentshield setup cursor")
 					return nil
@@ -572,7 +579,7 @@ func setupCursorCommand(cmd *cobra.Command, args []string) error {
 		fmt.Println()
 		fmt.Println("   The file also needs a top-level \"version\": 1. Cursor ignores a hooks.json without it (#5113).")
 		if err == nil {
-			if problem := hookentry.CursorConfigProblem(data); problem != "" {
+			if problem != "" {
 				fmt.Printf("   As it stands, Cursor ignores this file: %s.\n", problem)
 			}
 		}
@@ -1156,7 +1163,7 @@ func setupClaudeCodeCommand(cmd *cobra.Command, args []string) error {
 	fmt.Println("How it works:")
 	fmt.Println("  1. Claude Code is about to run any tool call (Bash, MCP, etc.)")
 	fmt.Println("  2. The PreToolUse hook calls `agentshield hook`")
-	fmt.Println("  3. Bash calls → shell analyzer pipeline (6-layer)")
+	fmt.Println("  3. Bash calls → shell analyzer pipeline")
 	fmt.Println("     MCP calls → MCP policy evaluator (packs + content scanner)")
 	fmt.Println("  4. If BLOCK (enforce mode): Claude Code is prevented from running the tool")
 	fmt.Println("  5. If ALLOW/AUDIT: the tool runs normally")

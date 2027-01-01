@@ -35,7 +35,8 @@ Configuration (environment):
   AGENTSHIELD_SERVER_URL              default http://127.0.0.1:8383
   AGENTSHIELD_SERVER_TOKEN            bearer token, if the server requires one
   AGENTSHIELD_REMOTE_TIMEOUT_SECONDS  default 5 (Copilot's hook timeout is 30)
-  AGENTSHIELD_REMOTE_FAIL_CLOSED      "1" = block when the server is unreachable
+  AGENTSHIELD_REMOTE_FAIL_CLOSED      "1" = block when the server is unreachable or
+                                      the hook input cannot be read
   AGENTSHIELD_AGENT_ID                identity recorded on the verdict; default
                                       "copilot-cli" ("codex" when turn_id is set)
 
@@ -128,9 +129,9 @@ function Get-HostOS {
     return 'unknown'
 }
 
-function Exit-FailOpenOrClosed([string]$Message) {
+function Exit-FailOpenOrClosed([string]$Message, [string]$What = 'shield-server unreachable') {
     if ((Get-EnvOr 'AGENTSHIELD_REMOTE_FAIL_CLOSED' '') -eq '1') {
-        $verdict = @{ reasons = @("shield-server unreachable and fail-closed is enabled ($Message)") }
+        $verdict = @{ reasons = @("$What and fail-closed is enabled ($Message)") }
         Write-Block 'BLOCKED this action' $verdict
         exit $BlockExit
     }
@@ -162,8 +163,7 @@ try {
     $raw = [Console]::In.ReadToEnd()
     $payload = $raw | ConvertFrom-Json
 } catch {
-    Write-Warn "could not parse hook input: $($_.Exception.Message)"
-    exit 0  # fail open, mirroring the local hook
+    Exit-FailOpenOrClosed "could not parse hook input: $($_.Exception.Message)" 'hook input unreadable'
 }
 
 # --- normalise the two Copilot dialects (and Claude Code / Codex) -----------
@@ -229,9 +229,9 @@ if ($toolName -eq 'Bash' -or $toolName -eq 'bash' -or $toolName -eq 'powershell'
     if (-not (Test-Field $toolInput 'command')) {
         # Not an empty command: a payload with NO command field means the
         # harness's argument shape is not the one this client was built for.
-        # Say so rather than pass through silently.
-        Write-Warn "shell tool call has no 'command' argument (tool '$toolName') - payload shape not recognised, allowing"
-        exit 0
+        # Say so, or stop it under the fail-closed setting, rather than pass
+        # through silently.
+        Exit-FailOpenOrClosed "shell tool call has no 'command' argument (tool '$toolName') - payload shape not recognised" 'hook input unreadable'
     }
     $command = [string](Get-Field $toolInput 'command')
     if ([string]::IsNullOrEmpty($command)) { exit 0 }

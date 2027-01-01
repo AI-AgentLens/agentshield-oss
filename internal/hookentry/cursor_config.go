@@ -2,7 +2,6 @@ package hookentry
 
 import (
 	"bytes"
-	"encoding/json"
 	"math"
 	"regexp"
 )
@@ -14,45 +13,45 @@ import (
 // fails runs none of them, so every command runs unevaluated. HookFile.Present
 // only looks for AgentShield's entry, so it still finds the hook.
 //
-// These are Cursor's own top-level rules, read from the Cursor CLI bundle
+// The top-level rules are Cursor's own, read from the Cursor CLI bundle
 // (cursor-agent 2026.11.22-e9042b2, dist-package/index.js):
 //
 //	"number" != typeof t.version                  → "Config version must be a number"
 //	!Number.isInteger(t.version) || t.version < 1 → "Config version must be a positive integer"
 //	!isObject(t.hooks)                            → "Config hooks must be an object"
 //
-// Only these rules are mirrored. The entry that setup writes passed Cursor's
-// per-hook checks in a live run once "version": 1 was present.
+// The checks below "hooks" are cursorHooksProblem's (#5184).
 //
 // Cursor reads the file as JSON with comments, so the text goes through
 // cursorStripComments first (#5114): a file with a comment line is one Cursor
 // loads, and reporting it as ignored was a false alarm once the watchdog read
 // this function.
 func CursorConfigProblem(data []byte) string {
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(cursorStripComments(data), &doc); err != nil || doc == nil {
+	doc, ok := decodeCursorConfig(data)
+	if !ok {
 		return "the file is not a JSON object"
 	}
 	raw, ok := doc["version"]
 	if !ok {
 		return `it has no "version"; Cursor requires "version": 1`
 	}
-	var version interface{}
-	_ = json.Unmarshal(raw, &version)
-	n, isNumber := version.(float64)
+	version, isNumber := cursorNumber(raw)
 	if !isNumber {
 		return `"version" is not a number`
 	}
-	if n != math.Trunc(n) || n < 1 {
+	if !isPositiveInteger(version) {
 		return `"version" is not a positive integer`
 	}
-	var hooks interface{}
-	_ = json.Unmarshal(doc["hooks"], &hooks)
-	if _, isObject := hooks.(map[string]interface{}); !isObject {
+	hooks, isObject := doc["hooks"].(map[string]interface{})
+	if !isObject {
 		return `"hooks" is not an object`
 	}
-	return ""
+	return cursorHooksProblem(hooks)
 }
+
+// isPositiveInteger is JavaScript's Number.isInteger(n) && n >= 1, which no
+// infinity passes.
+func isPositiveInteger(n float64) bool { return n == math.Trunc(n) && n >= 1 && !math.IsInf(n, 0) }
 
 // The two replacements Cursor's loader makes before JSON.parse, from the same
 // bundle (9622.index.js, parseJSONC):

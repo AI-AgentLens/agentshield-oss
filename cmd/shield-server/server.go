@@ -67,6 +67,10 @@ type Server struct {
 	// maxParseDepth is the analyzer's max_parse_depth, which also bounds the
 	// PowerShell lane's nested interpreters (ADR-001 D6).
 	maxParseDepth int
+	// failClosed is this server's own managed.json fail_closed, read once at
+	// startup: a request it refuses is then a BLOCK (ADR-073). It says nothing
+	// about the client's host.
+	failClosed bool
 }
 
 // NewServer loads config, shell policy, MCP policy, and the audit logger —
@@ -89,6 +93,8 @@ func NewServer(opts Options) (*Server, error) {
 		token:    opts.Token,
 		mode:     cfg.Mode,
 		version:  opts.Version,
+
+		failClosed: cfg.Managed != nil && cfg.Managed.FailClosed,
 	}
 
 	if err := s.loadShellEngine(cfg, opts.PolicyPath); err != nil {
@@ -143,7 +149,8 @@ func (s *Server) loadShellEngine(cfg *config.Config, policyOverride string) erro
 		s.warnings = append(s.warnings, fmt.Sprintf("pack %q failed to parse — its rules are NOT loaded: %v", fp.Path, fp.LoadError))
 	}
 
-	engine, err := assembly.ShellEngine(pol, cfg.Analyzer.MaxParseDepth, cfg.Mode, assembly.DryRun(cfg.Analyzer.DryRun))
+	engine, err := assembly.ShellEngine(pol, cfg.Analyzer.MaxParseDepth, cfg.Mode, assembly.DryRun(cfg.Analyzer.DryRun),
+		assembly.FailClosed(s.failClosed))
 	if err != nil {
 		return fmt.Errorf("create policy engine: %w", err)
 	}
@@ -338,18 +345,18 @@ func (s *Server) handleEvaluate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, err := decodeEvaluateRequest(http.MaxBytesReader(w, r.Body, 4<<20))
+	req, err := decodeEvaluateRequest(http.MaxBytesReader(w, r.Body, 4<<20), s.failClosed)
 	if err != nil {
-		s.refuse(w, req, "invalid JSON: "+err.Error())
+		s.refuse(w, r, req, fmt.Errorf("invalid JSON: %w", err))
 		return
 	}
 	if (req.Command == "") == (req.ToolName == "") {
-		s.refuse(w, req, "exactly one of command or tool_name must be set")
+		s.refuse(w, r, req, errors.New("exactly one of command or tool_name must be set"))
 		return
 	}
 	routed, err := routeRequest(req)
 	if err != nil {
-		s.refuse(w, req, "invalid route: "+err.Error())
+		s.refuse(w, r, req, fmt.Errorf("invalid route: %w", err))
 		return
 	}
 
@@ -379,13 +386,23 @@ func (s *Server) handleEvaluate(w http.ResponseWriter, r *http.Request) {
 // not fit a float64 (1e400, a 400-digit integer) becomes the text it was sent
 // as: it is one argument's value, and must not keep the whole call from being
 // evaluated (#4996). On an error the request holds what was read before it.
-func decodeEvaluateRequest(body io.Reader) (evaluateRequest, error) {
+//
+// strict refuses a request with anything after its JSON value. Without it the
+// rest is ignored, as it always was: a refusal there would let the call run.
+func decodeEvaluateRequest(body io.Reader, strict bool) (evaluateRequest, error) {
 	var req evaluateRequest
 	data, err := io.ReadAll(body)
+	var tooLarge *http.MaxBytesError
+	if err != nil && !errors.As(err, &tooLarge) {
+		return req, fmt.Errorf("%w: %w", errUnfinishedRequest, err)
+	}
 	if err != nil {
 		return req, err
 	}
 	decodeErr := json.NewDecoder(bytes.NewReader(data)).Decode(&req)
+	if strict && decodeErr == nil && !json.Valid(data) {
+		return req, errors.New("more data after the request")
+	}
 	var typeErr *json.UnmarshalTypeError
 	if !errors.As(decodeErr, &typeErr) {
 		return req, decodeErr
@@ -393,7 +410,7 @@ func decodeEvaluateRequest(body io.Reader) (evaluateRequest, error) {
 	var lenient evaluateRequest
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	if dec.Decode(&lenient) != nil {
+	if dec.Decode(&lenient) != nil || strict && !json.Valid(data) {
 		return req, decodeErr
 	}
 	for k, v := range lenient.Arguments {
@@ -424,19 +441,52 @@ func numbersThatFit(v interface{}) interface{} {
 	return v
 }
 
-// refuse answers 400 and records it. A client that fails open lets the call
-// run, so the record is the only evidence that it ran unchecked (#4996). The
-// rule and the node are the ones the MCP proxies use for a message they cannot
-// read.
-func (s *Server) refuse(w http.ResponseWriter, req evaluateRequest, reason string) {
-	s.logAudit(req, evaluateResponse{
+// errUnfinishedRequest is a request whose body never arrived whole: its client
+// left, or the connection broke or timed out.
+var errUnfinishedRequest = errors.New("the request did not arrive whole")
+
+// refuse answers a request the server cannot evaluate, and records it (#4996).
+//
+// Without fail_closed the answer is a 400. A client that fails open lets the
+// call run, so the record is the only evidence that it ran unchecked. The rule
+// and the node are the ones the MCP proxies use for a message they cannot read.
+//
+// Under fail_closed the answer is the hook's fail-safe BLOCK (failSafeVerdict
+// in internal/cli/fail_safe.go), in the shape and with the status of any other
+// verdict, so every client stops the call, those released before this too
+// (ADR-073). Like the hook's, it blocks in audit-only mode and names no
+// taxonomy node, because nothing was matched.
+func (s *Server) refuse(w http.ResponseWriter, r *http.Request, req evaluateRequest, reason error) {
+	unevaluated := evaluateResponse{
 		Decision: string(policy.DecisionAudit),
 		Rules:    []string{"mcp-extract-fail-open"},
 		Taxonomy: []string{"unauthorized-execution/agentic-attacks/security-mediator-parse-fail-open"},
-		Reasons:  []string{"shield-server refused this request and did not evaluate the call; a client that fails open lets it run: " + reason},
+		Reasons:  []string{"shield-server refused this request and did not evaluate the call; a client that fails open lets it run: " + reason.Error()},
 		Mode:     s.mode,
-	})
-	writeJSON(w, http.StatusBadRequest, map[string]string{"error": reason})
+	}
+	if !s.failClosed {
+		s.logAudit(req, unevaluated)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": reason.Error()})
+		return
+	}
+	verdict := evaluateResponse{
+		Decision:  string(policy.DecisionBlock),
+		Rules:     []string{enterprise.FailClosedRuleID},
+		Reasons:   []string{"AgentShield: reading the request failed — blocking (fail_closed enabled): " + reason.Error()},
+		Mode:      "managed",
+		Degraded:  s.degraded,
+		SessionID: req.SessionID,
+	}
+	// Read the rest of a body over the limit and throw it away: a client that
+	// is still sending gets a broken connection instead of the answer, and lets
+	// the call run. When the request never arrived whole, its client is most
+	// likely gone, so the record does not claim a stop.
+	record := verdict
+	if _, err := io.Copy(io.Discard, r.Body); err != nil || errors.Is(reason, errUnfinishedRequest) {
+		record = unevaluated
+	}
+	s.logAudit(req, record)
+	writeJSON(w, http.StatusOK, verdict)
 }
 
 // evaluateShell mirrors the IDE hook's evaluation path (see the lock-step
@@ -457,10 +507,11 @@ func (s *Server) evaluateShell(req evaluateRequest) evaluateResponse {
 // A command past the chain bound, or a text a reading derived from it, is not
 // parsed (#4778): walking the parser's tree for it overflows the Go stack,
 // which would kill the server and every request in flight. Its reading is a
-// lane failure's AUDIT with a chain_too_long note (pastChainBound); the server
-// has no managed fail_closed. Every shell reading here goes through this one
-// function: a request with no route key, the POSIX lane of a routed one, and
-// the PowerShell lane's nested bash texts and native-command bridge.
+// lane failure's AUDIT with a chain_too_long note (pastChainBound), under
+// fail_closed too: that stops only a request the server refuses (refuse).
+// Every shell reading here goes through this one function: a request with no
+// route key, the POSIX lane of a routed one, and the PowerShell lane's nested
+// bash texts and native-command bridge.
 func (s *Server) readShell(command, cwd string) policy.EvalResult {
 	return readShellOn(s.engine, command, cwd)
 }

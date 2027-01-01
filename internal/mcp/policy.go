@@ -809,6 +809,12 @@ func (e *PolicyEvaluator) evaluateValueReadings(toolName string, arguments map[s
 			result = stricterMCPResult(result, e.evaluateArguments(toolName, folded, toolDescription, history, true))
 		}
 	}
+	// Windows only: a path with no drive letter is one on the current drive
+	// (#5061). With the drive in front it gets every reading above, once: the
+	// copy holds no such path any more.
+	if driven, ok := currentDriveArguments(arguments, false); ok {
+		result = stricterMCPResult(result, e.evaluateValueReadings(toolName, driven, toolDescription, history))
+	}
 	return result
 }
 
@@ -1901,7 +1907,11 @@ func (e *PolicyEvaluator) evaluateResourceURI(uri string) MCPEvalResult {
 	if strings.HasPrefix(uri, "file://") {
 		path := resourceGuardPath(uri) // on Windows, file:///C:/x is C:/x (#5062)
 		// Use config guard to check if the resource path is protected
-		guardResult := CheckConfigGuard("resources/read", map[string]interface{}{"path": path})
+		args := map[string]interface{}{"path": path}
+		if p, ok := onCurrentDrive(uri); ok { // Windows only: file:///x has no drive (#5061)
+			args["uri"] = p
+		}
+		guardResult := CheckConfigGuard("resources/read", args)
 		if guardResult.Blocked {
 			result.Decision = policy.DecisionBlock
 			result.TriggeredRules = append(result.TriggeredRules, "config-file-guard")

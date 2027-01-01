@@ -112,6 +112,8 @@ func TestEmbeddedMCPPacks_RuleCountFloor(t *testing.T) {
 		"mcp-identifier-arg-filesystem-path.yaml":        4,   // actual: 6
 		"mcp-filename-arg-traversal.yaml":                4,   // actual: 6
 		"mcp-filename-arg-shell-meta.yaml":               3,   // actual: 4
+		"mcp-server-name-shell-meta.yaml":                2,   // actual: 3
+		"mcp-identifier-argument-shell-meta.yaml":        4,   // actual: 6
 		"mcp-write-dest-arg-sensitive-paths.yaml":        4,   // actual: 6
 		"mcp-write-dest-persistence-paths.yaml":          2,   // actual: 3
 		"mcp-cloud-functions.yaml":                       4,   // actual: ~6
@@ -134,6 +136,7 @@ func TestEmbeddedMCPPacks_RuleCountFloor(t *testing.T) {
 		"mcp-server-kubernetes-option-injection.yaml":    3,   // actual: 4
 		"mcp-influxdb-endpoint-override.yaml":            1,   // actual: 1
 		"mcp-jupyter-backend-repoint.yaml":               1,   // actual: 1
+		"mcp-godot-script-node-type.yaml":                1,   // actual: 2
 		"mcp-git-ref-shell-injection.yaml":               2,   // actual: 3
 		"mcp-ssh-manager-identifier-injection.yaml":      4,   // actual: 5
 		"mcp-ssh-manager-option-injection.yaml":          2,   // actual: 3
@@ -141,6 +144,7 @@ func TestEmbeddedMCPPacks_RuleCountFloor(t *testing.T) {
 		"mcp-safari-js-breakout.yaml":                    4,   // actual: 5
 		"mcp-sql-arg-file-url-functions.yaml":            3,   // actual: 4
 		"mcp-url-backslash-authority.yaml":               3,   // actual: 4
+		"mcp-pulumi-provider-source.yaml":                1,   // actual: 2
 		"mcp-vc-secret-weaponization.yaml":               7,   // actual: ~9
 		"mcp-agentic-attacks.yaml":                       4,   // actual: ~116 (post issue #2660)
 		"mcp-persistence.yaml":                           36,  // actual: ~46
@@ -177,6 +181,7 @@ func TestEmbeddedMCPPacks_RuleCountFloor(t *testing.T) {
 		"mcp-agentic-commerce-ranking-manipulation.yaml": 4,   // actual: 5 (premium pack, issue #2909)
 		"mcp-n8n-reserved-names.yaml":                    2,   // actual: 3 (premium pack, issue #5271)
 		"mcp-special-category-downgrade.yaml":            5,   // actual: 7 (premium pack, issue #5299)
+		"mcp-browser-filename-write.yaml":                2,   // actual: 3 (premium pack, issue #5714)
 	}
 
 	mcpFiles := packs.MCPFiles()

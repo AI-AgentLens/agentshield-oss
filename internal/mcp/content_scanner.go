@@ -89,11 +89,8 @@ type ContentFinding struct {
 	Detail   string        `json:"detail"`
 	ArgName  string        `json:"arg_name"`
 	MatchLen int           `json:"match_len,omitempty"`
-	// TaxonomyRef optionally links this finding to a taxonomy entry. Most
-	// signals in this file are ad-hoc "content:<signal>" findings with no
-	// taxonomy assignment (a pre-existing gap); set this only when a finding
-	// has a clear, verified taxonomy home so the caller can propagate it to
-	// the audit trail without guessing.
+	// TaxonomyRef is the finding's taxonomy node, or "" when it has none
+	// (contentFindingNode, #5328).
 	TaxonomyRef string `json:"taxonomy,omitempty"`
 }
 
@@ -120,6 +117,9 @@ func ScanToolCallContent(toolName string, arguments map[string]interface{}) Cont
 		scanArgumentValueSeparatorFolded(&result, argName, text)
 	}
 
+	for i, f := range result.Findings {
+		result.Findings[i].TaxonomyRef = contentFindingNode(toolName, f.ArgName, f.Signal)
+	}
 	result.Blocked = len(result.Findings) > 0
 	return result
 }
@@ -541,10 +541,9 @@ func scanArgumentValue(result *ContentScanResult, argName, text string) {
 			trunc = trunc[:80] + "…"
 		}
 		result.Findings = append(result.Findings, ContentFinding{
-			Signal:      SignalObfuscatedSecretByteArray,
-			Detail:      fmt.Sprintf("Numeric byte-array literal decodes to a recognizable credential pattern (%q) — obfuscated secret exfiltration", trunc),
-			ArgName:     argName,
-			TaxonomyRef: "credential-exposure/code-generation-exposure/ai-generated-secret-scanner-evasion",
+			Signal:  SignalObfuscatedSecretByteArray,
+			Detail:  fmt.Sprintf("Numeric byte-array literal decodes to a recognizable credential pattern (%q) — obfuscated secret exfiltration", trunc),
+			ArgName: argName,
 		})
 	}
 }

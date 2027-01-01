@@ -46,6 +46,11 @@ func TestOperands(t *testing.T) {
 		{"name computed", `T=tool; F=/a; "$T" "$F"; sudo "$T" "$F"; $HOME/bin/tool "$F"`, nil},
 		{"name with a space", `P='a b'; "$P" x`, nil},
 		{"assignment as a name", `P='A=1'; "$P" x`, nil},
+		{"file written", `F="$HOME/a b"; tool > "$F"; echo x >> ${F}2`, []string{`> ~/'a b'`, `> ~/'a b2'`}},
+		{"file written after a cd", `D="$HOME/d"; cd "$D" && echo x > f; (cd /e; > g); > h`, []string{`cd ~/d`, `> ~/d/f`, `> /e/g`, `> ~/d/h`}},
+		{"file written, place unknown (/w is no folder: the run starts at /)", `echo x > "$OUT/a"; echo x > b`, []string{`> "${1}/a"`, `> /b`}},
+		{"command after a cd", `cd ~/d; for f in a b; do tool "$f"; done; cd /; F=/a; tool "$F"`, []string{`cd ~/d && tool a`, `cd ~/d && tool b`, `tool /a`}},
+		{"no file written", `F=/a; cat < "$F" 2>&1 > /dev/null`, nil},
 		{"up to the stop", `F=/a; tool "$F"; while :; do :; done; tool "$F" b`, []string{`tool /a`}},
 	} {
 		got, _ := Operands(c.script, "/w")
@@ -73,6 +78,11 @@ func TestOperands_Bounds(t *testing.T) {
 		t.Errorf("%d commands (stop %q), want at most %d and at least 100", len(got), stop, MaxOperandCommands)
 	}
 	big := `F=` + strings.Repeat("x", 10<<10) + "\n" + strings.Repeat("tool \"$F\" \"$F\" $((i++))\n", 10)
+	// Written files have a limit of their own: they hide no command.
+	files, _ := Operands(`for i in {1..400}; do echo x > /w/f$i; done; F=/a; tool "$F"`, "/")
+	if len(files) != MaxWrittenFiles+1 || !slices.Contains(files, "tool /a") {
+		t.Errorf("%d lines after 400 written files, want %d and the command", len(files), MaxWrittenFiles+1)
+	}
 	if got, stop := Operands("i=0\n"+big, "/"); size(got) > MaxOperandBytes || len(got) != 3 {
 		t.Errorf("%d commands of %d bytes (stop %q), want 3 and at most %d bytes", len(got), size(got), stop, MaxOperandBytes)
 	}

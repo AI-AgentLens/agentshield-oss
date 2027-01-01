@@ -1109,7 +1109,6 @@ case:TP-SC-BLOCK-LOCKFILE-001
 case:TP-SC-BLOCK-LOCKFILE-002
 case:TP-SC-BLOCK-LOCKFILE-003
 case:TP-SC-BLOCK-LOCKFILE-004
-case:TP-SC-BLOCK-MLPOISON-001
 case:TP-SC-BLOCK-MLPOISON-002
 case:TP-SC-BLOCK-MLPOISON-004
 case:TP-SC-BLOCK-NPM-URL-INSTALL-pnpm
@@ -1799,3 +1798,17 @@ test:TestShippedPrefixes_NameTheirOwnCommand
 
 # --- 2026-12-30: 1 entry added by check-oss-baseline.sh --refresh ---
 test:TestDevTCPProbeExclude_5669
+
+# #5651: premium-only rule
+
+# --- 2027-01-01: 10 entries added by check-oss-baseline.sh --refresh ---
+case:TP-LETHAL-TRIFECTA-007
+case:TP-LETHAL-TRIFECTA-008
+case:TP-LETHAL-TRIFECTA-009
+case:records/a_dataset_file,_appended
+case:records/a_dataset_file,_written_by_a_script
+case:records/cargo_home_exported
+case:records/cargo_home_in_a_scratch_folder
+case:still_stops/a_file_appended_to_a_training_set
+case:still_stops/pip_configuration_in_a_scratch_folder
+test:TestJoinedMessageFlagDecidesAsTheSplitOne

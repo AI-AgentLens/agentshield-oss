@@ -52,6 +52,11 @@ type ActionBlock struct {
 	// whole. Position 1 is the first operand, which is the subcommand for
 	// every program, and -1 is the last. Needs executable.
 	ArgsAt map[int]string `yaml:"args_at,omitempty"`
+	// RedirectsTo: an output redirect writes a file that matches one of these
+	// RE2 patterns, as a whole. A block that also names something about a
+	// command reads that command's redirects; alone it reads every one in the
+	// text, one on a group and one with no command included.
+	RedirectsTo []string `yaml:"redirects_to,omitempty"`
 }
 
 // UnmarshalYAML never returns an error: a decode error would drop the whole
@@ -225,6 +230,13 @@ func decodeActionBlock(n *yaml.Node) (block ActionBlock, rule analyzer.Structura
 			return block, rule, err
 		}
 		rule.ArgsRegex = append(rule.ArgsRegex, w)
+	}
+	for _, p := range block.RedirectsTo {
+		w, err := compileActionPattern("redirects_to", p)
+		if err != nil {
+			return block, rule, err
+		}
+		rule.RedirectsTo = append(rule.RedirectsTo, w)
 	}
 	for pos, p := range block.ArgsAt {
 		w, err := compileActionPattern("args_at", p)

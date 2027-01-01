@@ -24,7 +24,7 @@ import (
 // mcpEvaluatorFromDirs builds a PolicyEvaluator over the packs in the given
 // dirs, merged in order. One dir = the community-only (OSS) build; community
 // then premium = the full build.
-func mcpEvaluatorFromDirs(t *testing.T, dirs ...string) *PolicyEvaluator {
+func mcpEvaluatorFromDirs(t testing.TB, dirs ...string) *PolicyEvaluator {
 	t.Helper()
 	base := DefaultMCPPolicy()
 	pol := base

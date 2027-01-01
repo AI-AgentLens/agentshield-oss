@@ -370,11 +370,11 @@ type HookFile struct {
 	// PowerShellField is the key whose value the harness on Windows runs in
 	// PowerShell. A hook that has it runs that command there and not Field's.
 	PowerShellField string
-	// Comments marks a file the harness reads as JSON with comments. The
-	// entry must then also be in the text the harness parses, after its
-	// comment stripping (cursorStripComments): an entry that is commented
-	// out is not a hook the harness runs (#5184). It is an extra condition
-	// on top of the raw-text test, never a replacement for it.
+	// Comments marks a file the harness reads as JSON with comments: Cursor's.
+	// Its entry is found by structure on every OS, in what Cursor parses
+	// (cursorRunsHook), never by the raw text: the text also matches an entry
+	// that is commented out, sits in a note, or belongs to another event
+	// (#5184).
 	Comments bool
 }
 
@@ -397,7 +397,8 @@ var (
 // Has reports whether a hook file holds AgentShield's hook, for setup: the
 // Windsurf and Cursor "already configured" check and their --disable.
 //
-// Off Windows it is the test those surfaces always had, unchanged: the bytes
+// Cursor's file is judged by structure (cursorRunsHook, #5184). For the others,
+// off Windows it is the test those surfaces always had, unchanged: the bytes
 // contain "agentshield hook" anywhere. On Windows it also passes when one of
 // the commands f locates (Commands) is exactly the command setup writes
 // there (isWindowsHookCommand), which the substring misses twice over: JSON
@@ -420,14 +421,16 @@ func (f HookFile) Has(data []byte) bool { return f.hasOn(runtime.GOOS, anyProgra
 func (f HookFile) Present(data []byte) bool { return f.hasOn(runtime.GOOS, programIsFile, data) }
 
 func (f HookFile) hasOn(goos string, isFile func(string) bool, data []byte) bool {
-	parsed := f.asParsed(data)
-	if bytes.Contains(data, []byte(HookCommand)) && (!f.Comments || f.entrySurvivesParsing(parsed)) {
+	if f.Comments {
+		return f.cursorRunsHook(goos, isFile, data)
+	}
+	if bytes.Contains(data, []byte(HookCommand)) {
 		return true
 	}
 	if goos != "windows" {
 		return false
 	}
-	for _, hook := range f.hooksIn(parsed) {
+	for _, hook := range f.hooksIn(data) {
 		if f.PowerShellField != "" {
 			if cmd, ok := hook[f.PowerShellField].(string); ok {
 				if isWindowsPowerShellCommand(cmd, isFile) {
@@ -437,29 +440,6 @@ func (f HookFile) hasOn(goos string, isFile func(string) bool, data []byte) bool
 			}
 		}
 		if cmd, ok := hook[f.Field].(string); ok && isWindowsHookCommand(cmd) && isFile(windowsProgram(cmd)) {
-			return true
-		}
-	}
-	return false
-}
-
-// entrySurvivesParsing reports whether the entry the raw text holds is still
-// there in what the harness parses: the same text, or a command of this
-// file's hooks that holds it once JSON has decoded the string (an escaped
-// letter, say).
-//
-// hasOn asks it only after the raw text matched. So for a file read with
-// comments the substring test can fail where it used to pass, and never the
-// reverse: text that becomes "agentshield hook" only because a comment
-// between its two halves was removed does not count, wherever it sits (a
-// note, a key, another event). The first version of #5185 looked in the
-// parsed text alone and counted exactly that.
-func (f HookFile) entrySurvivesParsing(parsed []byte) bool {
-	if bytes.Contains(parsed, []byte(HookCommand)) {
-		return true
-	}
-	for _, cmd := range f.commandsIn(parsed) {
-		if strings.Contains(cmd, HookCommand) {
 			return true
 		}
 	}

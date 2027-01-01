@@ -3,7 +3,10 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/AI-AgentLens/agentshield/internal/shellparse"
 )
 
 // Pins for #4337: on a managed host, fail_closed and self-protection block in
@@ -99,6 +102,41 @@ func TestHook_ManagedHostIgnoresNewInstallDefault(t *testing.T) {
 			}
 			if code, stderr := runHookInChildProcess(t, home, claudeCodePayloadDestructive); code != 2 {
 				t.Fatalf("exit %d; want 2 — a managed host must not take the new-install default. stderr:\n%s", code, stderr)
+			}
+		})
+	}
+}
+
+// #4396 records more calls in audit-only mode. On a managed fail_closed host
+// an evaluation that could not run still BLOCKs, for the very calls that are
+// recorded there when it can. The control proves the healthy host records
+// them. The MCP proxies' case is TestMCPProxy_ConfigGuardPastTheChainBound_4823.
+func TestHook_AuditOnly_FailClosedErrorsStillBlock_4396(t *testing.T) {
+	toolCall := spToolPayload("execute_command", map[string]interface{}{"command": "cat " + spHookFile() + " | head -20"})
+	badLabel := strings.Replace(failSafePolicyBadLabel, "defaults:", "enforcement_mode: \"audit-only\"\ndefaults:", 1)
+	pastBound := spBashPayload("cat x" + strings.Repeat("|head", shellparse.MaxChainOperators+1))
+	for _, tc := range []struct {
+		name, policy string
+		corruptMCP   bool
+		payload      string
+		want         int
+	}{
+		{"control: healthy host records the tool call", policyOrgAuditOnly, false, toolCall, 0},
+		{"tool path: corrupt MCP policy", policyOrgAuditOnly, true, toolCall, 2},
+		{"shell: the engine does not build", badLabel, false, spBashPayload("ls -la"), 2},
+		{"shell: readers only, past the chain bound", policyOrgAuditOnly, false, pastBound, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, configDir := newFailSafeHome(t, true, tc.policy)
+			if tc.corruptMCP {
+				writeCorruptMCPPolicy(t, configDir)
+			}
+			code, stderr := runHookInChildProcess(t, home, tc.payload)
+			if code != tc.want {
+				t.Fatalf("exit %d; want %d. stderr:\n%.600s", code, tc.want, stderr)
+			}
+			if log := readFailSafeAuditLog(t, configDir); (tc.want == 2) != strings.Contains(log, failClosedRuleID) {
+				t.Errorf("audit log names %s: %v; want %v", failClosedRuleID, !(tc.want == 2), tc.want == 2)
 			}
 		})
 	}

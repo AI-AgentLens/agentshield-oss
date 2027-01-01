@@ -335,6 +335,40 @@ func TestStatus_WaitingLine(t *testing.T) {
 	}
 }
 
+// TestStatus_FailingUploadNamesTheFault: the advice follows what the server
+// answered, from a real flush to the printed line. Only a refused sign-in asks
+// for a new one.
+func TestStatus_FailingUploadNamesTheFault(t *testing.T) {
+	const login = "run 'agentshield login'"
+	for _, tc := range []struct {
+		name   string
+		status int // 0: nothing listens
+		want   string
+		login  bool
+	}{
+		{"sign-in refused", http.StatusUnauthorized, "no longer accepts your sign-in (401)", true},
+		{"service down", http.StatusServiceUnavailable, "The server answers 503", false},
+		{"bad gateway", http.StatusBadGateway, "The server answers 502", false},
+		{"no answer", 0, "The server did not answer", false},
+		{"too many requests", http.StatusTooManyRequests, "If the server is reachable", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			url := "http://127.0.0.1:1"
+			if tc.status != 0 {
+				url = newFakeSaaS(t, func([]string, string) int { return tc.status }).srv.URL
+			}
+			dir := newQueueHome(t, url)
+			stubFlusher(t, nil)
+			sendRemoteAudit(lossEvent(0, "BLOCK", ""), nil)
+			flushAuditQueue()
+			line := uploadWaitingLine(dir)
+			if !strings.Contains(line, tc.want) || strings.Contains(line, login) != tc.login {
+				t.Errorf("status line %q; want %q, and the sign-in advice: %v", line, tc.want, tc.login)
+			}
+		})
+	}
+}
+
 // TestStatus_SetAsideNamesEachReason: each line is counted under its own
 // reason. A damaged line blames neither the server nor another account.
 func TestStatus_SetAsideNamesEachReason(t *testing.T) {

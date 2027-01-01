@@ -20,6 +20,28 @@ func TestSuggestForShell_RendersDisableCommand(t *testing.T) {
 	}
 }
 
+// The reader of a block message is usually the agent, and AgentShield stops an
+// agent that runs the command the message names (ADR-068). Every hint that
+// prints one says that it is the user's to run.
+func TestHint_SaysTheUserRunsTheCommand(t *testing.T) {
+	kept := []string{"a-rule", enforceRulesRuleID}
+	why := []string{"why", policy.EnforceRulesKeptReason([]string{"a-rule"})}
+	for _, tc := range []struct{ name, out, command string }{
+		{"shell", SuggestForShell([]string{"a-rule"}, "x", false), "disable"},
+		{"mcp", SuggestForMCP([]string{"a-rule"}, false), "disable"},
+		{"shell, enforced rule", SuggestForShellRecord(kept, why, "x", false), "unenforce"},
+		{"mcp, enforced rule", SuggestForMCPRecord(kept, why, false), "unenforce"},
+	} {
+		who, _, found := strings.Cut(tc.out, "    agentshield rule "+tc.command+" a-rule\n")
+		if !found {
+			t.Errorf("%s: no `rule %s` in the hint:\n%s", tc.name, tc.command, tc.out)
+		}
+		if !strings.Contains(who, "the user runs this in their own\nterminal. An agent cannot run it:\n") {
+			t.Errorf("%s: the hint does not say whose command it is:\n%s", tc.name, tc.out)
+		}
+	}
+}
+
 func TestSuggestForShell_NoCommand_RendersPlaceholder(t *testing.T) {
 	out := SuggestForShell([]string{"sc-block-rm-root"}, "", false)
 	if !strings.Contains(out, `agentshield check --shell "<the command>"`) {

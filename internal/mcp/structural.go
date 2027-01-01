@@ -381,7 +381,7 @@ func matchStructuralKeys(toolName string, arguments map[string]interface{}, m MC
 
 	if m.ToolNameRegex != "" {
 		nameSpecified = true
-		re, err := regexp.Compile("(?i)" + m.ToolNameRegex)
+		re, err := cachedRegexp("(?i)" + m.ToolNameRegex)
 		if err == nil && toolNameRegexMatches(re, toolName) {
 			nameMatched = true
 		}
@@ -724,7 +724,7 @@ func matchArgPatternsKeys(valStr string, fm ArgFieldMatch, keyMaterialOnly bool,
 	if len(fm.PatternAny) > 0 {
 		anyMatch := false
 		for _, p := range fm.PatternAny {
-			re, err := regexp.Compile(p)
+			re, err := cachedRegexp(p)
 			if err != nil {
 				continue
 			}
@@ -748,7 +748,7 @@ func matchArgPatternsKeys(valStr string, fm ArgFieldMatch, keyMaterialOnly bool,
 	// PatternAll: all patterns must match
 	if len(fm.PatternAll) > 0 {
 		for _, p := range fm.PatternAll {
-			re, err := regexp.Compile(p)
+			re, err := cachedRegexp(p)
 			if err != nil || !hasCountingMatch(re, valStr, excused, memo) {
 				return false
 			}
@@ -763,7 +763,7 @@ func matchArgPatternsKeys(valStr string, fm ArgFieldMatch, keyMaterialOnly bool,
 			if slices.Contains(fm.PatternNotMatch, p) {
 				continue
 			}
-			re, err := regexp.Compile(p)
+			re, err := cachedRegexp(p)
 			if err == nil && memo.matchString(re, valStr) {
 				return false
 			}

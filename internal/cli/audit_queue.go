@@ -308,7 +308,7 @@ func resumeAuditUpload() {
 		return
 	}
 	_ = updateAuditState(dir, func(s *auditQueueState) {
-		s.Failures, s.RetryAfter, s.HeadCursor, s.HeadFailures = 0, 0, 0, 0
+		s.Failures, s.RetryAfter, s.HeadCursor, s.HeadFailures, s.LastStatus = 0, 0, 0, 0, 0
 	})
 	kickAuditFlusher()
 }
@@ -327,7 +327,9 @@ func auditBackingOff(s auditQueueState, now time.Time) bool {
 
 // auditQueueState is state.jsonl. RetryAfter is unix milliseconds.
 // HeadCursor and HeadFailures count consecutive retryable failures of the
-// batch starting at HeadCursor (the head-of-line guard).
+// batch starting at HeadCursor (the head-of-line guard). LastStatus is what the
+// last failed upload got: the HTTP status, or auditNoAnswer. Only `agentshield
+// status` reads it, to say what to do; no upload decision does.
 type auditQueueState struct {
 	Cursor       int64 `json:"cursor"`
 	Failures     int   `json:"failures,omitempty"`
@@ -336,7 +338,11 @@ type auditQueueState struct {
 	HeadFailures int   `json:"head_failures,omitempty"`
 	Dropped      int64 `json:"dropped,omitempty"`
 	DeadDropped  int64 `json:"dead_dropped,omitempty"`
+	LastStatus   int   `json:"last_status,omitempty"`
 }
+
+// auditNoAnswer is LastStatus when no HTTP answer came back at all.
+const auditNoAnswer = -1
 
 // readAuditState reads state.jsonl; missing or unreadable reads as zero,
 // which at worst re-sends events the SaaS then drops as repeats.
@@ -753,7 +759,7 @@ func flushAuditQueue() flushResult {
 	persist := func(fn func(*auditQueueState)) bool { return updateAuditState(dir, fn) == nil }
 	delivered := func(end int64) func(*auditQueueState) {
 		return func(s *auditQueueState) {
-			s.Cursor, s.Failures, s.RetryAfter, s.HeadCursor, s.HeadFailures = end, 0, 0, 0, 0
+			s.Cursor, s.Failures, s.RetryAfter, s.HeadCursor, s.HeadFailures, s.LastStatus = end, 0, 0, 0, 0, 0
 		}
 	}
 	const unrecordable = "progress could not be recorded"
@@ -860,7 +866,7 @@ func flushAuditQueue() flushResult {
 					continue
 				}
 			}
-			if !persist(func(s *auditQueueState) { recordAuditFailure(s, cursor, auditNow()) }) {
+			if !persist(func(s *auditQueueState) { recordAuditFailure(s, cursor, auditNow(), status) }) {
 				return stop(unrecordable)
 			}
 			return stop("upload failed, backing off: " + uploadFailure(status, err))
@@ -933,11 +939,15 @@ func auditProbeAhead(client *http.Client, creds *auth.Credentials, acct, path st
 // recordAuditFailure counts one retryable failure of the batch at cursor and
 // opens the backoff window. A failure inside an already-open window is not
 // counted again (an uploader started before the window opened).
-func recordAuditFailure(s *auditQueueState, cursor int64, now time.Time) {
+func recordAuditFailure(s *auditQueueState, cursor int64, now time.Time, status int) {
 	if auditBackingOff(*s, now) {
 		return
 	}
 	s.Failures++
+	s.LastStatus = status
+	if status == 0 {
+		s.LastStatus = auditNoAnswer
+	}
 	delay := auditBackoffMax
 	if s.Failures < 30 {
 		if d := auditBackoffBase << (s.Failures - 1); d > 0 && d < auditBackoffMax {

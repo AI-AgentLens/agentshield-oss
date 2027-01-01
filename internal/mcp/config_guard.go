@@ -16,6 +16,9 @@ type ConfigGuardFinding struct {
 	Category string `json:"category"`
 	Reason   string `json:"reason"`
 	ArgName  string `json:"arg_name"`
+	// TaxonomyRef is the finding's taxonomy node, or "" when it has none
+	// (configGuardNode, #5328).
+	TaxonomyRef string `json:"taxonomy,omitempty"`
 }
 
 // ConfigGuardResult is the result of checking a tool call for config file writes.
@@ -175,11 +178,12 @@ func CheckConfigGuard(toolName string, arguments map[string]interface{}) ConfigG
 			for _, cfg := range protectedConfigs {
 				if matchConfigPath(p, cfg.pattern) {
 					result.Findings = append(result.Findings, ConfigGuardFinding{
-						Path:     p,
-						Pattern:  cfg.pattern,
-						Category: cfg.category,
-						Reason:   cfg.reason,
-						ArgName:  argName,
+						Path:        p,
+						Pattern:     cfg.pattern,
+						Category:    cfg.category,
+						Reason:      cfg.reason,
+						ArgName:     argName,
+						TaxonomyRef: configGuardNode(toolName, arguments, argName, p, cfg),
 					})
 				}
 			}
@@ -192,6 +196,12 @@ func CheckConfigGuard(toolName string, arguments map[string]interface{}) ConfigG
 	// unchanged, so this one only adds the spellings it missed.
 	if !result.Blocked && len(result.Findings) == 0 {
 		result.Findings = append(result.Findings, selfProtectFindings(toolName, arguments)...)
+	}
+	// Windows only: a path with no drive letter, on the current drive (#5061).
+	if len(result.Findings) == 0 {
+		if driven, ok := currentDriveArguments(arguments, true); ok {
+			return CheckConfigGuard(toolName, driven)
+		}
 	}
 	result.Blocked = len(result.Findings) > 0
 	return result

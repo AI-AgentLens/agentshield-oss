@@ -114,20 +114,6 @@ func TestApplyModeKeepingSelfProtection(t *testing.T) {
 	}
 }
 
-// The proxies' keep reading is unchanged from main: it still keeps a BLOCK
-// whose arguments merely name a target, read or write. Pinned so narrowing it
-// is a deliberate change of the proxies' contract, not a side effect.
-func TestKeepsSelfProtectionBlock_ProxyReadingUnchanged(t *testing.T) {
-	setTestHome(t, t.TempDir())
-	e := keepTestEvaluator()
-	if !e.KeepsSelfProtectionBlock("zq_read_file", pathArg(asPolicy), []string{"zq-plain-block"}) {
-		t.Error("proxy keep: a read naming AgentShield's config is kept on main; want it kept")
-	}
-	if e.KeepsSelfProtectionBlock("zq_read_file", pathArg(shellRC), []string{"zq-plain-block"}) {
-		t.Error("proxy keep reading: shell rc is not a keep target; the proxies keep it through their guard instead")
-	}
-}
-
 // The shell rules get the MCP index's per-rule test, BLOCK rules only.
 func TestShellSelfProtectionRules(t *testing.T) {
 	pol := &policy.Policy{Rules: []policy.Rule{
@@ -182,6 +168,13 @@ func TestShellSelfProtectionKeep(t *testing.T) {
 		{"echo x >" + ">" + " " + shellRC, []string{"zq-plain"}, false},
 		{"cp evil " + sshConfig, []string{"zq-plain"}, false},
 		{"r" + "m -rf /", []string{"zq-plain"}, false},
+		// #4396: a command that only reads is not a change; one with any
+		// other part may be.
+		{"cat " + asPolicy + " | head -20", []string{"zq-plain"}, false},
+		{"cat " + asPolicy + " | tee " + hookFile, []string{"zq-plain"}, true},
+		// Kept on purpose (ADR-066): whether a shell's * matches a dot file is
+		// an option that can be set outside the command text.
+		{"r" + "m -rf ~/*", []string{"zq-plain"}, true},
 	} {
 		if got, _ := keep(tc.command, tc.rules, nil); got != tc.want {
 			t.Errorf("%q %v: keep %v, want %v", tc.command, tc.rules, got, tc.want)

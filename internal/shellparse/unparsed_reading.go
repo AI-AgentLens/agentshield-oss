@@ -41,6 +41,9 @@ const maxUnparsedDepth = 3
 // starts again at the next cut. This knows where commands can start, not which
 // compound forms exist, so a form nobody listed is read the same way.
 //
+// A heredoc without its delimiter line is closed at the end of the text, as the
+// shells do (closeHeredocs).
+//
 // Cuts are never made inside quotes, comments or a heredoc body, so text that
 // is data stays data. An unclosed quote runs to the end of the text, and
 // nothing after it is read.
@@ -75,6 +78,9 @@ func unparsedReadingOf(command string) (reading string) {
 			reading = ""
 		}
 	}()
+	if closed := closeHeredocs(command); closed != "" {
+		return closed
+	}
 	u := unparsedReader{left: maxUnparsedRestarts}
 	u.read(command, 0)
 	out := strings.Join(u.stmts, "\n")
@@ -133,6 +139,9 @@ func (u *unparsedReader) add(src string) bool {
 	if !parsesAsBash(src) {
 		folded, changed := pathnorm.FoldObfuscatingBackslashesUnquoted(src)
 		if !changed || !parsesAsBash(folded) {
+			folded = closeHeredocs(src)
+		}
+		if folded == "" {
 			return false
 		}
 		src = folded

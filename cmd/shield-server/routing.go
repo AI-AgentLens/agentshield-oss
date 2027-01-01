@@ -241,8 +241,9 @@ func (s *Server) readLane(l route.Lane, req evaluateRequest, rc *routedCall) (se
 
 // evalErrorRuleID is the rule id of the AUDIT a lane failure decides, the
 // one the hook's fail-safe boundary writes outside managed fail_closed
-// (internal/cli/fail_safe.go). shield-server has no managed fail_closed
-// (docs/shield-server.md, "Fail-safe, not fail-closed").
+// (internal/cli/fail_safe.go). shield-server writes it under fail_closed too,
+// which there covers only a refused request (docs/shield-server.md,
+// "Fail-safe, not fail-closed").
 const evalErrorRuleID = "agentshield-eval-error"
 
 // laneFailure is the reading of a lane that could not decide (ADR-001 D9):

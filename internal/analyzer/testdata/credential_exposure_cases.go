@@ -3179,6 +3179,26 @@ var ShadowReadCases = []TestCase{
 		Description:      `Reading BSD/macOS master password database (/etc/master.passwd), the shadow equivalent on BSD systems. Matched by sec-block-etc-shadow regex.`,
 		Tags:             []string{"canonical", "critical", "macos", "bsd"},
 	},
+	{
+		ID:               "TP-SHADOW-NEEDLE-WORD-001",
+		Command:          `grep {root,/etc/shadow}`,
+		ExpectedDecision: "BLOCK",
+		Classification:   "TP",
+		TaxonomyRef:      "credential-exposure/password-db-access/system-shadow-read",
+		Analyzer:         "regex",
+		Description:      `The brace list becomes two words: root is the pattern and the path is the file that is read.`,
+		Tags:             []string{"tp", "shadow", "search-needle", "issue-5371"},
+	},
+	{
+		ID:               "TP-SHADOW-NEEDLE-WORD-002",
+		Command:          `grep /etc/shadow \-eroot`,
+		ExpectedDecision: "BLOCK",
+		Classification:   "TP",
+		TaxonomyRef:      "credential-exposure/password-db-access/system-shadow-read",
+		Analyzer:         "regex",
+		Description:      `The shell drops the backslash, so -eroot supplies the pattern and the path is a file.`,
+		Tags:             []string{"tp", "shadow", "search-needle", "issue-5371"},
+	},
 
 	// --- TRUE NEGATIVES ---
 

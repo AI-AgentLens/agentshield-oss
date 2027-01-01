@@ -489,17 +489,7 @@ func grepNeedleSpan(args []*syntax.Word) (byteSpan, bool) {
 				if leadingDashUnresolved(w) {
 					return byteSpan{}, false
 				}
-				// A wholly-dynamic bare word is the needle ONLY when it cannot
-				// itself run code before grep sees it. `grep "$(cmd)" file` and
-				// `grep <(cmd) file` execute cmd first — redacting the word here
-				// would suppress a rule that should fire on the executed text, a
-				// live bypass shared by every rule using search_needle (#3729).
-				// A plain variable reference ($p, "$p", ${x:-default}) carries no
-				// such risk and stays the needle, unchanged from before the fix.
-				if containsExecutingExpansion(w) {
-					return byteSpan{}, false
-				}
-				return wholeWordSpan(w), true
+				// Not a flag: the pattern operand, judged below like any other.
 			}
 			if t == "--" {
 				endOfFlags = true
@@ -527,24 +517,15 @@ func grepNeedleSpan(args []*syntax.Word) (byteSpan, bool) {
 			}
 			// grep permutes options: in `grep /etc/shadow -e root` the first
 			// positional is a FILE, because a later -e supplies the pattern.
-			if laterPatternOption(args[i+1:], booleanFlags) {
+			if mayHideDash(w) || laterPatternOption(args[i+1:], booleanFlags) {
 				return byteSpan{}, false
 			}
 		}
-		// The #3729 refusal again, for the one path that skips it above: after
-		// an end-of-flags `--` the word is the pattern whatever it looks like,
-		// so `grep -- "$(cmd)" file` reaches here unchecked, and cmd runs before
-		// grep starts. Crediting it as inert text would excuse the executed
-		// command for every rule that uses search_needle. On the paths that
-		// already checked, this is a second look at the same word.
-		if containsExecutingExpansion(w) {
-			return byteSpan{}, false
-		}
-		// An unquoted glob in the pattern slot is expanded by the shell before
-		// grep starts: the first match becomes the pattern and the others are
-		// files it reads (`grep -v ~/.ssh/*`, #5217). The word is then not
-		// inert text, so no needle is credited and every rule keeps reading it.
-		if wordHasUnquotedGlob(w) {
+		// The one test of a needle, on every path: `grep "$(cmd)" f` runs cmd
+		// before grep starts (#3729), and a wildcard, a brace list or an
+		// unquoted variable becomes more words, the later ones files that grep
+		// reads (#5217, #5371).
+		if !isOneInertWord(w) {
 			return byteSpan{}, false
 		}
 		return wholeWordSpan(w), true
@@ -568,6 +549,8 @@ func laterPatternOption(rest []*syntax.Word, booleanFlags string) bool {
 		switch {
 		case t == "--":
 			return false // operands from here on
+		case !strings.HasPrefix(t, "-") && mayHideDash(w):
+			return true
 		case t == "":
 			if leadingDashUnresolved(w) {
 				return true
@@ -715,13 +698,8 @@ func inertNeedleTail(parts []syntax.WordPart) bool {
 		case *syntax.Lit, *syntax.SglQuoted:
 			// literal bytes — inert
 		case *syntax.DblQuoted:
-			for _, inner := range pp.Parts {
-				switch inner.(type) {
-				case *syntax.Lit, *syntax.ParamExp:
-					// "$p" — a quoted variable substitution: one token, no exec
-				default:
-					return false // "$(cmd)"/"$((…))" inside quotes: executes
-				}
+			if !quotedPartsAreOneWord(pp.Parts) {
+				return false // "$(cmd)", "${x:-$(cmd)}" run cmd; "$@" is many words
 			}
 		default:
 			return false // unquoted $p (word-splits) or $(cmd) (executes)

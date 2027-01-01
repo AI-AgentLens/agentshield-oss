@@ -2,6 +2,7 @@ package policy
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -446,6 +447,44 @@ func TestNonAllowPrefixKeepsBareSubstringMatch(t *testing.T) {
 	// ADR-042 moved that rule to a parsed match; the prefix matcher is as it was.
 	if !matchCommandPrefix("setpriv --reuid 1000 bash", rule) {
 		t.Error("AUDIT prefix rule must keep bare-substring semantics — boundary narrowing is ALLOW-only")
+	}
+}
+
+// TestAllowPrefix_ShippedPoliciesWithholdWrites: the read-only rules of the
+// two shipped policies keep their ALLOW for the reading forms only (ADR-074).
+func TestAllowPrefix_ShippedPoliciesWithholdWrites(t *testing.T) {
+	tmpl, err := Load(filepath.Join("..", "..", "configs", "default_policy.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name          string
+		pol           *Policy
+		rule          string
+		reads, writes []string
+	}{
+		{"DefaultPolicy", DefaultPolicy(), "allow-safe-readonly",
+			[]string{"git diff", "git diff HEAD~1 --stat", "git status"},
+			[]string{"git diff --output=x.patch", "git diff HEAD --output x.patch"}},
+		{"configs/default_policy.yaml", tmpl, "allow-readonly",
+			[]string{"find src -name '*.go'", "git branch -a", "git log --oneline", "git diff HEAD~1"},
+			[]string{"find src -name x -delete", "find src -r" + "m", "find src -exec touch {} +", "git branch -D main",
+				"git log -p --output=x", "git diff --output=x"}},
+	} {
+		eng, err := NewEngineWithAnalyzers(tc.pol, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range tc.reads {
+			if got := eng.Evaluate(c, nil); got.Decision != DecisionAllow {
+				t.Errorf("%s: %q: got %v %v, want ALLOW", tc.name, c, got.Decision, got.TriggeredRules)
+			}
+		}
+		for _, c := range tc.writes {
+			if got := eng.Evaluate(c, nil); got.Decision == DecisionAllow || slices.Contains(got.TriggeredRules, tc.rule) {
+				t.Errorf("%s: %q: got %v %v, want the ALLOW withheld", tc.name, c, got.Decision, got.TriggeredRules)
+			}
+		}
 	}
 }
 

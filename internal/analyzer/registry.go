@@ -1,6 +1,11 @@
 package analyzer
 
-import "github.com/AI-AgentLens/agentshield/internal/abandon"
+import (
+	"fmt"
+
+	"github.com/AI-AgentLens/agentshield/internal/abandon"
+	"github.com/AI-AgentLens/agentshield/internal/shellparse"
+)
 
 // Registry is an ordered collection of analyzers that runs them in sequence,
 // threading the AnalysisContext through each layer. Each analyzer enriches
@@ -74,14 +79,22 @@ func NewRegistry(analyzers []Analyzer, combiner *Combiner) *Registry {
 // RunAll executes all registered analyzers in order, collects findings,
 // and returns the combined result. The defaultDecision is a string (e.g., "AUDIT")
 // to avoid importing the policy package.
+//
+// An analyzer that panics adds no findings, and the others still run (#4334).
+// The first one is returned as CombinedResult.Crashed; the engine decides what
+// it means once every reading of the command is in.
 func (r *Registry) RunAll(ctx *AnalysisContext, defaultDecision string) CombinedResult {
 	var allFindings []Finding
+	var crashed *PanicError
 
 	for _, a := range r.analyzers {
 		// An evaluation the hook's watchdog has already answered stops here
 		// (#4785); otherwise this returns at once.
 		abandon.Checkpoint()
-		findings := a.Analyze(ctx)
+		findings, p := analyzeRecovering(a, ctx)
+		if p != nil && crashed == nil {
+			crashed = p
+		}
 		allFindings = append(allFindings, findings...)
 	}
 
@@ -92,7 +105,34 @@ func (r *Registry) RunAll(ctx *AnalysisContext, defaultDecision string) Combined
 
 	allFindings = settleWaiting(r.combiner, allFindings, defaultDecision)
 
-	return r.combiner.Combine(allFindings, defaultDecision)
+	combined := r.combiner.Combine(allFindings, defaultDecision)
+	combined.Crashed = crashed
+	return combined
+}
+
+// PanicError is an analyzer's panic, naming the analyzer.
+type PanicError struct {
+	Analyzer string
+	Value    any
+}
+
+func (e *PanicError) Error() string {
+	return fmt.Sprintf("the %s analyzer panicked: %v", e.Analyzer, e.Value)
+}
+
+// analyzeRecovering runs one analyzer and returns its panic as an error. The
+// chain bound's panic is an answer, not a crash: it passes through to
+// shellparse.GuardChainBound.
+func analyzeRecovering(a Analyzer, ctx *AnalysisContext) (findings []Finding, crashed *PanicError) {
+	defer func() {
+		if p := recover(); p != nil {
+			if _, ok := p.(*shellparse.ChainTooLongError); ok {
+				panic(p)
+			}
+			findings, crashed = nil, &PanicError{Analyzer: a.Name(), Value: p}
+		}
+	}()
+	return a.Analyze(ctx), nil
 }
 
 // Analyzers returns the list of registered analyzers (for inspection/testing).

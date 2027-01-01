@@ -582,7 +582,7 @@ type EvalResult struct {
 	Reasons        []string `json:"reasons,omitempty"`
 	// TaxonomyRefs holds the taxonomy node ids of the rules behind this
 	// decision (deduped, empties dropped). Built-in intercepts that have no
-	// taxonomy entry (unicode-* other than unicode-zero-width, protected-path
+	// taxonomy entry (the unicode-* ids in unicodeWithoutNode, protected-path
 	// on a pattern with no node, enterprise-self-protect) contribute nothing
 	// rather than a placeholder — an unresolvable ref is worse than an absent
 	// one for attestation. Issue #3111. The reviewed exceptions are

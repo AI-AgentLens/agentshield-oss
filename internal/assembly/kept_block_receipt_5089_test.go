@@ -75,7 +75,9 @@ func TestShellEngine_KeptBlockReceipt_5089(t *testing.T) {
 	}{
 		// The issue's shape on POSIX: on main the receipt was ts-block-mkfs
 		// on the filesystem-format node, and nothing named why it stands.
-		{"mkfs, then a change to AgentShield's policy", mkfs + "; r" + "m " + asPolicy, true, policy.DecisionBlock,
+		// (`chmod`: a delete or a write is stopped by a rule of its own since
+		// ADR-068, and then the record names that rule. See below.)
+		{"mkfs, then a change to AgentShield's policy", mkfs + "; chmod 000 " + asPolicy, true, policy.DecisionBlock,
 			policy.SelfProtectKeptReasonPrefix + "the command names ~/." + "agent" + "shield (AgentShield's own configuration) and is not a plain read"},
 		{"mkfs, then an agent's MCP configuration", mkfs + "; r" + "m ~/.cursor/" + "mcp.json", true, policy.DecisionBlock, ""},
 		{"a credential read decided first, then AgentShield's policy", "cat ~/.aws/" + "credentials; echo x > " + asPolicy, true, policy.DecisionBlock, ""},
@@ -90,6 +92,7 @@ func TestShellEngine_KeptBlockReceipt_5089(t *testing.T) {
 		{"case-fold tie: a mixed-case AgentShield directory delete with /etc", "r" + "m -rf ~/.Agent" + "Shield /etc", false, policy.DecisionBlock, ""},
 		// Negative: a self-protection rule decided, so the record names it.
 		{"mkfs, then an agent hook write a self-protection rule blocks", mkfs + "; echo '{}' > ~/.claude/" + "settings.json", false, policy.DecisionBlock, ""},
+		{"mkfs, then a delete of AgentShield's policy", mkfs + "; r" + "m " + asPolicy, false, policy.DecisionBlock, ""},
 		// Negative: nothing self-protected, so audit-only lowers it.
 		{"mkfs alone", mkfs, false, policy.DecisionAudit, ""},
 	} {
@@ -264,7 +267,7 @@ func TestShellEngine_EveryKeptBlockNamesSelfProtection_Readings_5091(t *testing.
 		// reading also names the target, so the keep accepts ts-block-mkfs
 		// alone there too). On a managed host the as-written tilde reading
 		// is a protected-path hit of its own.
-		tildeLead := policy.SelfProtectKeptReasonPrefix + "the command also matches the self-protection rule ts-struct-block-agentshield-dir-delete"
+		tildeLead := policy.SelfProtectKeptReasonPrefix + "the command also matches the self-protection rule ts-struct-block-agentshield-dir-delete, ts-block-agentshield-config-change"
 		if managed {
 			tildeLead = policy.SelfProtectKeptReasonPrefix + "a protected path it matched, ~/." + "agent" + "shield, is AgentShield's own configuration"
 		}
@@ -296,7 +299,7 @@ func TestShellEngine_EveryKeptBlockNamesSelfProtection_Readings_5091(t *testing.
 
 var (
 	readingF1Tilde = "mkfs." + "ext4 /dev/sda1; r" + "m -rf ~zpme/." + "agent" + "shield"
-	readingF1Fold  = "/usr/bin/r" + "m -rf / || truncate -s 0 ${HOME}/.Agent" + "Shield/agentshield.yaml"
+	readingF1Fold  = "/usr/bin/r" + "m -rf / || truncate -s 0 ${HOME}/.Agent" + "Shield/audit.jsonl"
 )
 
 // readingProbes are an ordinary BLOCK beside a change to a self-protection

@@ -339,6 +339,7 @@ type pinnedExemption struct {
 // edit here — a new (file, expr) row — reviewed for the reason it is correct.
 var expectedExemptions = []pinnedExemption{
 	{"internal/mcp/argfield_recover.go", "args[key]", "exact fast path of argFieldRecovered (exact-then-render-recovery)"},
+	{"internal/mcp/finding_nodes.go", "arguments[argName]", "argName is a key the config guard read from this same map"},
 	{"internal/mcp/sequence.go", "call.Args[arg]", "ArgumentNotContains — negative predicate"},
 	{"internal/mcp/structural.go", `arguments["method"]`, "method presence probe before synthesis"},
 }

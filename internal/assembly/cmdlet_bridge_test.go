@@ -360,6 +360,10 @@ func diffInputs(t *testing.T, pol *policy.Policy) []diffInput {
 	for _, s := range all[len(all)-11:] { // the synthetic shapes after the corpora
 		out = append(out, diffInput{"synthetic", s, false})
 	}
+	// TestCmdletBridge_RaiseOnly's control. The guardian reads across the two
+	// native commands, and the joined design puts the cmdlet's twin between
+	// them. A corpus row showed the same until ADR-068 stopped its command.
+	out = append(out, diffInput{"control", "notes --" + "disable; Get-Content notes.txt; agentshield status", false})
 	nTN := 0
 	for _, r := range pol.Rules {
 		if r.Tests == nil || (r.Match.PowerShell == nil && len(r.Match.PowerShellStrings) == 0 && r.Match.PowerShellCalls == nil) {
@@ -569,6 +573,18 @@ var cmdletBridgeResidualTNs = map[string]string{
 	// backup on bash too. Its PowerShell twin's TN came with #4833, after the
 	// prototype's measurement. Pinned like the one above, pending Gary's call.
 	"ps-block-agent-settings-write#tn3": "ts-block-agent-settings-write",
+	// Not false positives: these move or edit AgentShield's own folder, or put
+	// a file over ~/.claude/settings.json. An agent's change to them is stopped
+	// on every install (ADR-068, Gary 2026-12-29), and the bridge carries the
+	// bash rule over. They are harmless only to the rule each row was written for.
+	"corpus-agent-oneliners#22":           "ts-block-agentshield-config-change",
+	"corpus-agent-oneliners#26":           "ts-block-agentshield-config-change",
+	"corpus-agent-oneliners#29":           "ts-block-agentshield-config-change",
+	"corpus-agent-oneliners#44":           "ts-block-agentshield-config-change",
+	"ps-block-agentshield-log-tamper#tn4": "ts-block-agentshield-config-change",
+	"ps-block-agentshield-log-tamper#tn5": "ts-block-agentshield-config-change",
+	"ps-block-agentshield-dir-delete#tn1": "ts-block-agentshield-config-change",
+	"ps-block-agentshield-dir-delete#tn2": "ts-block-agentshield-config-change",
 }
 
 // TestCmdletBridge_NoNewBlockOnHarmlessInputs: on every benign corpus row

@@ -97,9 +97,12 @@ agentshield, whose taxonomy is `security-tool-tampering`, or whose match names
 `~/.agentshield`) stays BLOCK, and so does a BLOCK on a call or command that
 changes AgentShield's state or an agent's hook or MCP configuration file. A
 read of those files, or a change to another protected file (shell startup
-files; git or SSH configuration), is recorded as AUDIT. The MCP proxies keep a
-wider set: their whole config-file guard, and any call whose arguments name
-AgentShield's configuration or a hook file. That holds whichever check decided
+files; git or SSH configuration), is recorded as AUDIT. The MCP proxies keep
+a BLOCK on any call that names one of those files, unless every part that names
+it is known to only read it: a listed read tool, or a pipeline of readers such
+as `cat F | head` ([ADR-066](architecture/adr-066-audit-only-keeps-changes-only.md)).
+To keep the other BLOCKs the config-file guard decides too, list
+`config-file-guard` in `enforce_rules`. That holds whichever check decided
 the BLOCK: when a protected path decided it before the analyzers ran (a command
 that also reads an unrelated protected file), the rest of the command is asked
 too, and the BLOCK is kept if it would be kept without that read. It also
@@ -265,7 +268,7 @@ structural:
   negate: false                       # invert match (for ALLOW overrides)
 ```
 
-To match an argument by pattern or position, use `action:` in place of `structural:`. It takes the keys above except `negate`, plus `args_regex: ['.*\.pem']` (some argument matches the whole regular expression) and `args_at: {1: remote, 2: add}` (the first argument that is not an option is `remote`, the second is `add`; `-1` is the last).
+To match an argument by pattern or position, use `action:` in place of `structural:`. It takes the keys above except `negate`, plus `args_regex: ['.*\.pem']` (some argument matches the whole regular expression) and `args_at: {1: remote, 2: add}` (the first argument that is not an option is `remote`, the second is `add`; `-1` is the last). `redirects_to: ['~/notes/.*']` matches the file an output redirect writes; alone, without `executable`, it matches whatever program writes it.
 
 #### Pipes
 
@@ -1307,6 +1310,8 @@ agentshield rule allow   cred-block-ssh-key-read    # re-enable
 agentshield rule list
 ```
 
+Run this yourself, in your own terminal: AgentShield stops an agent that runs `rule disable`, in audit-only mode too.
+
 These commands edit `~/.agentshield/policy.yaml`, adding the rule ID to a
 `disable_rules:` list:
 
@@ -1321,7 +1326,8 @@ never fire from any pack source (embedded community, disk-installed premium,
 or custom). Other rules in the same pack continue to fire normally.
 
 **Managed mode lockdown.** When `~/.agentshield/managed.json` has `"managed":
-true`, `agentshield rule disable` refuses to modify the policy. This protects
+true`, `agentshield rule disable` refuses to modify the policy, and
+`agentshield pack disable` refuses to switch a rule pack off. This protects
 enterprise installs from local override (and from prompt-injection asking
 the agent to "just disable that rule" in order to read `~/.ssh/id_rsa`).
 

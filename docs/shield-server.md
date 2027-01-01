@@ -40,7 +40,8 @@ self-protection: a BLOCK that a self-protection rule decided, or a BLOCK on a
 call or command that changes AgentShield's state or an agent's hook or MCP
 configuration file (shell and MCP alike), is answered `BLOCK` in either mode,
 exactly as enforce mode answers it, with no `original_decision`. A read of
-those files is not a change and is answered `AUDIT`. A BLOCK that a rule
+those files, or a pipeline of readers such as `cat F | head` (#4396), is not a
+change and is answered `AUDIT`. A BLOCK that a rule
 listed in the shell policy's `enforce_rules` decided is also answered `BLOCK`
 in audit-only mode, shell and tool call alike: `rules` start with the rule
 that decided, and `policy-enforce-rules` follows them (#5302). Behind an LLM
@@ -112,6 +113,20 @@ clients then let the call run with a warning, unless they are set to fail
 closed, so the server writes an `AUDIT` record (`mcp-extract-fail-open`) that
 says so. A number too large for a float64 (`1e400`) is not a reason to refuse:
 it is evaluated as the text it was sent as.
+
+**Under `fail_closed` a refused request is a BLOCK (ADR-073).** When the
+server's own `~/.agentshield/managed.json` sets `"fail_closed": true`, the
+answer to such a request is a verdict instead of the 400: status 200,
+`"decision": "BLOCK"`, rule `enterprise-fail-closed`, `"mode": "managed"`, in
+audit-only mode too, and the record says the same. So is a request with more data
+after its JSON, which the server otherwise ignores. Every client stops on it as
+on any BLOCK, including clients installed before this change. What it does not
+cover: a client that gives up before the answer arrives (its timeout) still
+lets the call run, and so does a call that never reaches the server. For those,
+set `AGENTSHIELD_REMOTE_FAIL_CLOSED=1` on the client; it also stops a call whose
+hook input the client cannot read, or that has no command where one belongs.
+A request that never arrived whole keeps its `AUDIT` record. The file is read
+at startup, and a managed server ignores `--log`.
 
 **Without the key** (an older client, a CI wrapper, a gateway callout) a
 request decides exactly as before step 2: `command` takes the shell pipeline,
@@ -204,7 +219,7 @@ shell profile):
 | `AGENTSHIELD_SERVER_URL` | `http://127.0.0.1:8383` | shield-server base URL |
 | `AGENTSHIELD_SERVER_TOKEN` | — | bearer token, when the server requires one |
 | `AGENTSHIELD_REMOTE_TIMEOUT_SECONDS` | `5` | per-evaluation HTTP timeout |
-| `AGENTSHIELD_REMOTE_FAIL_CLOSED` | off | `1` = block when the server is unreachable (default fail-open, matching the local hook) |
+| `AGENTSHIELD_REMOTE_FAIL_CLOSED` | off | `1` = block when the server is unreachable or answers with an error, or the client cannot read the hook input (default fail-open, matching the local hook). A server under `fail_closed` stops a call it cannot evaluate without this setting |
 
 Behavior mapping (kept in lock-step with `internal/cli/hook.go`):
 every request carries the routing key (harness `claude-code`, or `codex` when
@@ -371,14 +386,16 @@ to #4248 (most credential rules match only MCP tool names).
 - **Loopback by default.** Non-loopback binding requires a static bearer
   token (`Authorization: Bearer …`, constant-time compare).
 - **Fail-safe, not fail-closed.** Pack load failures degrade to warnings +
-  `degraded: true`; managed-mode fail-closed semantics arrive with Phase 1.
+  `degraded: true`. The server's own `fail_closed` stops a request it cannot
+  evaluate (ADR-073, above); the other managed-mode fail-closed semantics
+  arrive with Phase 1.
   A shell text with more than 32,768 `|`, `|&`, `||` and `&&` operators, or
   one whose nested shell text has that many once its variables are
   substituted, is not parsed (#4778): walking the parser's tree for it
   overflowed the Go stack and killed the server with every request in
   flight. It is answered AUDIT `agentshield-eval-error` with a
-  `chain_too_long` note (the server has no managed host, so the hook's
-  managed BLOCK past the bound does not apply), on every shell reading (`readShell`: a request with
+  `chain_too_long` note (the hook's managed BLOCK past the bound does
+  not apply here, `fail_closed` or not), on every shell reading (`readShell`: a request with
   no key, a routed POSIX lane, the PowerShell lane's nested bash texts and
   native-command bridge). A shell text nested deeper than 64 levels is
   different: it is a BLOCK, `shell-nesting-too-deep` (#4784, ADR-067), so it is

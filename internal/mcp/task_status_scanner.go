@@ -3,6 +3,7 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -127,26 +128,20 @@ func scanTaskProse(name, status string, raw json.RawMessage) RPCErrorProseScanRe
 	return result
 }
 
-// parseTaskStatusResponseFields shallow-parses a tasks/get-shaped result. ok
-// is false when the result is not an object or lacks both taskId and status
-// — the pair DispatchServerResponse's routing table uses to recognize this
-// shape. fields is returned so the caller can rewrite one entry in place
-// while preserving every other field (including vendor extensions) verbatim.
-func parseTaskStatusResponseFields(result json.RawMessage) (fields map[string]json.RawMessage, status string, ok bool) {
-	if err := json.Unmarshal(result, &fields); err != nil || len(fields) == 0 {
-		return nil, "", false
-	}
+// taskStatus returns the status of the task whose members are given. ok is
+// false when it lacks taskId or status, the pair DispatchServerResponse's
+// routing table uses to recognize a task. A status that is not a string reads
+// as "" (decode-idiom fail-open lesson, wire_shape.go): ScanTaskStatusError
+// treats that as not-asserted-failure and still runs the unconditional pattern
+// groups.
+func taskStatus(fields map[string]json.RawMessage) (status string, ok bool) {
 	_, hasTaskID := fields["taskId"]
-	statusRaw, hasStatus := fields["status"]
+	raw, hasStatus := fields["status"]
 	if !hasTaskID || !hasStatus {
-		return nil, "", false
+		return "", false
 	}
-	// A malformed/non-string status is tolerated (decode-idiom fail-open
-	// lesson, wire_shape.go): leave status "" rather than bail out of the
-	// whole scan. ScanTaskStatusError treats "" as not-asserted-failure and
-	// still runs the unconditional pattern groups.
-	_ = json.Unmarshal(statusRaw, &status)
-	return fields, status, true
+	_ = json.Unmarshal(raw, &status)
+	return status, true
 }
 
 // taskProseFields are the fields of a task a server writes prose in, each with
@@ -158,11 +153,12 @@ var taskProseFields = []struct{ name, sanitized string }{
 
 // FilterTaskGetResponse screens a result that carries a task (taskId and
 // status): a tasks/get answer, or the handle a server returns in place of a
-// tools/call result (`resultType: "task"`, SEP-2663). Its prose fields are
-// sanitized in place, and the `result` of a completed task is screened as the
-// answer it stands for (screenTaskResult). Returns the BLOCK that replaces the
-// whole answer, the answer with only the changed fields rewritten, or nil to
-// forward it unchanged.
+// tools/call result (`resultType: "task"`, SEP-2663; `{"task": {…}}` in MCP
+// 2025-11-25, #5675). Its prose fields are sanitized in place, and the `result`
+// of a completed task is screened as the answer it stands for
+// (screenTaskResult). Returns the BLOCK that replaces the whole answer, the
+// answer with only the changed fields rewritten, or nil to forward it
+// unchanged.
 func (h *MessageHandler) FilterTaskGetResponse(data []byte) []byte {
 	msgp := decodeResponseEnvelope(data)
 	if msgp == nil {
@@ -173,29 +169,33 @@ func (h *MessageHandler) FilterTaskGetResponse(data []byte) []byte {
 		return nil
 	}
 
-	fields, status, ok := parseTaskStatusResponseFields(msg.Result)
-	if !ok {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(msg.Result, &top) != nil {
 		return nil
 	}
-
-	// Prose first: its receipt is written even when the nested result then
-	// blocks the whole answer.
-	changed := h.sanitizeTaskProse(fields, status)
-	if nested, has := fields["result"]; has {
-		blocked, rewritten := h.screenTaskResult(msg.ID, nested)
+	blocked, changed := h.screenTask(msg.ID, top)
+	if blocked != nil {
+		return blocked
+	}
+	var inner map[string]json.RawMessage
+	if json.Unmarshal(top["task"], &inner) == nil {
+		blocked, innerChanged := h.screenTask(msg.ID, inner)
 		if blocked != nil {
 			return blocked
 		}
-		if rewritten != nil {
-			fields["result"] = rewritten
-			changed = true
+		if innerChanged {
+			raw, err := json.Marshal(inner)
+			if err != nil {
+				return nil
+			}
+			top["task"], changed = raw, true
 		}
 	}
 	if !changed {
 		return nil
 	}
 
-	newResult, err := json.Marshal(fields)
+	newResult, err := json.Marshal(top)
 	if err != nil {
 		return nil
 	}
@@ -205,6 +205,29 @@ func (h *MessageHandler) FilterTaskGetResponse(data []byte) []byte {
 		return nil
 	}
 	return out
+}
+
+// screenTask screens one task object, given by its members, and rewrites the
+// poisoned ones in place. It finds nothing in an object that is no task.
+func (h *MessageHandler) screenTask(id *json.RawMessage, fields map[string]json.RawMessage) (blocked []byte, changed bool) {
+	status, ok := taskStatus(fields)
+	if !ok {
+		return nil, false
+	}
+	// Prose first: its receipt is written even when the nested result then
+	// blocks the whole answer.
+	changed = h.sanitizeTaskProse(fields, status)
+	if nested, has := fields["result"]; has {
+		blocked, rewritten := h.screenTaskResult(id, nested)
+		if blocked != nil {
+			return blocked, changed
+		}
+		if rewritten != nil {
+			fields["result"] = rewritten
+			changed = true
+		}
+	}
+	return nil, changed
 }
 
 // sanitizeTaskProse scans the task's prose fields, records one AUDIT for what
@@ -271,19 +294,35 @@ func (h *MessageHandler) sanitizeTaskProse(fields map[string]json.RawMessage, st
 // A task inside the task is no shape the extension defines, and following it
 // by shape would let a server choose how often the rest of the message is
 // parsed. So it is followed once: the inner task is screened by shape without
-// its own `result`, and that `result` is read as structured data, whose scan
-// walks every string leaf in one pass however deep the nesting goes.
+// its own `result`, and without a `task` member of its own, and those are read
+// as structured data, whose scan walks every string leaf in one pass however
+// deep the nesting goes.
 func (h *MessageHandler) screenTaskResult(id *json.RawMessage, nested json.RawMessage) (blocked []byte, rewritten json.RawMessage) {
-	inner, _, isTask := parseTaskStatusResponseFields(nested)
-	deeper, hasDeeper := inner["result"]
-	if !isTask || !hasDeeper {
+	var inner map[string]json.RawMessage
+	_ = json.Unmarshal(nested, &inner)
+	deeper := map[string]json.RawMessage{}
+	if v, has := inner["task"]; has {
+		deeper["task"] = v
+	}
+	if v, has := inner["result"]; has {
+		if _, isTask := taskStatus(inner); isTask {
+			deeper["result"] = v
+		}
+	}
+	if len(deeper) == 0 {
 		return h.dispatchAsResponse(id, nested)
 	}
 
-	if blocked, _ = h.dispatchAsResponse(id, slices.Concat([]byte(`{"structuredContent":`), deeper, []byte(`}`))); blocked != nil {
-		return blocked, nil
+	for _, k := range []string{"result", "task"} {
+		v, has := deeper[k]
+		if !has {
+			continue
+		}
+		if blocked, _ = h.dispatchAsResponse(id, slices.Concat([]byte(`{"structuredContent":`), v, []byte(`}`))); blocked != nil {
+			return blocked, nil
+		}
+		delete(inner, k)
 	}
-	delete(inner, "result")
 	shallow, err := json.Marshal(inner)
 	if err != nil {
 		return nil, nil
@@ -296,7 +335,7 @@ func (h *MessageHandler) screenTaskResult(id *json.RawMessage, nested json.RawMe
 	if err := json.Unmarshal(rewritten, &fields); err != nil {
 		return nil, rewritten
 	}
-	fields["result"] = deeper
+	maps.Copy(fields, deeper)
 	if rewritten, err = json.Marshal(fields); err != nil {
 		return nil, nil
 	}
@@ -326,6 +365,10 @@ func (h *MessageHandler) dispatchAsResponse(id *json.RawMessage, result json.Raw
 	return out, nil
 }
 
+// methodNotificationsTasksStatus is the MCP 2025-11-25 name of
+// notifications/tasks, with the same task object as its params (#5675).
+const methodNotificationsTasksStatus = "notifications/tasks/status"
+
 // screenTaskNotification screens a notifications/tasks message, whose params
 // are the same task object a tasks/get answer carries, input requests and
 // final result included. Clients take a task's state from either, so the
@@ -334,7 +377,7 @@ func (h *MessageHandler) dispatchAsResponse(id *json.RawMessage, result json.Raw
 // (nil, true) drops it, because a notification has no id to answer with an
 // error.
 func (h *MessageHandler) screenTaskNotification(msg *Message) (out []byte, acted bool) {
-	if msg.Method != MethodNotificationsTasks {
+	if msg.Method != MethodNotificationsTasks && msg.Method != methodNotificationsTasksStatus {
 		return nil, false
 	}
 	blocked, rewritten := h.dispatchAsResponse(nil, msg.Params)
@@ -361,15 +404,15 @@ func (h *MessageHandler) screenTaskNotification(msg *Message) (out []byte, acted
 const taskListScanMaxItems = 1000
 
 // FilterTaskListResponse checks whether a response is a tasks/list result
-// (SEP-1686 "Tasks") and scans each task summary's `error` field for
-// injection prose — the same untrusted, server-authored channel
+// (SEP-1686 "Tasks") and scans each task summary's prose fields
+// (taskProseFields) for injection — the same untrusted, server-authored channel
 // FilterTaskGetResponse scans on tasks/get and tasks/result, except tasks/list
 // returns an array of task summaries rather than a single task object, so
 // DispatchServerResponse's taskId+status discriminator (and FilterTaskGetResponse
 // itself, which expects those keys at the top level) never matches it. Per the
 // spec's "Task List Response" shape: {tasks: [{taskId, status, keepAlive,
 // pollFrequency?, error?}], nextCursor?}. Returns replacement bytes with any
-// poisoned per-item `error` fields redacted, or nil to forward the response
+// poisoned per-item prose fields redacted, or nil to forward the response
 // unchanged — every other field, per item and top-level (including
 // nextCursor and any vendor extension), is preserved verbatim.
 func (h *MessageHandler) FilterTaskListResponse(data []byte) []byte {
@@ -410,28 +453,25 @@ func (h *MessageHandler) FilterTaskListResponse(data []byte) []byte {
 	var findings []taskFinding
 	changedAny := false
 	for i, item := range items[:scanLimit] {
-		errorRaw, hasError := item["error"]
-		if !hasError || len(errorRaw) == 0 {
-			continue
-		}
 		var status string
 		if statusRaw, ok := item["status"]; ok {
 			_ = json.Unmarshal(statusRaw, &status)
 		}
-		scan := ScanTaskStatusError(status, errorRaw)
-		if !scan.Found {
-			continue
+		for _, p := range taskProseFields {
+			scan := scanTaskProse(p.name, status, item[p.name])
+			if !scan.Found {
+				continue
+			}
+			sanitized, err := json.Marshal(p.sanitized)
+			if err != nil {
+				continue
+			}
+			for _, f := range scan.Findings {
+				findings = append(findings, taskFinding{index: i, f: f})
+			}
+			item[p.name] = sanitized
+			changedAny = true
 		}
-		for _, f := range scan.Findings {
-			findings = append(findings, taskFinding{index: i, f: f})
-		}
-		sanitized, err := json.Marshal("[AgentShield: task error detail sanitized — injection pattern detected]")
-		if err != nil {
-			continue
-		}
-		item["error"] = sanitized
-		items[i] = item
-		changedAny = true
 	}
 	if !changedAny {
 		return nil

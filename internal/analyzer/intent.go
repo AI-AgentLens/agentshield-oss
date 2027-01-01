@@ -262,7 +262,11 @@ var docTextAlternations = []string{
 	// echo/printf — args are display text.
 	`^(echo|printf)\s`,
 	// git commit/tag/notes/stash/merge -m/-F/--message/--file (compound-aware via &&/;).
-	`(?:^|&&\s*|;\s*)git\s+(?:commit|tag|notes\s+(?:add|edit|append)|stash(?:\s+(?:push|save))?|merge)\b.*(?:\s-[mF]\s|\s--(?:message|file)[\s=])`,
+	// Short flags that take no value may be joined in front (-qm, -am), and the
+	// value may be joined behind (-m"text"): git reads both as it reads `-q -m text`
+	// (#5711). -S, -u, -C, -c and -t take the rest of the word as their own value.
+	// (`git merge -sm` also reads as a message here; git reads strategy "m" and refuses it.)
+	`(?:^|&&\s*|;\s*)git\s+(?:commit|tag|notes\s+(?:add|edit|append)|stash(?:\s+(?:push|save))?|merge)\b.*(?:\s-[aqsvnf]*[mF]|\s--(?:message|file)[\s=])`,
 	// gh issue/pr/release/gist/repo --body/--comment/--title/--notes/--description (compound-aware).
 	// --comment covers `gh issue close/comment --comment "..."` — distinct from
 	// --body, which `gh issue comment` also accepts for the same purpose (#3147).

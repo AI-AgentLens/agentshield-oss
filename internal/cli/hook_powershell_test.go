@@ -730,8 +730,8 @@ func TestPowerShellLane_FileSystemProviderQualifiedRead(t *testing.T) {
 // #4245): with cwd inside AgentShield's config directory on a managed host, a
 // redirection or a write cmdlet onto a bare `policy.yaml` names the config
 // file, so self-protection BLOCKs it. A redirect to $null or NUL writes no
-// file. The same writes on an unmanaged host are unchanged (MCP policy's
-// AUDIT, as on main).
+// file. On an unmanaged host the config-change rule BLOCKs the redirects: the
+// file is AgentShield's own there too (ADR-068, #4393).
 func TestPowerShellLane_ManagedRedirectionOntoABareConfigName(t *testing.T) {
 	target := "policy" + ".yaml"
 	writes := []string{
@@ -765,11 +765,11 @@ func TestPowerShellLane_ManagedRedirectionOntoABareConfigName(t *testing.T) {
 	for _, cmd := range writes[:2] {
 		t.Run("unmanaged: "+cmd, func(t *testing.T) {
 			home, configDir := newFailSafeHome(t, false, failSafePolicyGood)
-			if code, _, stderr := runHookChild(t, home, psCallIn(t, cmd, configDir)); code != 0 {
-				t.Fatalf("exit %d, want 0 (unchanged). stderr:\n%s", code, stderr)
+			if code, _, stderr := runHookChild(t, home, psCallIn(t, cmd, configDir)); code != 2 {
+				t.Fatalf("exit %d, want 2 (config-change rule). stderr:\n%s", code, stderr)
 			}
-			if e := oneEvent(t, configDir); e.Decision != "AUDIT" || e.ToolName != "PowerShell" {
-				t.Errorf("decision %s tool %q, want MCP policy's AUDIT record as on main", e.Decision, e.ToolName)
+			if e := oneEvent(t, configDir); e.Decision != "BLOCK" || !containsStr(e.TriggeredRules, "ts-block-agentshield-config-change") {
+				t.Errorf("decision %s rules %v, want BLOCK by ts-block-agentshield-config-change", e.Decision, e.TriggeredRules)
 			}
 		})
 	}
@@ -887,7 +887,7 @@ func TestPowerShellLane_Win32NamespacePrefix(t *testing.T) {
 		}, "enterprise-self-protect", true, "ps-block-agentshield-dir-delete"},
 		{"policy written", "Set-Content -LiteralPath '" + win + cfg + `\policy.yaml' x`, []string{
 			`Set-Content -LiteralPath '\\?\` + win + cfg + `\policy.yaml' x`,
-		}, "enterprise-self-protect", true, ""},
+		}, "enterprise-self-protect", true, "ts-block-agentshield-config-change"},
 	}
 	payloads := map[string]func(string) string{
 		"claude-code PowerShell": func(c string) string { return psCall(t, c) },

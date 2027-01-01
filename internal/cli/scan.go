@@ -626,6 +626,12 @@ func printManagedChecks(cfg *config.Config, managedCfg *enterprise.ManagedConfig
 		fmt.Println("  ❌ Policy file:           missing")
 	}
 
+	// The README offered remote_logging until 2026-12-29, and nothing reads it
+	// (#4334). Say so instead of leaving a log system waiting for events.
+	if managedCfg.RemoteLogging != nil {
+		fmt.Println("  ⚠  remote_logging:        no effect. The audit log is not forwarded to syslog or a webhook")
+	}
+
 	// Self-protection rules
 	ruleCount := enterprise.SelfProtectRuleCount()
 	fmt.Printf("  ✅ Self-protection rules: %d rules active\n", ruleCount)

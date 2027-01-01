@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/AI-AgentLens/agentshield/internal/config"
+	"github.com/AI-AgentLens/agentshield/internal/enterprise"
 	"github.com/AI-AgentLens/agentshield/internal/mcp"
 	"github.com/AI-AgentLens/agentshield/internal/policy"
 	"github.com/spf13/cobra"
@@ -206,6 +207,17 @@ func renderPackList(w io.Writer, dir string, embeddedShell, diskShell []policy.P
 	return nil
 }
 
+// packFiles returns the two files a pack name stands for in dir: the one that
+// is loaded, and the one with `_` in front that is not. A name that holds a
+// path would move a file out of the folder, and a pack that has left it no
+// longer loads (#5698), so only a plain file name is accepted.
+func packFiles(dir, name string) (enabled, disabled string, err error) {
+	if name == "" || strings.ContainsAny(name, `/\:`) {
+		return "", "", fmt.Errorf("%q is not a pack name: write the name `agentshield pack list` shows", name)
+	}
+	return filepath.Join(dir, name+".yaml"), filepath.Join(dir, "_"+name+".yaml"), nil
+}
+
 func packEnable(cmd *cobra.Command, args []string) error {
 	dir, err := packsDir()
 	if err != nil {
@@ -213,8 +225,16 @@ func packEnable(cmd *cobra.Command, args []string) error {
 	}
 
 	name := args[0]
-	disabledPath := filepath.Join(dir, "_"+name+".yaml")
-	enabledPath := filepath.Join(dir, name+".yaml")
+	enabledPath, disabledPath, err := packFiles(dir, name)
+	if err != nil {
+		return err
+	}
+
+	// Asked first, so a disabled copy never replaces the pack that is loaded.
+	if _, err := os.Stat(enabledPath); err == nil {
+		fmt.Printf("Pack '%s' is already enabled.\n", name)
+		return nil
+	}
 
 	if _, err := os.Stat(disabledPath); err == nil {
 		if err := os.Rename(disabledPath, enabledPath); err != nil {
@@ -224,23 +244,23 @@ func packEnable(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	if _, err := os.Stat(enabledPath); err == nil {
-		fmt.Printf("Pack '%s' is already enabled.\n", name)
-		return nil
-	}
-
 	return fmt.Errorf("pack '%s' not found in %s", name, dir)
 }
 
 func packDisable(cmd *cobra.Command, args []string) error {
+	if err := enterprise.CheckPackDisableAllowed(); err != nil {
+		return err
+	}
 	dir, err := packsDir()
 	if err != nil {
 		return err
 	}
 
 	name := args[0]
-	enabledPath := filepath.Join(dir, name+".yaml")
-	disabledPath := filepath.Join(dir, "_"+name+".yaml")
+	enabledPath, disabledPath, err := packFiles(dir, name)
+	if err != nil {
+		return err
+	}
 
 	if _, err := os.Stat(enabledPath); err == nil {
 		if err := os.Rename(enabledPath, disabledPath); err != nil {
@@ -265,11 +285,14 @@ func packShow(cmd *cobra.Command, args []string) error {
 	}
 
 	name := args[0]
+	path, disabledPath, err := packFiles(dir, name)
+	if err != nil {
+		return err
+	}
 
 	// Try enabled, then disabled
-	path := filepath.Join(dir, name+".yaml")
 	if _, err := os.Stat(path); err != nil {
-		path = filepath.Join(dir, "_"+name+".yaml")
+		path = disabledPath
 		if _, err := os.Stat(path); err != nil {
 			return fmt.Errorf("pack '%s' not found in %s", name, dir)
 		}

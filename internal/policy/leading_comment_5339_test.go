@@ -77,8 +77,8 @@ func TestEvaluateLeadingComment_AsWrittenReadingShowsTheBypass(t *testing.T) {
 		"# note\nsudo zzread /zz/secret",
 		"# note\n(zzread /zz/secret)",
 		// A whole-command reading with no per-statement reading to stand in:
-		// the unterminated heredoc does not parse.
-		"# note\nzzpre << EOF",
+		// the unclosed quote does not parse, and no second reading reads it.
+		"# note\nzzpre 'x",
 	} {
 		if r := lc5339Eval(engine, cmd, LeadingCommentOff); r.Decision == DecisionBlock {
 			t.Errorf("as written %q already BLOCKs (%v); the row no longer shows the bypass", cmd, r.TriggeredRules)

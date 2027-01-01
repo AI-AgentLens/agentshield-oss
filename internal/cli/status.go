@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -207,9 +208,24 @@ func uploadWaitingLine(queueDir string) string {
 		return ""
 	}
 	const mb = 1 << 20
-	return fmt.Sprintf("  ⚠  Uploads are failing: %d attempt(s) in a row, %.1f MB of events waiting. Past %.0f MB only blocked actions are still queued, past %.0f MB nothing is. "+
-		"If the server is reachable, your sign-in has probably expired: run 'agentshield login'",
-		s.Failures, float64(waiting)/mb, float64(auditQueueLimit(false))/mb, float64(auditQueueLimit(true))/mb)
+	return fmt.Sprintf("  ⚠  Uploads are failing: %d attempt(s) in a row, %.1f MB of events waiting. Past %.0f MB only blocked actions are still queued, past %.0f MB nothing is. %s",
+		s.Failures, float64(waiting)/mb, float64(auditQueueLimit(false))/mb, float64(auditQueueLimit(true))/mb, uploadFailureAdvice(s.LastStatus))
+}
+
+// uploadFailureAdvice says what the last failed upload calls for. A server that
+// answers 5xx has refused nobody: telling its users to sign in again sent them
+// after the wrong fault on 2026-12-31, when half the service was down.
+func uploadFailureAdvice(status int) string {
+	switch {
+	case status == http.StatusUnauthorized:
+		return "The server no longer accepts your sign-in (401): run 'agentshield login'"
+	case status >= 500:
+		return fmt.Sprintf("The server answers %d: the fault is on its side, and a new sign-in does not help. Uploads go on by themselves once it works", status)
+	case status == auditNoAnswer:
+		return "The server did not answer: check this machine's connection to it. Uploads go on by themselves once it works"
+	default: // not recorded (an older version wrote the state), or an unusual answer
+		return "If the server is reachable, your sign-in has probably expired: run 'agentshield login'"
+	}
 }
 
 // uploadSetAsideLine says how many queue lines the uploader gave up on and
@@ -324,7 +340,9 @@ func checkShellHook(name, hooksPath string, file hookentry.HookFile) {
 // status reported that file as ✅ while no command was evaluated.
 func checkCursorHook(hooksPath string) {
 	data, err := os.ReadFile(hooksPath)
-	if err == nil && hookentry.CursorHookFile.Present(data) {
+	// The raw text counts here: a file Cursor cannot parse holds no hook, and
+	// its reason says more than "no AgentShield hook" (#5184).
+	if err == nil && (hookentry.CursorHookFile.Present(data) || bytes.Contains(data, []byte(hookentry.HookCommand))) {
 		if problem := hookentry.CursorConfigProblem(data); problem != "" {
 			fmt.Printf("  ⚠  Cursor: hook NOT active: Cursor ignores %s (%s). Fix: agentshield setup cursor\n", hooksPath, problem)
 			return

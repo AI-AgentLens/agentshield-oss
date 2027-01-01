@@ -364,6 +364,8 @@ func programViewOf(p *ParsedCommand) *ParsedCommand {
 		Redirects: p.Redirects,
 		Segments:  make([]CommandSegment, len(p.Segments)),
 		flow:      p.flow,
+		At:        p.At,
+		Subshells: p.Subshells,
 	}
 	for i, seg := range p.Segments {
 		if seg.Program != "" && seg.Program != seg.Executable {

@@ -3,7 +3,6 @@ package analyzer
 import (
 	"path"
 	"regexp/syntax"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -70,7 +69,7 @@ func matchArgPatterns(seg CommandSegment, rule StructuralRule, r quoteReading) b
 		if at.Pos < 0 {
 			i = len(operands) + at.Pos
 		}
-		if i < 0 || i >= len(operands) || !at.Pattern.matchesAny(wordSpellings(operands[i], r, rule.wordHome, runtime.GOOS)) {
+		if i < 0 || i >= len(operands) || !at.Pattern.matchesAny(rule.spellings(operands[i], seg.Dir, r)) {
 			return false
 		}
 	}
@@ -78,7 +77,7 @@ func matchArgPatterns(seg CommandSegment, rule StructuralRule, r quoteReading) b
 		return true
 	}
 	for _, w := range append(operands, values...) {
-		spellings := wordSpellings(w, r, rule.wordHome, runtime.GOOS)
+		spellings := rule.spellings(w, seg.Dir, r)
 		for _, p := range rule.ArgsRegex {
 			if p.matchesAny(spellings) {
 				return true
@@ -193,4 +192,42 @@ func dropQuotes(s string) string {
 		return s
 	}
 	return strings.NewReplacer(`'`, "", `"`, "", `\`, "").Replace(s)
+}
+
+// attachedValues are, by interpreter, the option letters whose value is the
+// rest of the word: in `perl -Mstrict` or `perl -pi.orig` what follows the M
+// or the i is no option.
+var attachedValues = map[string]string{"perl": "MmIieExFdDV", "ruby": "rIieECFKx"}
+
+// optionLetters is the flags of a perl or ruby command as that program reads
+// them, for the blocks of an `action:` rule. Any other command keeps seg.Flags,
+// where each letter after a `-` is an option.
+func optionLetters(seg CommandSegment, r quoteReading) map[string]string {
+	valued, ok := attachedValues[seg.Executable]
+	if !ok {
+		return seg.Flags
+	}
+	flags := map[string]string{}
+	for name, value := range seg.Flags {
+		if len(name) > 1 {
+			flags[name] = value
+		}
+	}
+	for _, w := range seg.RawWords {
+		w = dropQuotes(r.word(w))
+		if w == "--" {
+			break
+		}
+		if len(w) < 2 || w[0] != '-' || w[1] == '-' {
+			continue
+		}
+		for i, c := range w[1:] {
+			if strings.ContainsRune(valued, c) {
+				flags[string(c)] = w[i+2:]
+				break
+			}
+			flags[string(c)] = ""
+		}
+	}
+	return flags
 }

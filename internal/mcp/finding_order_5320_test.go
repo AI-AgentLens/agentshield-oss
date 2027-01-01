@@ -139,15 +139,12 @@ func TestRaisingScannerRecordIsDeterministicAndLedByADecider_5320(t *testing.T) 
 
 			// Audit-only mode with the scanner listed keeps enforce mode's
 			// record, first rule and first reason included, plus the marker.
-			// The config guard blocks in every mode before the list is read,
-			// so its record is enforce mode's with no marker.
+			// That holds for the config guard's shell files too, which only
+			// the list keeps (#4396).
 			ev.EnforceRules([]string{r.label})
 			defer ev.EnforceRules(nil)
 			k, kmsg := order5320Call(t, ev, "audit-only", r)
 			wantRules, wantReasons := append(slices.Clone(e.TriggeredRules), policy.EnforceRulesRuleID), append(slices.Clone(e.Reasons), policy.EnforceRulesKeptReason([]string{r.label}))
-			if r.label == configGuardRuleID {
-				wantRules, wantReasons = e.TriggeredRules, e.Reasons
-			}
 			if k.Decision != "BLOCK" || !slices.Equal(k.TriggeredRules, wantRules) || !slices.Equal(k.Reasons, wantReasons) ||
 				!slices.Equal(k.AllTaxonomyRefs(), e.AllTaxonomyRefs()) || !strings.Contains(kmsg, r.lead) {
 				t.Errorf("audit-only, %s listed: %s %v %q %v (message %q)\nwant %v %q %v", r.label, k.Decision, k.TriggeredRules, k.Reasons, k.AllTaxonomyRefs(), kmsg, wantRules, wantReasons, e.AllTaxonomyRefs())

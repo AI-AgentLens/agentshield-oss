@@ -61,16 +61,18 @@ Both MCP transport mechanisms are supported:
    is forwarded and logged as `AUDIT` with `"original_decision": "BLOCK"` and
    `"mode": "audit-only"`, whichever step above decided it. The hook records
    the same call the same way. **Self-protection** still blocks in audit-only
-   mode: the **config file guard** (step 6), a BLOCK a self-protection rule
-   decided, and a BLOCK on a call whose arguments name AgentShield's
-   configuration or an agent's hook file (#4337). The hook (shell and tool
-   path), `mcp-eval` and `shield-server` keep a narrower set, by one
-   definition (`PolicyEvaluator.ApplyModeKeepingSelfProtection`,
-   `mcp.ShellSelfProtectionKeep`): a BLOCK a self-protection rule decided, or
-   one on a call that **changes** AgentShield's state or an agent's hook or MCP
-   configuration file. A read of those files, or a change to the guard's other
-   files, is recorded there; widening or narrowing the proxies to match is a
-   separate decision. Every surface also keeps a BLOCK that a rule listed in
+   mode (#4337): a BLOCK a self-protection rule decided, and a BLOCK on a call
+   that may **change** AgentShield's configuration or an agent's hook or MCP
+   configuration file, on a managed host also one its `sp-*` command rules
+   match. A read of those files is recorded, and so is any call on the
+   **config file guard**'s other files (step 6). Only what is known to read is
+   released: a listed read tool, or a pipeline of readers such as
+   `cat F | head` (#4396,
+   [ADR-066](architecture/adr-066-audit-only-keeps-changes-only.md)). The hook
+   (shell and tool path), `mcp-eval` and `shield-server` ask the same question
+   (`PolicyEvaluator.ApplyModeKeepingSelfProtection`,
+   `mcp.ShellSelfProtectionKeep`), and only for a write-, move-, delete- or
+   exec-shaped tool. Every surface also keeps a BLOCK that a rule listed in
    the shell policy's `enforce_rules` decided (#5302; one list for shell and
    tool-call rules, honoured on a managed host): its record starts with the
    rule that decided and ends with the marker `policy-enforce-rules`. A
@@ -141,6 +143,8 @@ agentshield setup mcp --disable  # restore original configs
 ```
 
 This scans known config locations (`.cursor/mcp.json`, Claude Desktop config) and wraps both stdio and HTTP server configs automatically.
+
+Run `--disable` yourself, in your own terminal: AgentShield stops an agent that runs it, in audit-only mode too.
 
 On a managed host (`~/.agentshield/managed.json` with `"managed": true`), `--disable` is refused with exit 1 and the configs are left as they are, the same as `--disable` on the hook surfaces. `--disable` never creates `~/.agentshield/mcp-policy.yaml` or `mcp-packs/`; only setup does.
 

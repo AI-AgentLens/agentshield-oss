@@ -89,7 +89,7 @@ func TestEvaluateCommand_HomoglyphBuiltinEventCarriesNoTaxonomy(t *testing.T) {
 		t.Fatalf("event rules = %v, want exactly [unicode-homoglyph-cyrillic]", event.TriggeredRules)
 	}
 	if len(event.TaxonomyRefs) != 0 {
-		t.Errorf("event taxonomy = %v, want none: only unicode-zero-width has an approved node (#4560)", event.TaxonomyRefs)
+		t.Errorf("event taxonomy = %v, want none: a look-alike letter that only records has no node (#4560)", event.TaxonomyRefs)
 	}
 	logged := readAuditEventsForTest(t, home)
 	if len(logged) != 1 || len(logged[0].TaxonomyRefs) != 0 {

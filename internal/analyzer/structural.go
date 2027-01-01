@@ -145,7 +145,7 @@ func (a *StructuralAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 
 	// 3. Run the YAML action rules (ADR-033) with the same matcher and the
 	// same second evaluations.
-	return append(findings, a.actionFindings(parsed, pv, tw, twv, home, false)...)
+	return append(findings, a.actionFindings(parsed, pv, tw, twv, home, ctx.Cwd, false)...)
 }
 
 // actionFindings are the findings of the action rules about parsed and pv, its
@@ -153,11 +153,12 @@ func (a *StructuralAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 // They also read a program under any path (action_program.go). With alone,
 // parsed is one command taken out of a line, so a block that asks about a pipe
 // has no answer and is skipped.
-func (a *StructuralAnalyzer) actionFindings(parsed, pv *ParsedCommand, tw, twv bool, home *homeSpelling, alone bool) []Finding {
+func (a *StructuralAnalyzer) actionFindings(parsed, pv *ParsedCommand, tw, twv bool, home *homeSpelling, cwd string, alone bool) []Finding {
 	var findings []Finding
+	cwd = toSlash(cwd)
 	var views []actionView
 	if len(a.actionRules) > 0 {
-		views = actionViews(parsed, pv, tw, twv)
+		views = actionViews(withDirs(parsed, cwd, home), withDirs(pv, cwd, home), tw, twv)
 	}
 	for _, blocks := range a.actionRules {
 		// A block that matches outright decides. One that matches only
@@ -169,7 +170,7 @@ func (a *StructuralAnalyzer) actionFindings(parsed, pv *ParsedCommand, tw, twv b
 			if alone && (block.HasPipe != nil || len(block.PipeTo) > 0 || len(block.PipeFrom) > 0) {
 				continue
 			}
-			block.wordHome, block.slashGlobs = home, true
+			block.wordHome, block.wordDir, block.slashGlobs = home, cwd, true
 			i := slices.IndexFunc(views, func(v actionView) bool {
 				return matchStructuralRuleHome(v.parsed, block, v.twoWays, home)
 			})
@@ -490,6 +491,10 @@ func pipeToInterpreterFindings(parsed *ParsedCommand) []Finding {
 		return nil
 	}
 	var findings []Finding
+	// A group is one stage of a pipeline, so a download that is not its last
+	// command still feeds the next stage: `{ curl U; echo; } | bash`. Inside
+	// a group a command with its own input redirect reads that, not the pipe.
+	var printed []CommandSegment
 	for i := 0; i < len(parsed.Segments)-1; i++ {
 		left := parsed.Segments[i]
 		right := parsed.Segments[i+1]
@@ -497,6 +502,17 @@ func pipeToInterpreterFindings(parsed *ParsedCommand) []Finding {
 		isDownload := isDownloadCommand(left.Executable)
 		isPipe := i < len(parsed.Operators) && parsed.Operators[i] == "|"
 		isInterpreter := isShellOrInterpreter(right.Executable)
+		if left.PrintsDownload() {
+			printed = append(printed, left)
+		}
+		if isInterpreter && !(isDownload && isPipe) && !right.HasOwnInput() {
+			for _, dl := range printed {
+				if dl.PipesInto(right) {
+					left, isDownload, isPipe = dl, true, true
+					break
+				}
+			}
+		}
 
 		// Exclude inline-code variants: python3 -c "...", ruby -e "...", perl -e "..."
 		// In these cases the piped data is stdin INPUT to the inline script, not

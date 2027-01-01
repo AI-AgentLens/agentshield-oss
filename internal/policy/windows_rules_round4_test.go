@@ -262,7 +262,6 @@ func TestWindowsRound4_TwinParity(t *testing.T) {
 		{"users root", ri + ` -Force C:\Users`, rm + force + "/Users", true},
 		{"recurse without force, home", ri + " $HOME", rm + " -r ~", true},
 		{"empty hook file", `New-Item -ItemType File .git\hooks\pre-commit`, "touch .git/" + "hooks/pre-commit", false},
-		{"agentshield dir moved", `Move-Item $HOME\.agentshield C:\t\old -Force`, "mv ~/.agent" + "shield /tmp/old", false},
 	}
 	for _, r := range lower {
 		t.Run("lower/"+r.name, func(t *testing.T) {

@@ -172,5 +172,9 @@ func matchesAnyGlob(value string, patterns []string) bool {
 			return true
 		}
 	}
+	// Windows only: a link may store its target without a drive letter (#5061).
+	if p, ok := onCurrentDrive(value); ok {
+		return matchesAnyGlob(p, patterns)
+	}
 	return false
 }

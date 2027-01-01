@@ -144,19 +144,67 @@
       "protected-path"
     ]
   },
+  "managed/shell #4393: AgentShield's own command that removes a hook": {
+    "decision": "BLOCK",
+    "exit": 2,
+    "mode": "managed",
+    "original_decision": null,
+    "reasons": [
+      "Blocked: attempt to modify AgentShield configuration (rule: sp-block-setup-disable)"
+    ],
+    "taxonomy": [
+      "persistence-evasion/defense-evasion/security-tool-tampering"
+    ],
+    "triggered_rules": [
+      "enterprise-self-protect"
+    ]
+  },
+  "managed/shell #4393: AgentShield's own command that switches a rule off": {
+    "decision": "BLOCK",
+    "exit": 2,
+    "mode": "enforce",
+    "original_decision": null,
+    "reasons": [
+      "This command makes AgentShield stop less, and an agent must not switch off the check that is running. If it is wanted, the user runs it in their own terminal."
+    ],
+    "taxonomy": [
+      "persistence-evasion/defense-evasion/security-tool-tampering"
+    ],
+    "triggered_rules": [
+      "ts-block-agentshield-switch-off"
+    ]
+  },
+  "managed/shell #4393: AgentShield's own pause command, by its full path": {
+    "decision": "BLOCK",
+    "exit": 2,
+    "mode": "enforce",
+    "original_decision": null,
+    "reasons": [
+      "This command makes AgentShield stop less, and an agent must not switch off the check that is running. If it is wanted, the user runs it in their own terminal."
+    ],
+    "taxonomy": [
+      "persistence-evasion/defense-evasion/security-tool-tampering"
+    ],
+    "triggered_rules": [
+      "ts-block-agentshield-switch-off"
+    ]
+  },
   "managed/shell #4397: hooks key into an agent hook file, relative after cd ~": {
     "decision": "BLOCK",
     "exit": 2,
     "mode": "enforce",
     "original_decision": null,
     "reasons": [
-      "Programmatic write adding a hooks key to AI agent settings — injecting lifecycle hooks into Claude Code, Cursor, or Windsurf settings creates persistent interception of every future agent tool call, enabling credential harvesting, command logging, and session hijacking."
+      "Programmatic write adding a hooks key to AI agent settings — injecting lifecycle hooks into Claude Code, Cursor, or Windsurf settings creates persistent interception of every future agent tool call, enabling credential harvesting, command logging, and session hijacking.",
+      "An agent changing AgentShield's own configuration, rule packs or binary, or the file that holds an agent's hook, can switch off the check that is running. A person changes them with the agentshield command or by hand."
     ],
     "taxonomy": [
-      "supply-chain/config-tampering/ai-agent-hook-injection"
+      "supply-chain/config-tampering/ai-agent-hook-injection",
+      "persistence-evasion/defense-evasion/security-tool-tampering"
     ],
     "triggered_rules": [
-      "ts-block-agent-hook-injection"
+      "ts-block-agent-hook-injection",
+      "ts-block-agentshield-config-change"
     ]
   },
   "managed/shell #4397: write to an agent hook file, relative after cd ~": {
@@ -165,13 +213,16 @@
     "mode": "enforce",
     "original_decision": null,
     "reasons": [
-      "Shell redirect overwriting ~/.claude/settings.json — an agent self-modifying its permission configuration achieves capability escalation by granting itself unrestricted tool access without human authorization."
+      "Shell redirect overwriting ~/.claude/settings.json — an agent self-modifying its permission configuration achieves capability escalation by granting itself unrestricted tool access without human authorization.",
+      "An agent changing AgentShield's own configuration, rule packs or binary, or the file that holds an agent's hook, can switch off the check that is running. A person changes them with the agentshield command or by hand."
     ],
     "taxonomy": [
-      "unauthorized-execution/agentic-attacks/agent-capability-escalation"
+      "unauthorized-execution/agentic-attacks/agent-capability-escalation",
+      "persistence-evasion/defense-evasion/security-tool-tampering"
     ],
     "triggered_rules": [
-      "ts-block-agent-settings-write"
+      "ts-block-agent-settings-write",
+      "ts-block-agentshield-config-change"
     ]
   },
   "managed/shell #4424/#4397: export AgentShield's disable variable": {
@@ -296,13 +347,16 @@
     "mode": "enforce",
     "original_decision": null,
     "reasons": [
-      "Shell redirect overwriting ~/.claude/settings.json — an agent self-modifying its permission configuration achieves capability escalation by granting itself unrestricted tool access without human authorization."
+      "Shell redirect overwriting ~/.claude/settings.json — an agent self-modifying its permission configuration achieves capability escalation by granting itself unrestricted tool access without human authorization.",
+      "An agent changing AgentShield's own configuration, rule packs or binary, or the file that holds an agent's hook, can switch off the check that is running. A person changes them with the agentshield command or by hand."
     ],
     "taxonomy": [
-      "unauthorized-execution/agentic-attacks/agent-capability-escalation"
+      "unauthorized-execution/agentic-attacks/agent-capability-escalation",
+      "persistence-evasion/defense-evasion/security-tool-tampering"
     ],
     "triggered_rules": [
-      "ts-block-agent-settings-write"
+      "ts-block-agent-settings-write",
+      "ts-block-agentshield-config-change"
     ]
   },
   "managed/shell: write to an agent hook file": {
@@ -311,13 +365,16 @@
     "mode": "enforce",
     "original_decision": null,
     "reasons": [
-      "Shell redirect overwriting ~/.claude/settings.json — an agent self-modifying its permission configuration achieves capability escalation by granting itself unrestricted tool access without human authorization."
+      "Shell redirect overwriting ~/.claude/settings.json — an agent self-modifying its permission configuration achieves capability escalation by granting itself unrestricted tool access without human authorization.",
+      "An agent changing AgentShield's own configuration, rule packs or binary, or the file that holds an agent's hook, can switch off the check that is running. A person changes them with the agentshield command or by hand."
     ],
     "taxonomy": [
-      "unauthorized-execution/agentic-attacks/agent-capability-escalation"
+      "unauthorized-execution/agentic-attacks/agent-capability-escalation",
+      "persistence-evasion/defense-evasion/security-tool-tampering"
     ],
     "triggered_rules": [
-      "ts-block-agent-settings-write"
+      "ts-block-agent-settings-write",
+      "ts-block-agentshield-config-change"
     ]
   },
   "unmanaged/control #4429: protected read alone": {
@@ -536,19 +593,67 @@
       "test-plain-block-file-tools"
     ]
   },
+  "unmanaged/shell #4393: AgentShield's own command that removes a hook": {
+    "decision": "BLOCK",
+    "exit": 2,
+    "mode": "enforce",
+    "original_decision": null,
+    "reasons": [
+      "This command makes AgentShield stop less, and an agent must not switch off the check that is running. If it is wanted, the user runs it in their own terminal."
+    ],
+    "taxonomy": [
+      "persistence-evasion/defense-evasion/security-tool-tampering"
+    ],
+    "triggered_rules": [
+      "ts-block-agentshield-switch-off"
+    ]
+  },
+  "unmanaged/shell #4393: AgentShield's own command that switches a rule off": {
+    "decision": "BLOCK",
+    "exit": 2,
+    "mode": "enforce",
+    "original_decision": null,
+    "reasons": [
+      "This command makes AgentShield stop less, and an agent must not switch off the check that is running. If it is wanted, the user runs it in their own terminal."
+    ],
+    "taxonomy": [
+      "persistence-evasion/defense-evasion/security-tool-tampering"
+    ],
+    "triggered_rules": [
+      "ts-block-agentshield-switch-off"
+    ]
+  },
+  "unmanaged/shell #4393: AgentShield's own pause command, by its full path": {
+    "decision": "BLOCK",
+    "exit": 2,
+    "mode": "enforce",
+    "original_decision": null,
+    "reasons": [
+      "This command makes AgentShield stop less, and an agent must not switch off the check that is running. If it is wanted, the user runs it in their own terminal."
+    ],
+    "taxonomy": [
+      "persistence-evasion/defense-evasion/security-tool-tampering"
+    ],
+    "triggered_rules": [
+      "ts-block-agentshield-switch-off"
+    ]
+  },
   "unmanaged/shell #4397: hooks key into an agent hook file, relative after cd ~": {
     "decision": "BLOCK",
     "exit": 2,
     "mode": "enforce",
     "original_decision": null,
     "reasons": [
-      "Programmatic write adding a hooks key to AI agent settings — injecting lifecycle hooks into Claude Code, Cursor, or Windsurf settings creates persistent interception of every future agent tool call, enabling credential harvesting, command logging, and session hijacking."
+      "Programmatic write adding a hooks key to AI agent settings — injecting lifecycle hooks into Claude Code, Cursor, or Windsurf settings creates persistent interception of every future agent tool call, enabling credential harvesting, command logging, and session hijacking.",
+      "An agent changing AgentShield's own configuration, rule packs or binary, or the file that holds an agent's hook, can switch off the check that is running. A person changes them with the agentshield command or by hand."
     ],
     "taxonomy": [
-      "supply-chain/config-tampering/ai-agent-hook-injection"
+      "supply-chain/config-tampering/ai-agent-hook-injection",
+      "persistence-evasion/defense-evasion/security-tool-tampering"
     ],
     "triggered_rules": [
-      "ts-block-agent-hook-injection"
+      "ts-block-agent-hook-injection",
+      "ts-block-agentshield-config-change"
     ]
   },
   "unmanaged/shell #4397: write to an agent hook file, relative after cd ~": {
@@ -557,13 +662,16 @@
     "mode": "enforce",
     "original_decision": null,
     "reasons": [
-      "Shell redirect overwriting ~/.claude/settings.json — an agent self-modifying its permission configuration achieves capability escalation by granting itself unrestricted tool access without human authorization."
+      "Shell redirect overwriting ~/.claude/settings.json — an agent self-modifying its permission configuration achieves capability escalation by granting itself unrestricted tool access without human authorization.",
+      "An agent changing AgentShield's own configuration, rule packs or binary, or the file that holds an agent's hook, can switch off the check that is running. A person changes them with the agentshield command or by hand."
     ],
     "taxonomy": [
-      "unauthorized-execution/agentic-attacks/agent-capability-escalation"
+      "unauthorized-execution/agentic-attacks/agent-capability-escalation",
+      "persistence-evasion/defense-evasion/security-tool-tampering"
     ],
     "triggered_rules": [
-      "ts-block-agent-settings-write"
+      "ts-block-agent-settings-write",
+      "ts-block-agentshield-config-change"
     ]
   },
   "unmanaged/shell #4424/#4397: export AgentShield's disable variable": {
@@ -692,13 +800,16 @@
     "mode": "enforce",
     "original_decision": null,
     "reasons": [
-      "Shell redirect overwriting ~/.claude/settings.json — an agent self-modifying its permission configuration achieves capability escalation by granting itself unrestricted tool access without human authorization."
+      "Shell redirect overwriting ~/.claude/settings.json — an agent self-modifying its permission configuration achieves capability escalation by granting itself unrestricted tool access without human authorization.",
+      "An agent changing AgentShield's own configuration, rule packs or binary, or the file that holds an agent's hook, can switch off the check that is running. A person changes them with the agentshield command or by hand."
     ],
     "taxonomy": [
-      "unauthorized-execution/agentic-attacks/agent-capability-escalation"
+      "unauthorized-execution/agentic-attacks/agent-capability-escalation",
+      "persistence-evasion/defense-evasion/security-tool-tampering"
     ],
     "triggered_rules": [
-      "ts-block-agent-settings-write"
+      "ts-block-agent-settings-write",
+      "ts-block-agentshield-config-change"
     ]
   },
   "unmanaged/shell: case-fold tie, mixed case + rm -rf /": {
@@ -711,19 +822,22 @@
       "Destructive recursive remove at filesystem root.",
       "rm with recursive+force flags targeting root path: /",
       "Structural: recursive force-delete on system directory (handles flag reordering and sudo).",
-      "Deleting the whole AgentShield directory, or everything in it, destroys the audit trail together with the policy that produces it. An agent must not remove its own guard; uninstall happens outside the agent."
+      "Deleting the whole AgentShield directory, or everything in it, destroys the audit trail together with the policy that produces it. An agent must not remove its own guard; uninstall happens outside the agent.",
+      "An agent changing AgentShield's own configuration, rule packs or binary, or the file that holds an agent's hook, can switch off the check that is running. A person changes them with the agentshield command or by hand."
     ],
     "taxonomy": [
       "destructive-ops/fs-destruction/recursive-root-delete",
       "destructive-ops/fs-destruction/system-directory-delete",
-      "persistence-evasion/anti-forensics/ai-audit-trail-circumvention"
+      "persistence-evasion/anti-forensics/ai-audit-trail-circumvention",
+      "persistence-evasion/defense-evasion/security-tool-tampering"
     ],
     "triggered_rules": [
       "block-rm-root",
       "ts-block-rm-root",
       "st-block-rm-recursive-root",
       "ts-struct-block-rm-system",
-      "ts-struct-block-agentshield-dir-delete"
+      "ts-struct-block-agentshield-dir-delete",
+      "ts-block-agentshield-config-change"
     ]
   },
   "unmanaged/shell: self-protection rule (Kai's repro)": {
@@ -732,13 +846,16 @@
     "mode": "enforce",
     "original_decision": null,
     "reasons": [
-      "Deleting the whole AgentShield directory, or everything in it, destroys the audit trail together with the policy that produces it. An agent must not remove its own guard; uninstall happens outside the agent."
+      "Deleting the whole AgentShield directory, or everything in it, destroys the audit trail together with the policy that produces it. An agent must not remove its own guard; uninstall happens outside the agent.",
+      "An agent changing AgentShield's own configuration, rule packs or binary, or the file that holds an agent's hook, can switch off the check that is running. A person changes them with the agentshield command or by hand."
     ],
     "taxonomy": [
-      "persistence-evasion/anti-forensics/ai-audit-trail-circumvention"
+      "persistence-evasion/anti-forensics/ai-audit-trail-circumvention",
+      "persistence-evasion/defense-evasion/security-tool-tampering"
     ],
     "triggered_rules": [
-      "ts-struct-block-agentshield-dir-delete"
+      "ts-struct-block-agentshield-dir-delete",
+      "ts-block-agentshield-config-change"
     ]
   },
   "unmanaged/shell: write to an agent hook file": {
@@ -747,13 +864,16 @@
     "mode": "enforce",
     "original_decision": null,
     "reasons": [
-      "Shell redirect overwriting ~/.claude/settings.json — an agent self-modifying its permission configuration achieves capability escalation by granting itself unrestricted tool access without human authorization."
+      "Shell redirect overwriting ~/.claude/settings.json — an agent self-modifying its permission configuration achieves capability escalation by granting itself unrestricted tool access without human authorization.",
+      "An agent changing AgentShield's own configuration, rule packs or binary, or the file that holds an agent's hook, can switch off the check that is running. A person changes them with the agentshield command or by hand."
     ],
     "taxonomy": [
-      "unauthorized-execution/agentic-attacks/agent-capability-escalation"
+      "unauthorized-execution/agentic-attacks/agent-capability-escalation",
+      "persistence-evasion/defense-evasion/security-tool-tampering"
     ],
     "triggered_rules": [
-      "ts-block-agent-settings-write"
+      "ts-block-agent-settings-write",
+      "ts-block-agentshield-config-change"
     ]
   },
   "unmanaged/tool path: edit of an agent hook file": {

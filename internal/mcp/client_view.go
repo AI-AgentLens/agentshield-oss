@@ -112,7 +112,7 @@ var clientViewFieldNames = toSet(
 	"taxonomy_ref", "taxonomy_refs", "text", "text_snip", "theme", "timestamp",
 	"title", "token_endpoint", "tool_name", "tool_verb", "toolChoice", "toolResult", "tools",
 	"toolUseId", "total", "triggered_rules", "type", "uri", "uri_template",
-	"uriTemplate", "url", "value", "values", "varname", "version",
+	"uriTemplate", "url", "value", "values", "varname", "version", "websiteUrl",
 )
 
 func toSet(names ...string) map[string]struct{} {

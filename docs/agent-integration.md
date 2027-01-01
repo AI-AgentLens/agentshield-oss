@@ -186,7 +186,7 @@ agentshield setup mcp
 ```
 
 This command:
-- Scans all known MCP config locations
+- Looks in Cursor's MCP config (this project's and your own) and in Claude Desktop's. It does not read other clients' files, such as `.vscode/mcp.json`; wrap those by hand (Step 3)
 - Wraps **stdio** servers: rewrites `command` to `agentshield mcp-proxy -- <original-command>`
 - Wraps **HTTP** servers: rewrites `url` to `http://127.0.0.1:<port>`, assigns a local proxy port
 - Creates default MCP policy at `~/.agentshield/mcp-policy.yaml` if missing
@@ -279,6 +279,8 @@ To fully remove hooks for a specific IDE, use the IDE-specific disable flag:
 agentshield setup claude-code --disable
 agentshield setup mcp --disable         # restore original MCP configs
 ```
+
+Run `pause` and `--disable` yourself, in your own terminal: AgentShield stops an agent that runs them, in audit-only mode too.
 
 On a managed host every one of these is refused (exit 1), `setup mcp --disable` included. A host is managed when `managed.json` says so under `$HOME` or under the account's home directory from the system's user database, so pointing `HOME` somewhere else does not lift the refusal. That holds on macOS, and on Linux for an account listed in `/etc/passwd`; for an account the release build cannot find there (a directory-service user), the lookup falls back to `$HOME`. If the lookup fails outright, only `managed.json` under `$HOME` counts. Every `setup` command refuses to run with `HOME` empty or unset (exit 1).
 

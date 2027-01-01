@@ -37,8 +37,7 @@ jobs:
       # 1. Install AgentShield.
       - name: Install AgentShield
         run: |
-          brew tap AI-AgentLens/oss
-          brew install agentshield
+          brew install ai-agentlens/oss/agentshield
           agentshield version
 
       # 2. Arm the PreToolUse shell hook for the coding agent (Claude Code shown;

@@ -64,6 +64,12 @@ type Engine struct {
 	// recoveredText is set on the copy that judges a dry run's recovered texts
 	// (dryRunReadings): analyzer.AnalysisContext.Recovered.
 	recoveredText bool
+	// crashDecides: see SetCrashDecides.
+	crashDecides bool
+	// crash collects the first analyzer panic of one call (settleCrash). It
+	// is set on the call's own copy of the engine (EvaluateWithParsedCwd), and
+	// every reading's copy shares it. nil outside such a call.
+	crash *crashSeen
 	// optionNames are the long option names the rules read, for the
 	// long-option-prefix reading (#5275, long_option_names.go). Built by
 	// NewEngine, filled on first use, shared by every copy of the engine.
@@ -123,6 +129,21 @@ func NewEngine(p *Policy) (*Engine, error) {
 // instead of the built-in regex-only matching.
 func (e *Engine) SetRegistry(r *analyzer.Registry) {
 	e.registry = r
+}
+
+// SetCrashDecides makes an analyzer's panic the end of the evaluation even
+// when another analyzer BLOCKs (settleCrash). For managed fail_closed: the
+// BLOCK may still have been lowered (audit-only mode), and a call that was not
+// fully evaluated must not run there.
+func (e *Engine) SetCrashDecides(on bool) { e.crashDecides = on }
+
+// Analyzers returns the pipeline's analyzers, nil without one (for
+// inspection and testing).
+func (e *Engine) Analyzers() []analyzer.Analyzer {
+	if e.registry == nil {
+		return nil
+	}
+	return e.registry.Analyzers()
 }
 
 // SetMode configures the enforcement mode. Recognized values:
@@ -319,7 +340,12 @@ func (e *Engine) EvaluateWithParsed(command string, paths []string, parsed *anal
 // withRulesBeneath): the record EvaluateCommentEnd returns is a prefix of this
 // one, and the decision is the same.
 func (e *Engine) EvaluateWithParsedCwd(command string, paths []string, parsed *analyzer.ParsedCommand, cwd string) EvalResult {
-	return withRulesBeneath(e.EvaluateCommentEnd(command, paths, parsed, cwd))
+	if e.crash != nil {
+		return withRulesBeneath(e.EvaluateCommentEnd(command, paths, parsed, cwd))
+	}
+	call := *e
+	call.crash = &crashSeen{}
+	return call.settleCrash(withRulesBeneath(call.EvaluateCommentEnd(command, paths, parsed, cwd)))
 }
 
 // PrivateAliasMode selects how an evaluation treats the macOS `/private`
@@ -1473,7 +1499,7 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 		// downgraded every BLOCK to AUDIT.
 		//
 		// The taxonomy follows the rule ids: a Unicode rule that has a node
-		// (unicodeTaxonomy, #4560 — today only unicode-zero-width) carries it
+		// (unicodeTaxonomy, #4560) carries it
 		// wherever its id is recorded, and the rest contribute none.
 		//
 		// Only the block-severity categories decide a Unicode BLOCK
@@ -1685,6 +1711,7 @@ func (e *Engine) evaluateFrom(command string, paths []string, parsed *analyzer.P
 			Recovered:           e.recoveredText,
 		}
 		combined := e.registry.RunAll(ctx, string(e.policy.Defaults.Decision))
+		e.noteCrash(combined.Crashed)
 		result.Decision = Decision(combined.Decision)
 		result.TriggeredRules = combined.TriggeredRules
 		result.Reasons = combined.Reasons

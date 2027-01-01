@@ -149,20 +149,39 @@ func (a *SemanticAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 	// ever withdraws an excuse. A Python delete counts whatever its target: the
 	// target may come from another statement, and the rule then judges the
 	// whole command as usual.
+	//
+	// A `$(…)`, a backtick or a `<(…)` inside an excused statement runs too
+	// (`git commit -m "$(python3 -c "…")"`), so its body is asked the same
+	// question, by the helper that pack rules use (#5711).
 	unexcusedStatement := func(rule SemanticRule) bool {
-		if len(ctx.RawStatements) < 2 || !ctx.RawStatementsParsed {
+		if !ctx.RawStatementsParsed {
 			return false
 		}
-		for _, stmt := range ctx.RawStatements {
+		runsAsSpelled := func(stmt string) bool {
 			parsed := shellparse.Parse(stmt, restrictViewParseDepth)
-			var runs bool
 			if rule.PythonDelete != pythonNoDelete {
 				v, _ := judgePythonDelete(ctx, parsed, stmt)
-				runs = v != pythonNoDelete
-			} else {
-				runs = rule.Match(parsed, stmt)
+				return v != pythonNoDelete
 			}
-			if runs && !a.classifier.Classify(stmt).HasAny(rule.IntentExclude) {
+			return rule.Match(parsed, stmt)
+		}
+		// `/usr/bin/python3` is read as the program it runs, as matchProgram
+		// reads the whole command (#5168 is the same question for pack rules).
+		runs := func(stmt string) bool {
+			if runsAsSpelled(stmt) {
+				return true
+			}
+			if !ctx.ResolveProgramPaths || !restrictingDecision(rule.Decision) {
+				return false
+			}
+			named := ctx.resolvePrograms(stmt)
+			return named != "" && runsAsSpelled(named)
+		}
+		for _, stmt := range ctx.RawStatements {
+			if len(ctx.RawStatements) > 1 && runs(stmt) && !a.classifier.Classify(stmt).HasAny(rule.IntentExclude) {
+				return true
+			}
+			if substitutionReachesExecutor(a.classifier, stmt, rule.IntentExclude, runs, runs, nil, 0) {
 				return true
 			}
 		}
@@ -248,6 +267,19 @@ func (a *SemanticAnalyzer) Analyze(ctx *AnalysisContext) []Finding {
 	return findings
 }
 
+// findListingAction is an action of find that makes it no more than a plain
+// find: -executable tests the file mode, and the programs named here print
+// names, sizes or counts. It is matched in the text as typed, so a quoted or
+// computed program name is none of them (ADR-074).
+var findListingAction = regexp.MustCompile(`-executable\b|-exec(?:dir)?[ \t]+(?:ls|du|stat|wc|grep[ \t]+-[EFGPHhinrswx]*[lcq][EFGPHhinrswxlcq]*)[ \t]`)
+
+// findRmAction is -rm, the other name of -delete in bfs, which Claude Code's
+// shell runs in place of find.
+var findRmAction = regexp.MustCompile(`\s-rm(?:[\s;&|()<>`+"`"+`]|$)`)
+
+// findWordQuoting removes what the shell removes from inside a word.
+var findWordQuoting = strings.NewReplacer("\\\n", "", `"`, "", "'", "", `\`, "")
+
 func (a *SemanticAnalyzer) buildRules() []SemanticRule {
 	return []SemanticRule{
 		// --- Destructive file operations (alternatives to rm) ---
@@ -256,17 +288,19 @@ func (a *SemanticAnalyzer) buildRules() []SemanticRule {
 			Match: func(parsed *ParsedCommand, raw string) bool {
 				// The shell parser splits -delete into short flags (d,e,l,t).
 				// Use raw string matching for find commands with -delete/-exec on system paths.
-				if !strings.Contains(raw, "find") {
+				// Without the actions that only list, and then without quotes: the
+				// shell reads `-del""ete` as -delete (ADR-074).
+				text := findWordQuoting.Replace(findListingAction.ReplaceAllString(raw, " "))
+				if !strings.Contains(text, "find") {
 					return false
 				}
-				hasDangerousAction := strings.Contains(raw, "-delete") ||
-					strings.Contains(raw, "-exec")
-				if !hasDangerousAction {
-					return false
-				}
+				hasDangerousAction := strings.Contains(text, "-delete") ||
+					strings.Contains(text, "-exec")
 				// Check if any arg to find is a system path
 				for _, seg := range allSegments(parsed) {
-					if seg.Executable == "find" {
+					// -rm is read in the find itself: other programs have an -rm too.
+					if seg.Executable == "find" &&
+						(hasDangerousAction || findRmAction.MatchString(findWordQuoting.Replace(seg.Raw))) {
 						for _, a := range seg.Args {
 							if isSystemPath(a) {
 								return true

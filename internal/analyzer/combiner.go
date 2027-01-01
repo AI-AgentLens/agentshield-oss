@@ -23,6 +23,9 @@ type CombinedResult struct {
 	// Issue #3111.
 	TaxonomyRefs []string
 	Findings     []Finding
+	// Crashed is the first analyzer that panicked (Registry.RunAll), nil when
+	// none did: Decision is then the other analyzers'.
+	Crashed *PanicError
 }
 
 // Combiner merges findings from all analyzers into a final CombinedResult.

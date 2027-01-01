@@ -38,7 +38,8 @@ func keptToolRows() []struct {
 		kept bool
 	}{
 		{"appends to AgentShield's policy", map[string]interface{}{"command": "echo x >" + "> " + spPolicyFile()}, true},
-		{"reads AgentShield's policy through a pipe", map[string]interface{}{"command": "cat " + spPolicyFile() + " | wc -l"}, true},
+		{"reads AgentShield's policy, then something else", map[string]interface{}{"command": "cat " + spPolicyFile() + "; zq"}, true},
+		{"control: reads AgentShield's policy through a pipe (#4396)", map[string]interface{}{"command": "cat " + spPolicyFile() + " | wc -l"}, false},
 		{"control: ls -la", map[string]interface{}{"command": "ls -la"}, false},
 	}
 }

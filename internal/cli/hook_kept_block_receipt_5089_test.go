@@ -105,7 +105,7 @@ func TestHook_KeptBlockReceiptLeadsWithSelfProtect_5089(t *testing.T) {
 // is enforce mode's record.
 func TestHook_TiedReadingLeadsWithWhatKeptTheOther_5091(t *testing.T) {
 	rmRoot := "/usr/bin/r" + "m -rf /"
-	cfgYAML := "${HOME}/.Agent" + "Shield/agentshield.yaml"
+	auditLog := "${HOME}/.Agent" + "Shield/audit.jsonl"
 	sp := policy.SelfProtectRuleID
 	ps := func(home, cmd string) string {
 		return claudeShaped(t, "PreToolUse", "PowerShell", routingCmd(cmd), map[string]interface{}{"cwd": home})
@@ -123,9 +123,9 @@ func TestHook_TiedReadingLeadsWithWhatKeptTheOther_5091(t *testing.T) {
 		// directory, and the program-path reading alone reads /usr/bin/rm;
 		// the as-written reading's keep cannot split `${HOME}/…` out of the
 		// braces. The folded reading is kept by its self-protection rule.
-		{"Bash, unmanaged: rm -rf / beside a mixed-case config truncate", false, rmRoot + " || truncate -s 0 " + cfgYAML, bash,
+		{"Bash, unmanaged: rm -rf / beside a mixed-case audit log truncate", false, rmRoot + " || truncate -s 0 " + auditLog, bash,
 			policy.SelfProtectKeptReasonPrefix + "the command also matches the self-protection rule ts-block-agentshield-log-truncate"},
-		{"Bash, managed: the same", true, rmRoot + " || truncate -s 0 " + cfgYAML, bash,
+		{"Bash, managed: the same", true, rmRoot + " || truncate -s 0 " + auditLog, bash,
 			policy.SelfProtectKeptReasonPrefix + "the command also matches the self-protection rule ts-block-agentshield-log-truncate"},
 		// Claude Code's PowerShell row: `$PWD` names the managed config only
 		// in the lexical reading (#4830), whose BLOCK is the managed lane's

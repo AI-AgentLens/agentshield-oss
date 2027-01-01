@@ -159,6 +159,9 @@ func TestUnparsedReading_FormsBothParsersReject_5613(t *testing.T) {
 		func(c string) string { return "{ echo hi } always { " + c + " }" },
 		func(c string) string { return "() { echo $1 } hi; " + c },
 		func(c string) string { return c + "\n)" },
+		// The shells end an unclosed heredoc at the end of the text and run it all.
+		func(c string) string { return c + "\ncat > notes.md <<'EOF'\nhello\n" },
+		func(c string) string { return "for i (1 2) echo $i\n" + c + "\ncat > notes.md <<EOF\nhello\n  EOF\n" },
 	}
 	for name, decide := range zshWitnessPaths(engine) {
 		for _, c := range []string{zshWitnessDownload, zshWitnessChmod} {
@@ -177,6 +180,8 @@ func TestUnparsedReading_FormsBothParsersReject_5613(t *testing.T) {
 			"for i (1) echo '" + zshWitnessDownload + "'",
 			"for i (1) cat > notes.md <<'EOF'\n" + zshWitnessDownload + "\nEOF",
 			"git commit -m 'fix'\n)",
+			"cat > notes.md <<'EOF'\n" + zshWitnessDownload + "\n",
+			"cat > notes.md <<'EOF'\n" + zshWitnessDownload + "\n  EOF\n",
 		} {
 			if r := decide(cmd); r.Decision != DecisionAudit {
 				t.Errorf("%s: %q decides %s %v; want AUDIT", name, cmd, r.Decision, r.TriggeredRules)

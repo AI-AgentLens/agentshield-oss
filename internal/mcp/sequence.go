@@ -145,7 +145,7 @@ func stepMatches(s MCPSequenceStep, call RecordedCall) bool {
 		return false
 	}
 	if s.ToolNameRegex != "" {
-		re, err := regexp.Compile(s.ToolNameRegex)
+		re, err := cachedRegexp(s.ToolNameRegex)
 		if err != nil || !toolNameRegexMatches(re, call.ToolName) {
 			return false
 		}
@@ -165,7 +165,7 @@ func stepMatches(s MCPSequenceStep, call RecordedCall) bool {
 
 	// Argument regex predicates — all must hold against the (stringified) arg.
 	for arg, pat := range s.ArgumentRegexPatterns {
-		re, err := regexp.Compile(pat)
+		re, err := cachedRegexp(pat)
 		if err != nil || !argRegexMatches(re, call.Args, arg) {
 			return false
 		}

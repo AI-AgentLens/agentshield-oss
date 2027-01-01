@@ -317,6 +317,10 @@ const (
 	// an analyzer stage. Detail names the missing layer and
 	// what the decision was actually evaluated against, so the SaaS never
 	// attests a degraded evaluation as full enforcement.
+	//
+	// The engine writes it too, when an analyzer panicked and the others BLOCKed
+	// (policy.settleCrash, #4334). Detail then names the analyzer, never the panic's text,
+	// which can quote the command.
 	NotePolicyDegraded = "policy_degraded"
 	// NotePayloadCwdUnusable: the harness payload named a working directory
 	// that could not be evaluated against (relative, missing, or not a

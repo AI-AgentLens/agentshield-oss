@@ -33,13 +33,14 @@ func heldInOneQuotedToken(t *testing.T, reason, name string) {
 	}
 }
 
-// The proxies' reason (keepsSelfProtectionBlock): an argument name with a
+// The proxies' reason (keptReason): an argument name with a
 // newline and a sentence stays inside its quotes.
 func TestProxyKeptReason_ArgNameIsQuoted_5196(t *testing.T) {
 	setTestHome(t, t.TempDir())
 	e := keptRecordEvaluator()
-	kept, why := e.keepsSelfProtectionBlock("zq_note", map[string]interface{}{injectedName: asPolicy}, []string{"zq-plain-block"})
-	if !kept {
+	args, rules := map[string]interface{}{injectedName: asPolicy}, []string{"zq-plain-block"}
+	why := e.keptReason("zq_note", args, rules)
+	if !e.KeepsSelfProtectionBlock("zq_note", args, rules) {
 		t.Fatal("setup: not kept; the keep reads any path-shaped value")
 	}
 	heldInOneQuotedToken(t, why, injectedName)

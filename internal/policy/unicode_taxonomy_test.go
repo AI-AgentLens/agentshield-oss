@@ -1,7 +1,9 @@
 package policy
 
 import (
+	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"testing"
 
@@ -14,7 +16,10 @@ import (
 // what they were without it. Since ADR-025 the finding records and does not
 // stop.
 
-const zeroWidthNode = "unauthorized-execution/agentic-attacks/invisible-unicode-prompt-injection"
+const (
+	zeroWidthNode = "unauthorized-execution/agentic-attacks/invisible-unicode-prompt-injection"
+	bidiNode      = "unauthorized-execution/obfuscation/unicode-bidi-reordering"
+)
 
 // The test inputs are assembled from code points, never written as literal
 // invisible characters: a literal one in source is unreviewable, and this repo
@@ -173,21 +178,26 @@ func TestUnicodeTagChar_StopsUnderRequireApproval(t *testing.T) {
 	}
 }
 
-// TestUnicodeBuiltins_OtherCategoriesCarryNoTaxonomy is the control: the
-// exception is unicode-zero-width only. A Unicode built-in that stops
-// (tag-char) and two that record (bidi-override, homoglyph-cyrillic) carry no
-// node, on the same rule-less engine where zero-width records one.
-func TestUnicodeBuiltins_OtherCategoriesCarryNoTaxonomy(t *testing.T) {
+// Every built-in Unicode finding records the node unicodeTaxonomy gives it, or
+// none when it is in unicodeWithoutNode (#4560). On an engine without rules or
+// analyzers, so the node is the built-in's own.
+func TestUnicodeBuiltins_RecordTheirNodeOrNone_4560(t *testing.T) {
 	engine := bareEngine(t)
+	const lookAlikeHost = "git remote add up https://g\u0456thub.com/x"
 	cases := []struct {
 		name         string
 		command      string
 		wantDecision Decision
 		wantRule     string
+		wantNode     string
 	}{
-		{"tag-char BLOCK", tagCmd, DecisionBlock, "unicode-tag-char"},
-		{"bidi-override AUDIT", bidiCmd, DecisionAudit, "unicode-bidi-override"},
-		{"homoglyph-cyrillic AUDIT", homoglyphC, DecisionAudit, "unicode-homoglyph-cyrillic"},
+		{"tag-char BLOCK", tagCmd, DecisionBlock, "unicode-tag-char", zeroWidthNode},
+		{"variation-selector BLOCK", "echo a\U000E0101\U000E0102\U000E0103b", DecisionBlock, "unicode-variation-selector", zeroWidthNode},
+		{"bidi-override AUDIT", bidiCmd, DecisionAudit, "unicode-bidi-override", bidiNode},
+		{"homoglyph-cyrillic AUDIT", homoglyphC, DecisionAudit, "unicode-homoglyph-cyrillic", ""},
+		{"homoglyph-cyrillic in a host, AUDIT", lookAlikeHost, DecisionAudit, "unicode-homoglyph-cyrillic", ""},
+		{"control-char BLOCK", "echo a\x08b", DecisionBlock, "unicode-control-char", ""},
+		{"invalid-utf8 BLOCK", "echo a\xffb", DecisionBlock, "unicode-invalid-utf8", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -198,17 +208,62 @@ func TestUnicodeBuiltins_OtherCategoriesCarryNoTaxonomy(t *testing.T) {
 			if want := []string{tc.wantRule}; !reflect.DeepEqual(r.TriggeredRules, want) {
 				t.Fatalf("rules = %v, want %v", r.TriggeredRules, want)
 			}
-			if len(r.TaxonomyRefs) != 0 {
-				t.Errorf("taxonomy = %v, want none: only unicode-zero-width has an approved node (#4560)", r.TaxonomyRefs)
+			var want []string
+			if tc.wantNode != "" {
+				want = []string{tc.wantNode}
+			}
+			if !slices.Equal(r.TaxonomyRefs, want) {
+				t.Errorf("taxonomy = %v, want %v", r.TaxonomyRefs, want)
 			}
 		})
+	}
+}
+
+// Every category the scanner can report is in exactly one of the two tables.
+// The categories are read from its source, so a new one fails here until it
+// has a node or a reason.
+func TestUnicodeCategories_HaveANodeOrAReason_4560(t *testing.T) {
+	src, err := os.ReadFile("../unicode/scanner.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	categories := map[string]bool{}
+	for _, m := range regexp.MustCompile(`"((?:homoglyph|variation|zero|bidi|tag|control|invalid)-[a-z0-9-]+)"`).FindAllStringSubmatch(string(src), -1) {
+		categories[m[1]] = true
+	}
+	for _, m := range regexp.MustCompile(`Category:\s+"([^"]+)"`).FindAllStringSubmatch(string(src), -1) {
+		categories[m[1]] = true
+	}
+	if len(categories) < 9 {
+		t.Fatalf("read %d categories from the scanner's source, want at least 9: %v", len(categories), categories)
+	}
+	for c := range categories {
+		_, mapped := unicodeTaxonomyRef("unicode-" + c)
+		if reason := unicodeWithoutNode["unicode-"+c]; mapped == (reason != "") {
+			t.Errorf("unicode-%s: has a node %v, reason for none %q; want exactly one", c, mapped, reason)
+		}
+	}
+	if got := len(unicodeTaxonomy) + len(unicodeWithoutNode); got != len(categories) {
+		t.Errorf("%d categories, %d in the two tables", len(categories), got)
+	}
+}
+
+// A look-alike letter in a URL host has a node that fits
+// (idn-homoglyph-domain), but no BLOCK to put it on: every look-alike category
+// only records on a shell command (ADR-025). If one stops a command again,
+// this fails, and that BLOCK needs the node (unicodeWithoutNode).
+func TestUnicodeHomoglyph_HasNoBlockToGiveANode_4560(t *testing.T) {
+	for _, id := range []string{"homoglyph-cyrillic", "homoglyph-greek", "homoglyph-compat"} {
+		if !unicodeRecordsOnly[id] {
+			t.Errorf("%s can stop a command; give the form in a URL host supply-chain/typosquatting/idn-homoglyph-domain", id)
+		}
 	}
 }
 
 // TestUnicodeTaxonomy_ChangesNoDecision proves the mapping is evidence only:
 // with the table emptied, every input gets the same decision, original
 // decision, rule ids and reasons, and the taxonomy differs by exactly the
-// zero-width node.
+// nodes of the Unicode findings.
 func TestUnicodeTaxonomy_ChangesNoDecision(t *testing.T) {
 	engines := map[string]*Engine{
 		"shipped packs + analyzers": shippedEngine(t),
@@ -238,8 +293,10 @@ func TestUnicodeTaxonomy_ChangesNoDecision(t *testing.T) {
 					en, c, got.Decision, got.TriggeredRules, got.Reasons, without.Decision, without.TriggeredRules, without.Reasons)
 			}
 			wantTax := without.TaxonomyRefs
-			if hasRule(got.TriggeredRules, "unicode-zero-width") {
-				wantTax = append(append([]string{}, without.TaxonomyRefs...), zeroWidthNode)
+			for rule, node := range map[string]string{"unicode-zero-width": zeroWidthNode, "unicode-tag-char": zeroWidthNode, "unicode-bidi-override": bidiNode} {
+				if hasRule(got.TriggeredRules, rule) && !slices.Contains(wantTax, node) {
+					wantTax = append(append([]string{}, wantTax...), node)
+				}
 			}
 			if len(got.TaxonomyRefs) != len(wantTax) || (len(wantTax) > 0 && !reflect.DeepEqual(got.TaxonomyRefs, wantTax)) {
 				t.Errorf("%s / %q: taxonomy = %v, want %v", en, c, got.TaxonomyRefs, wantTax)

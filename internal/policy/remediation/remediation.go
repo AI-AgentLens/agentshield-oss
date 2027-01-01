@@ -168,6 +168,11 @@ func writeHint(sb *strings.Builder, triggeredRules, reasons []string, managed bo
 	writeDisableHint(sb, hintRule(triggeredRules), managed)
 }
 
+// userRunsThis leads the command that lifts a BLOCK. The reader is usually the
+// agent, and AgentShield stops an agent that runs one of these commands
+// (ts-block-agentshield-switch-off, ADR-068), so the line says whose it is.
+const userRunsThis = "To allow this, after confirming it's safe, the user runs this in their own\nterminal. An agent cannot run it:\n"
+
 // writeUnenforceHint is the way out of a BLOCK the policy's enforce_rules
 // kept (#5302): taking the rule off the list, not disabling it. On a managed
 // host the local command is refused, so the hint says the organisation's
@@ -179,7 +184,7 @@ func writeUnenforceHint(sb *strings.Builder, ids []string, managed bool) {
 		sb.WriteString("Contact your AgentShield administrator to change the policy.\n")
 		return
 	}
-	sb.WriteString("To allow this in your local environment (after confirming it's safe):\n")
+	sb.WriteString(userRunsThis)
 	for _, id := range ids {
 		fmt.Fprintf(sb, "    agentshield rule unenforce %s\n", id)
 	}
@@ -239,6 +244,6 @@ func writeDisableHint(sb *strings.Builder, ruleID string, managed bool) {
 		sb.WriteString("Contact your AgentShield administrator to change the policy.\n")
 		return
 	}
-	sb.WriteString("To allow this in your local environment (after confirming it's safe):\n")
+	sb.WriteString(userRunsThis)
 	fmt.Fprintf(sb, "    agentshield rule disable %s\n", ruleID)
 }

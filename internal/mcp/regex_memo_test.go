@@ -147,10 +147,15 @@ func memoCorpusWithoutMemo(t *testing.T) (*PolicyEvaluator, []memoCase, []MCPEva
 		if os.Getenv("AGENTSHIELD_FULL_MEMO_CORPUS") == "" {
 			// Every tenth case. The whole corpus evaluated twice takes about
 			// six minutes; run it when the memo or its call sites change.
-			for i := 0; i*10 < len(cases); i++ {
-				cases[i] = cases[i*10]
+			// prefix8Witness always stays: which rows "every tenth" picks moves
+			// with each rule test added, and few rows catch the 8-byte key.
+			var kept []memoCase
+			for i, c := range cases {
+				if i%10 == 0 || c.name == prefix8Witness {
+					kept = append(kept, c)
+				}
 			}
-			cases = cases[:(len(cases)+9)/10]
+			cases = kept
 		}
 		off := make([]MCPEvalResult, len(cases))
 		memoEach(len(cases), func(i int) {
@@ -163,6 +168,9 @@ func memoCorpusWithoutMemo(t *testing.T) (*PolicyEvaluator, []memoCase, []MCPEva
 	}
 	return memoCorpusRun.e, memoCorpusRun.cases, memoCorpusRun.off
 }
+
+// prefix8Witness is a corpus case that prefix8Key gets wrong.
+const prefix8Witness = "mcp-sec-block-bitwarden-local-share/TP-2"
 
 // lossyMemo is a memo whose key drops information, for the positive
 // controls. It must make the differential fail.

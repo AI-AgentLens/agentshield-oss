@@ -27,12 +27,16 @@ func (r *Registry) ActionRules() *ActionRules {
 }
 
 // MayName reports whether text holds the name of a program some action rule
-// is about. A rule that names none may be about any.
+// is about. A rule that names none may be about any, or, when it is about the
+// file a command writes (redirects_to), about any text with a redirect.
 func (a *ActionRules) MayName(text string) bool {
 	text = strings.ToLower(text)
 	return slices.ContainsFunc(a.structural.actionRules, func(blocks ActionRule) bool {
 		return slices.ContainsFunc(blocks, func(b StructuralRule) bool {
-			return len(b.Executable) == 0 || slices.ContainsFunc(b.Executable, func(name string) bool {
+			if len(b.Executable) == 0 {
+				return len(b.RedirectsTo) == 0 || strings.Contains(text, ">")
+			}
+			return slices.ContainsFunc(b.Executable, func(name string) bool {
 				return strings.Contains(text, strings.ToLower(name))
 			})
 		})
@@ -48,7 +52,7 @@ func (a *ActionRules) Decide(command, homeDir, defaultDecision string) (result C
 	ctx := &AnalysisContext{RawCommand: command, Home: homeDir, ResolveProgramPaths: true}
 	ctx.Parsed = a.structural.Parse(command)
 	pv := ctx.restrictView()
-	findings := a.structural.actionFindings(ctx.Parsed, pv, readsTwoWays(ctx.Parsed), pv != nil && readsTwoWays(pv), newHomeSpelling(homeDir), true)
+	findings := a.structural.actionFindings(ctx.Parsed, pv, readsTwoWays(ctx.Parsed), pv != nil && readsTwoWays(pv), newHomeSpelling(homeDir), "", true)
 	if len(findings) == 0 {
 		return result, false
 	}

@@ -137,6 +137,7 @@ func TestLogDelete_DirectDeletesStop(t *testing.T) {
 		// verbs, flags, wrappers
 		"unlink ~/DIR/audit.jsonl", "DELdir ~/DIR/logs", "DEL --recursive --force -- ~/DIR/logs", "/bin/DEL ~/DIR/audit.jsonl", `\DEL ~/DIR/audit.jsonl`,
 		"sudo -u root DEL ~/DIR/audit.jsonl", "env A=1 DEL ~/DIR/audit.jsonl", "command DEL ~/DIR/audit.jsonl", "nohup DEL ~/DIR/audit.jsonl", "timeout 5 DEL ~/DIR/audit.jsonl",
+		"gtimeout 5 DEL ~/DIR/audit.jsonl", // since #5699
 		`sudo sh -c "DEL ~/DIR/audit.jsonl"`, "eval 'DEL ~/DIR/audit.jsonl'",
 		"bash -c \"$(cat <<'E'\nDEL ~/DIR/audit.jsonl\nE\n)\"", // since #5590
 		// several statements
@@ -199,8 +200,6 @@ func TestLogDelete_AcceptedRecords(t *testing.T) {
 		`f() { DEL "$1"; }; f ~/DIR/audit.jsonl`, "$(which DEL) ~/DIR/audit.jsonl",
 		// Not AgentShield's folder, or a system-wide one no install writes to.
 		"DEL -rf ~/DIR.bak/audit.jsonl", `DEL -rf "/Users/$USER/DIR-old/audit.jsonl"`, `DEL -rf "/Users/$USER/my.SHIELD/logs"`, "DEL /srv/SHIELD/audit.jsonl",
-		// A wrapper Shield does not know.
-		"gtimeout 5 DEL ~/DIR/audit.jsonl",
 	} {
 		assertRecordsOnly(t, e, logDelete(c))
 	}
@@ -226,7 +225,7 @@ func TestLogDelete_KnownGaps(t *testing.T) {
 		{"a default expansion closed by a brace and a quote", `DEL -f "${ASH:-$HOME/DIR}"/audit.jsonl`, `DEL -f "${ASH:-$HOME/DIR}/audit.jsonl"`, false},
 		{"a substitution closed by more than its bracket", `DEL -f "$(realpath ~/DIR)"/audit.jsonl`, `DEL -f "$(realpath ~/DIR)/audit.jsonl"`, false},
 		{"find prints the path", "DEL -f $(find ~/DIR -maxdepth 1 -name audit.jsonl)", "DEL -f $(ls ~/DIR/audit.jsonl)", false},
-		{"steps below the folder, in a word with a glob or a variable", `DEL "$HOME/DIR/packs/../audit-$d.log"`, `DEL "$HOME/DIR/audit-$d.log"`, true},
+		{"steps below the folder, in a word with a glob or a variable", `DEL "$HOME/DIR/cache/../audit-$d.log"`, `DEL "$HOME/DIR/audit-$d.log"`, true},
 		{"something empty touches the folder name", `DEL "$HOME/DIR$X/audit.jsonl"`, `DEL "$HOME/DIR/audit.jsonl"`, false},
 		{"a glob in the folder name", "DEL ~/DIR*/audit.jsonl", "DEL ~/DIR/*audit.jsonl", false},
 		{"quotes inside the folder name, in a word with a variable", "DEL $HOME/'.'SHIELD/audit.jsonl", "DEL $HOME/'DIR'/audit.jsonl", false},

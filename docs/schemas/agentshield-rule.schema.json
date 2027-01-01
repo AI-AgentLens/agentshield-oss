@@ -340,7 +340,7 @@
       "additionalProperties": false,
       "minProperties": 1,
       "dependentRequired": { "args_regex": ["executable"], "args_at": ["executable"], "pipe_to_flags_none": ["pipe_to"], "pipe_to_runs_stdin": ["pipe_to"] },
-      "description": "One block of an action match: the keys of structural except negate, plus args_regex and args_at. Every field given must hold for the same command. A program matches under any path, relative ones too, and without a .exe ending; an AUDIT rule is not on the record when the path is a full one.",
+      "description": "One block of an action match: the keys of structural except negate, plus args_regex, args_at and redirects_to. Every field given must hold for the same command. A program matches under any path, relative ones too, and without a .exe ending; an AUDIT rule is not on the record when the path is a full one.",
       "properties": {
         "executable":         { "$ref": "#/$defs/structural_match/properties/executable" },
         "subcommand":         { "$ref": "#/$defs/structural_match/properties/subcommand" },
@@ -359,6 +359,12 @@
           "items": { "type": "string", "minLength": 1 },
           "minItems": 1,
           "description": "Some operand (the subcommand included), or the value attached to a long option (--opt=value), matches one of these RE2 patterns as a whole word. Needs executable."
+        },
+        "redirects_to": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 1,
+          "description": "An output redirect (>, >>, >|, &>, &>>, <>) writes a file whose path matches one of these RE2 patterns as a whole. With a key about a command it reads that command's redirects; alone it reads every one in the text."
         },
         "args_at": {
           "type": "object",

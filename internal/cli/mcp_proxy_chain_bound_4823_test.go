@@ -37,6 +37,9 @@ func TestMCPProxy_ConfigGuardPastTheChainBound_4823(t *testing.T) {
 		block   bool
 	}{
 		{"managed, past the bound", "ls -la" + pad, true, true},
+		// #4396: a line of readers is recorded in audit-only mode, but past the
+		// bound a managed host has not read it, so it still BLOCKs.
+		{"managed, readers only, past the bound", "cat x" + strings.Repeat("|head", shellparse.MaxChainOperators+1), true, true},
 		{"managed, under the bound (control)", "ls -la|a|a", true, false},
 		{"unmanaged, past the bound (control)", "ls -la" + pad, false, false},
 	} {

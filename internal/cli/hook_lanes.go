@@ -41,6 +41,12 @@ type laneReading interface {
 	// verdict; it exits 2 on a BLOCK. It records before it writes the
 	// verdict, because a BLOCK verdict exits.
 	finish(c route.Combined, extra []logger.Note)
+	// failure is why the reading is a fail-safe one, as its record may say
+	// it; "" when the lane evaluated the call.
+	failure() string
+	// noteFailure puts another lane's failure on this reading's record, when
+	// the record has none of its own.
+	noteFailure(text string)
 	// release drops the reading without recording it.
 	release()
 }
@@ -71,6 +77,22 @@ func (r *shellLaneReading) finish(c route.Combined, extra []logger.Note) {
 	emitShellVerdict(r.source, r.cmdStr, r.result)
 }
 
+// failure is redacted as this reading's own record would be: the record it
+// goes on may have no scrubber (a tool call's, #4805).
+func (r *shellLaneReading) failure() string {
+	if r.event.Error == "" {
+		return ""
+	}
+	red := redactForRecord(r.event)
+	return red.Event().Error
+}
+
+func (r *shellLaneReading) noteFailure(text string) {
+	if r.event.Error == "" {
+		r.event.Error = text
+	}
+}
+
 // psLaneReading is the PowerShell lane's reading of a Claude-shaped call. It
 // is recorded exactly as a shell reading is (shell-shaped, the harness's
 // shell source); only its verdict differs, because its uncertainty notes put
@@ -94,6 +116,14 @@ func (r *toolCallReading) finish(c route.Combined, extra []logger.Note) {
 	r.result.TriggeredRules, r.result.Reasons, r.result.TaxonomyRefs = named.TriggeredRules, named.Reasons, named.TaxonomyRefs
 	r.record(extra)
 	r.emit()
+}
+
+func (r *toolCallReading) failure() string { return r.errText }
+
+func (r *toolCallReading) noteFailure(text string) {
+	if r.errText == "" {
+		r.errText = text
+	}
 }
 
 // release: an MCP reading holds nothing open; its logger is opened by record.
@@ -181,8 +211,13 @@ func combineLanes(lanes []route.Lane, call route.ToolCall, input hookInput, rawT
 	if !ok {
 		return nil
 	}
+	// The one record of a call says when a lane that is not kept could not
+	// evaluate it, and why (#4334). lane_readings names the lane.
 	for i, r := range row.Readings {
 		if i != row.Combined.Winner {
+			if f := r.failure(); f != "" {
+				row.Kept().noteFailure(f)
+			}
 			r.release()
 		}
 	}

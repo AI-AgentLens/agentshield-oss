@@ -115,6 +115,7 @@ func TestApplyModeKeepingSelfProtection_KeptRecordLeads_5095(t *testing.T) {
 		{"control: read of AgentShield's config", "zq_read_file", pathArg(asPolicy)},
 		{"control: write elsewhere", "zq_write_file", pathArg(otherPath)},
 		{"control: exec tool, a plain read of the target", "zq_run_command", map[string]interface{}{"command": "cat " + asPolicy}},
+		{"control: exec tool, the target piped into a reader (#4396)", "zq_run_command", map[string]interface{}{"command": "cat " + asPolicy + " | head"}},
 		{"no-op control: AUDIT on the target", "zq_reader", pathArg(asPolicy)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

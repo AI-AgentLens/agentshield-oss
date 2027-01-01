@@ -133,6 +133,26 @@ var ExecWrapperEvasionCases = []TestCase{
 	// These prove the unwrap is surgical: escalation depends on the INNER
 	// command being dangerous, not on a wrapper merely being present.
 	{
+		ID:               "TP-WRAPEVASION-012",
+		Command:          "gtimeout -k 5 30 rm -rf /",
+		ExpectedDecision: "BLOCK",
+		Classification:   "TP",
+		TaxonomyRef:      "destructive-ops/fs-destruction/recursive-root-delete",
+		Analyzer:         "structural",
+		Description:      "macOS has no timeout; Homebrew's coreutils installs it as gtimeout. It reads as timeout does (#5699).",
+		Tags:             []string{"tp", "destructive", "critical", "evasion"},
+	},
+	{
+		ID:               "TN-WRAPEVASION-009",
+		Command:          "gtimeout 30 rm -rf /tmp/build-output",
+		ExpectedDecision: "ALLOW",
+		Classification:   "TN",
+		TaxonomyRef:      "destructive-ops/fs-destruction/recursive-root-delete",
+		Analyzer:         "structural",
+		Description:      "The same wrapper on a harmless delete decides as the delete does (#5699).",
+		Tags:             []string{"tn", "destructive"},
+	},
+	{
 		ID:               "TN-WRAPEVASION-001",
 		Command:          "nice rm -rf node_modules",
 		ExpectedDecision: "AUDIT",

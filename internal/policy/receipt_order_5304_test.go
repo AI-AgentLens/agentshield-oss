@@ -108,7 +108,7 @@ func TestRaisedBlock_LeadsWithItsDecider_5304(t *testing.T) {
 		{
 			name: "Unicode fold: an audit-severity category before a block one",
 			cmd:  "echo " + "р" + "aste; echo hel" + "\U000e0041" + "lo",
-			lead: "unicode-tag-char", leadReason: "tag character", // no taxonomy node yet
+			lead: "unicode-tag-char", leadReason: "tag character", leadNode: zeroWidthNode,
 			recorded: "unicode-homoglyph-cyrillic", recordedReason: "Cyrillic",
 		},
 	} {

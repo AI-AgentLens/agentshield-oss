@@ -74,7 +74,8 @@ var ownTextNoteKinds = map[string]bool{
 	// routing table sends to a shell lane, and the late-answer mark.
 	"analysis_budget_exceeded": true,
 	// analyzer.NotePolicyDegraded: the packs directory's read error, or the
-	// paths of the packs that did not load.
+	// paths of the packs that did not load, or the name of an analyzer that
+	// panicked.
 	"policy_degraded": true,
 	// analyzer.NoteLaneReadings: a multi-lane row's tool, each lane's
 	// decision and first rule id, and the lane kept.
@@ -142,7 +143,7 @@ type AuditEvent struct {
 	// Without it the SaaS receives a rule id it cannot resolve to a control,
 	// and a runtime block cannot become auditor-defensible evidence.
 	// Empty when the decision came from a built-in intercept that has no
-	// taxonomy entry (unicode-* other than unicode-zero-width, guardian-*
+	// taxonomy entry (the unicode-* ids in policy.unicodeWithoutNode, guardian-*
 	// signals without a node, protected-path on the system trees or on a
 	// managed host's own config directory, an enterprise-self-protect
 	// reason with no reviewed node) — an absent ref is better than an
@@ -151,13 +152,11 @@ type AuditEvent struct {
 	// Exceptions, each a reviewed mapping rather than a default: a
 	// protected-path BLOCK carries the node of the credential it guards
 	// (#4336, policy/protected_path_taxonomy.go), or the protected-path node
-	// for any other pattern, a customer's included (#4645), and unicode-zero-width
-	// carries unauthorized-execution/agentic-attacks/invisible-unicode-prompt-injection
-	// (#4560, policy/unicode_taxonomy.go). The zero-width exception exists
-	// because it was the largest source of production BLOCKs whose receipt
-	// attested no control (15 of 25 in October 2026, aiagentlens#309), and
-	// Gary approved that node for it on 2026-10-26. The other built-ins wait
-	// on their own taxonomy decision. A shell enterprise-self-protect BLOCK
+	// for any other pattern, a customer's included (#4645), and a hidden or
+	// text-reversing character carries its node (#4560,
+	// policy/unicode_taxonomy.go). The proxies' content scan and config guard
+	// have the same kind of table (#5328, mcp/finding_nodes.go). A shell
+	// enterprise-self-protect BLOCK
 	// carries the node of the sp-* reason that fired, never one node for the
 	// whole middleware (cli/self_protect_taxonomy.go, Gary 2026-10-30, #4603):
 	// most reasons cite security-tool-tampering, an audit-log delete, and a

@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"runtime"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -474,6 +475,21 @@ func TestMatchArgGlob(t *testing.T) {
 		{"/dev/nvme0", "/dev/sd*", false},
 		{"foo.py", "*.py", true},
 		{"foo.js", "*.py", false},
+		{"dir/foo.py", "*.py", runtime.GOOS == "windows"}, // there `*` crosses a slash
+		// A leading "**/" is any number of directories (#5059).
+		{"foo.py", "**/*.py", true},
+		{"dir/foo.py", "**/*.py", true},
+		{"/a/b/c/foo.py", "**/*.py", true},
+		{"~/a/foo.py", "**/*.py", true},
+		{"/a/foo.py/x", "**/*.py", false},
+		{"/a/foo.pyc", "**/*.py", false},
+		{"/h/u/.conf/x/y", "**/.conf/**", true},
+		{"/h/u/.conf", "**/.conf/**", true},
+		{"/h/u/a.conf/x", "**/.conf/**", false},
+		{"/h/u/.conf/x", "**/.conf/*", true},
+		{"/h/u/.conf/x/y", "**/.conf/*", false},
+		{"/h/u/.conf/x", "**/.conf/x", true},
+		{"/h/u/my.conf/x", "**/.conf/x", false},
 		{"/usr/bin/python", "/usr/**", true},
 	}
 

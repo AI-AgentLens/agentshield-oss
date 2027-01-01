@@ -35,10 +35,14 @@ func TestInertLoopWordLists(t *testing.T) {
 			items:   []string{`"/etc/shadow"`},
 		},
 		{
-			name:    "grep short flag cluster and unquoted needle",
-			command: `for p in /etc/shadow; do grep -qF $p notes.txt; done`,
+			name:    "grep short flag cluster before the needle",
+			command: `for p in /etc/shadow; do grep -qF "$p" notes.txt; done`,
 			inert:   true,
 			items:   []string{`/etc/shadow`},
+		},
+		{
+			name:    "an unquoted needle: bash splits it, and the second word is a file",
+			command: `for p in /etc/shadow; do grep -qF $p notes.txt; done`,
 		},
 		// #3728 finding B: an INLINE pattern-bearing flag (`-e"$p"`,
 		// `--regexp="$p"`) is unambiguously a search — the loop variable is the

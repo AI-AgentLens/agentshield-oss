@@ -23,7 +23,8 @@ MCP server. The proxy intercepts tools/call requests, evaluates them against
 AgentShield's MCP policy, and blocks dangerous tool calls before they reach
 the server. In audit-only mode (the default for new installs) a tool call
 enforce mode would block is forwarded and recorded as AUDIT with
-original_decision BLOCK; the config-file guard still blocks.
+original_decision BLOCK; a change to AgentShield's own configuration or an
+agent's hook or MCP configuration file still blocks.
 
 Tools/list responses from the server are scanned for tool description
 poisoning — poisoned tools are silently hidden before reaching the IDE.
@@ -107,7 +108,7 @@ func mcpProxyCommand(cmd *cobra.Command, args []string) error {
 	// The evaluator stays in enforce mode (""): the proxy's handler applies
 	// audit-only itself, once per tools/call, after its own scanners have
 	// run, so a would-be block from any of them is recorded with its
-	// original decision and the config guard keeps blocking (#4337, #4324
+	// original decision and self-protection keeps blocking (#4337, #4324
 	// row 1). Passing the mode here as well would downgrade the evaluator's
 	// verdicts on other message types the proxy still enforces.
 	//
@@ -129,7 +130,7 @@ func mcpProxyCommand(cmd *cobra.Command, args []string) error {
 		proxyMode = cfg.Mode
 	}
 	if proxyMode == config.ModeAuditOnly {
-		fmt.Fprintf(os.Stderr, "[AgentShield MCP] mode: audit-only (%s) — tool calls enforce mode would block are forwarded and recorded; the config-file guard still blocks\n", cfg.ModeSource)
+		fmt.Fprintf(os.Stderr, "[AgentShield MCP] mode: audit-only (%s) — tool calls enforce mode would block are forwarded and recorded; changes to AgentShield's and agents' own configuration still block\n", cfg.ModeSource)
 	}
 
 	// Set up audit logging

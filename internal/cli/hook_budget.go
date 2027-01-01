@@ -296,6 +296,12 @@ var (
 	// "read-labels" (the watchdog's own read of the data labels, #4805, its
 	// prefetch at half the budget included, #4814).
 	hookSlowPoints map[string]time.Duration
+	// hookPanicPoint is the named point (hookSlowPoint) at which the hook
+	// panics, to stand for a crash in our own code (#4334).
+	hookPanicPoint string
+	// hookEngineBuilt is given each shell engine the hook built, so a test
+	// can make one of its analyzers crash (#4334).
+	hookEngineBuilt func(*policy.Engine)
 	// hookLabelReadSeen is told each time the watchdog's own read of the
 	// data labels starts, and by whom: "prefetch" or "watchdog"
 	// (readDeclaredLabels, #4814), so a test can count the reads a call made.
@@ -305,9 +311,13 @@ var (
 	hookRaceGate func(party string)
 )
 
-// hookSlowPoint sleeps for the duration the test binary set for point. A
-// no-op in the agentshield binary, where hookSlowPoints is nil.
+// hookSlowPoint sleeps for the duration the test binary set for point, or
+// panics when that is the point it set. A no-op in the agentshield binary,
+// where neither is set.
 func hookSlowPoint(point string) {
+	if hookPanicPoint == point && point != "" {
+		panic("test crash at " + point)
+	}
 	if d := hookSlowPoints[point]; d > 0 {
 		time.Sleep(d)
 	}
@@ -625,14 +635,37 @@ func (b *hookBudget) answeredByWatchdog() bool {
 // (withholdIfTooSlow, #4818), and after it, the part of the record that grows
 // with the command, whether the answer may be late (markLate), so what
 // follows that check is the short part.
-func redactForRecord(event *logger.AuditEvent) logger.RedactedEvent {
+//
+// A crash in the redaction (the data-label scrubber can be what crashed the
+// evaluation, #4334) leaves a record without the text it could not scrub:
+// losing the record would end the hook in exit 2, a block nobody decided.
+func redactForRecord(event *logger.AuditEvent) (red logger.RedactedEvent) {
+	defer func() {
+		if recover() != nil {
+			red = withoutAgentText(event).RedactOnce()
+		}
+	}()
 	if activeBudget == nil {
 		return event.RedactOnce()
 	}
 	hookSlowPoint("before-redact")
-	red := activeBudget.withholdIfTooSlow(event, time.Since(hookProcessStart)).RedactOnce()
+	red = activeBudget.withholdIfTooSlow(event, time.Since(hookProcessStart)).RedactOnce()
 	hookSlowPoint("before-record")
 	return activeBudget.markLate(red, time.Since(hookProcessStart))
+}
+
+// withoutAgentText is event with no scrubber and none of the text one would
+// have scrubbed. The decision and the rule ids stay.
+func withoutAgentText(event *logger.AuditEvent) logger.AuditEvent {
+	const cause = "(cause withheld)"
+	w := logger.Withheld{Detail: "the redaction of this record panicked"}
+	if event.Error != "" {
+		w.Error = cause
+	}
+	if len(event.Reasons) > 0 {
+		w.Reasons = []string{"decided by the rules named here; the reason is withheld because the redaction of this record panicked"}
+	}
+	return event.WithScrubber(nil).WithAgentTextWithheld(w)
 }
 
 // budgetStage names the watchdog's failure at the fail-safe boundary.

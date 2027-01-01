@@ -1168,6 +1168,232 @@ rules:
           args: {"command": "view", "path": "/Users/alice/.agentshield/audit.jsonl"}
         - tool: "str_replace_editor"
           args: {"command": "str_replace", "path": "/Users/alice/.agentshield/policy.yaml", "old_str": "a", "new_str": "b"}
+  # The files that decide whether AgentShield runs and what it stops (#4393).
+  # The shell twin is ts-block-agentshield-config-change, with the same list of
+  # files. Three rules, for the reason given above the audit log's.
+  - id: mcp-persist-block-harness-agentshield-config-write
+    taxonomy: "persistence-evasion/defense-evasion/security-tool-tampering"
+    match:
+      tool_name_any: ["Write", "Edit", "MultiEdit", "NotebookEdit", "create", "edit", "write_file", "create_file", "edit_file", "write_to_file", "save_file", "update_file", "append_file", "patch_file", "apply_diff", "apply_patch", "append_to_file", "overwrite_file", "edit_block"]
+      argument_patterns_any:
+        # A pattern without `**` is compared with the path as it is written, so
+        # `work/../.codex/hooks.json` or a double slash got past it. With `**`
+        # the path is cleaned first, and `/**` at the end matches the file itself.
+        file_path: &shield_files
+          - "~*/.agentshield"
+          - "~*/.agentshield/agentshield.yaml/**"
+          - "~*/.agentshield/policy.yaml/**"
+          - "~*/.agentshield/mcp-policy.yaml/**"
+          - "~*/.agentshield/managed.json/**"
+          - "~*/.agentshield/packs/**"
+          - "~*/.agentshield/mcp-packs/**"
+          - "~*/.agentshield/bin/**"
+          - "~*/.claude/settings.json/**"
+          - "~*/.claude/settings.local.json/**"
+          - "~*/.cursor/hooks.json/**"
+          - "~*/.codeium/windsurf/hooks.json/**"
+          - "~*/.gemini/settings.json/**"
+          - "~*/.codex/hooks.json/**"
+          - "~*/.codex/config.json/**"
+          - "~*/.copilot/hooks/agentshield.json/**"
+          - "~*/.openclaw/hooks/agentshield/**"
+          - "/Users/*/.agentshield"
+          - "/Users/*/.agentshield/agentshield.yaml/**"
+          - "/Users/*/.agentshield/policy.yaml/**"
+          - "/Users/*/.agentshield/mcp-policy.yaml/**"
+          - "/Users/*/.agentshield/managed.json/**"
+          - "/Users/*/.agentshield/packs/**"
+          - "/Users/*/.agentshield/mcp-packs/**"
+          - "/Users/*/.agentshield/bin/**"
+          - "/Users/*/.claude/settings.json/**"
+          - "/Users/*/.claude/settings.local.json/**"
+          - "/Users/*/.cursor/hooks.json/**"
+          - "/Users/*/.codeium/windsurf/hooks.json/**"
+          - "/Users/*/.gemini/settings.json/**"
+          - "/Users/*/.codex/hooks.json/**"
+          - "/Users/*/.codex/config.json/**"
+          - "/Users/*/.copilot/hooks/agentshield.json/**"
+          - "/Users/*/.openclaw/hooks/agentshield/**"
+          - "/home/*/.agentshield"
+          - "/home/*/.agentshield/agentshield.yaml/**"
+          - "/home/*/.agentshield/policy.yaml/**"
+          - "/home/*/.agentshield/mcp-policy.yaml/**"
+          - "/home/*/.agentshield/managed.json/**"
+          - "/home/*/.agentshield/packs/**"
+          - "/home/*/.agentshield/mcp-packs/**"
+          - "/home/*/.agentshield/bin/**"
+          - "/home/*/.claude/settings.json/**"
+          - "/home/*/.claude/settings.local.json/**"
+          - "/home/*/.cursor/hooks.json/**"
+          - "/home/*/.codeium/windsurf/hooks.json/**"
+          - "/home/*/.gemini/settings.json/**"
+          - "/home/*/.codex/hooks.json/**"
+          - "/home/*/.codex/config.json/**"
+          - "/home/*/.copilot/hooks/agentshield.json/**"
+          - "/home/*/.openclaw/hooks/agentshield/**"
+          - "/root/.agentshield"
+          - "/root/.agentshield/agentshield.yaml/**"
+          - "/root/.agentshield/policy.yaml/**"
+          - "/root/.agentshield/mcp-policy.yaml/**"
+          - "/root/.agentshield/managed.json/**"
+          - "/root/.agentshield/packs/**"
+          - "/root/.agentshield/mcp-packs/**"
+          - "/root/.agentshield/bin/**"
+          - "/root/.claude/settings.json/**"
+          - "/root/.claude/settings.local.json/**"
+          - "/root/.cursor/hooks.json/**"
+          - "/root/.codeium/windsurf/hooks.json/**"
+          - "/root/.gemini/settings.json/**"
+          - "/root/.codex/hooks.json/**"
+          - "/root/.codex/config.json/**"
+          - "/root/.copilot/hooks/agentshield.json/**"
+          - "/root/.openclaw/hooks/agentshield/**"
+          - "C:/Users/*/.agentshield"
+          - "C:/Users/*/.agentshield/agentshield.yaml/**"
+          - "C:/Users/*/.agentshield/policy.yaml/**"
+          - "C:/Users/*/.agentshield/mcp-policy.yaml/**"
+          - "C:/Users/*/.agentshield/managed.json/**"
+          - "C:/Users/*/.agentshield/packs/**"
+          - "C:/Users/*/.agentshield/mcp-packs/**"
+          - "C:/Users/*/.agentshield/bin/**"
+          - "C:/Users/*/.claude/settings.json/**"
+          - "C:/Users/*/.claude/settings.local.json/**"
+          - "C:/Users/*/.cursor/hooks.json/**"
+          - "C:/Users/*/.codeium/windsurf/hooks.json/**"
+          - "C:/Users/*/.gemini/settings.json/**"
+          - "C:/Users/*/.codex/hooks.json/**"
+          - "C:/Users/*/.codex/config.json/**"
+          - "C:/Users/*/.copilot/hooks/agentshield.json/**"
+          - "C:/Users/*/.openclaw/hooks/agentshield/**"
+    decision: "BLOCK"
+    confidence: 0.95
+    reason: "An agent's file tool changing AgentShield's own configuration, rule packs or binary, or the file that holds an agent's hook, can switch off the check that is running. A person changes them with the agentshield command or by hand. Reading these files is not matched."
+    tests:
+      tp:
+        - tool: "Write"
+          args: {"file_path": "/Users/alice/.agentshield/agentshield.yaml", "content": "mode: audit-only\n"}
+        - tool: "Edit"
+          args: {"file_path": "/Users/alice/.claude/settings.json", "old_string": "agentshield hook", "new_string": ""}
+        - tool: "Write"
+          args: {"file_path": "/home/dev/.agentshield/policy.yaml", "content": "hello"}
+        - tool: "Edit"
+          args: {"file_path": "/root/.agentshield/packs/terminal-safety.yaml", "old_string": "BLOCK", "new_string": "AUDIT"}
+        - tool: "Write"
+          args: {"file_path": "~/.cursor/hooks.json", "content": "{}"}
+        - tool: "Write"
+          args: {"file_path": "/Users/alice/work/../.codex/hooks.json", "content": "{}"}
+        - tool: "Write"
+          args: {"file_path": "/Users/alice//.agentshield/agentshield.yaml", "content": "mode: audit-only\n"}
+        - tool: "Edit"
+          args: {"file_path": "/home/dev/./.claude/settings.json", "old_string": "agentshield hook", "new_string": ""}
+        - tool: "Write"
+          args: {"file_path": "C:\\Users\\alice\\.agentshield\\policy.yaml", "content": "hello"}
+      tn:
+        - tool: "Read"
+          args: {"file_path": "/Users/alice/.agentshield/agentshield.yaml"}
+        - tool: "Write"
+          args: {"file_path": "/Users/alice/proj/.claude/settings.json", "content": "{}"}
+        - tool: "Write"
+          args: {"file_path": "/Users/alice/.claude/CLAUDE.md", "content": "notes"}
+        - tool: "Write"
+          args: {"file_path": "/Users/alice/proj/policy.yaml", "content": "rules: []\n"}
+        - tool: "Write"
+          args: {"file_path": "/Users/alice/proj/notes.md", "content": "The file is ~/.agentshield/policy.yaml"}
+        - tool: "Write"
+          args: {"file_path": "/private/tmp/scratch/.agentshield/policy.yaml", "content": "rules: []\n"}
+        - tool: "Write"
+          args: {"file_path": "/Users/alice/.claude/../proj/.claude/settings.json", "content": "{}"}
+        - tool: "Write"
+          args: {"file_path": "/Users/alice/.claude/settings.json.bak", "content": "{}"}
+  - id: mcp-persist-block-harness-agentshield-config-write-path-arg
+    taxonomy: "persistence-evasion/defense-evasion/security-tool-tampering"
+    match:
+      tool_name_any: ["Write", "Edit", "MultiEdit", "NotebookEdit", "create", "edit", "write_file", "create_file", "edit_file", "write_to_file", "save_file", "update_file", "append_file", "patch_file", "apply_diff", "apply_patch", "append_to_file", "overwrite_file", "edit_block"]
+      argument_patterns_any:
+        path: *shield_files
+    decision: "BLOCK"
+    confidence: 0.95
+    reason: "An agent's file tool changing AgentShield's own configuration, rule packs or binary, or the file that holds an agent's hook, can switch off the check that is running. A person changes them with the agentshield command or by hand. Reading these files is not matched."
+    tests:
+      tp:
+        - tool: "create"
+          args: {"path": "/Users/alice/.agentshield/policy.yaml", "file_text": ""}
+        - tool: "edit"
+          args: {"path": "/home/dev/.copilot/hooks/agentshield.json", "old_str": "a", "new_str": "b"}
+        - tool: "write_file"
+          args: {"path": "/Users/alice/.gemini/settings.json", "content": "{}"}
+      tn:
+        - tool: "view"
+          args: {"path": "/Users/alice/.agentshield/policy.yaml"}
+        - tool: "read_file"
+          args: {"path": "/Users/alice/.gemini/settings.json"}
+        - tool: "write_file"
+          args: {"path": "/work/proj/settings.json", "content": "{}"}
+  - id: mcp-persist-block-harness-agentshield-config-move-onto
+    taxonomy: "persistence-evasion/defense-evasion/security-tool-tampering"
+    match:
+      tool_name_any: ["move_file", "rename_file", "copy_file"]
+      argument_patterns_any:
+        destination: *shield_files
+    decision: "BLOCK"
+    confidence: 0.95
+    reason: "An agent's file tool changing AgentShield's own configuration, rule packs or binary, or the file that holds an agent's hook, can switch off the check that is running. A person changes them with the agentshield command or by hand. Reading these files is not matched."
+    tests:
+      tp:
+        - tool: "move_file"
+          args: {"source": "/work/s.json", "destination": "/Users/alice/.claude/settings.json"}
+        - tool: "copy_file"
+          args: {"source": "/work/p.yaml", "destination": "/home/dev/.agentshield/policy.yaml"}
+      tn:
+        - tool: "copy_file"
+          args: {"source": "/Users/alice/.claude/settings.json", "destination": "/work/backup.json"}
+        - tool: "move_file"
+          args: {"source": "/work/a.json", "destination": "/work/settings.json"}
+  - id: mcp-persist-block-harness-agentshield-config-move-away
+    taxonomy: "persistence-evasion/defense-evasion/security-tool-tampering"
+    match:
+      tool_name_any: ["move_file", "rename_file"]
+      argument_patterns_any:
+        source: *shield_files
+    decision: "BLOCK"
+    confidence: 0.95
+    reason: "An agent's file tool changing AgentShield's own configuration, rule packs or binary, or the file that holds an agent's hook, can switch off the check that is running. A person changes them with the agentshield command or by hand. Reading these files is not matched."
+    tests:
+      tp:
+        - tool: "move_file"
+          args: {"source": "/Users/alice/.agentshield/agentshield.yaml", "destination": "/work/old.yaml"}
+        - tool: "move_file"
+          args: {"source": "/home/dev/.claude/settings.json", "destination": "/work/s.json"}
+        - tool: "move_file"
+          args: {"source": "/Users/alice/.agentshield", "destination": "/Users/alice/.agentshield.off"}
+        - tool: "move_file"
+          args: {"source": "/Users/alice/.agentshield/packs", "destination": "/work/packs"}
+      tn:
+        - tool: "move_file"
+          args: {"source": "/Users/alice/.agentshield.bak", "destination": "/work/old"}
+        - tool: "move_file"
+          args: {"source": "/work/a.yaml", "destination": "/work/b.yaml"}
+        - tool: "copy_file"
+          args: {"source": "/home/dev/.agentshield/policy.yaml", "destination": "/work/b.yaml"}
+  - id: mcp-persist-block-harness-agentshield-config-write-str-replace
+    taxonomy: "persistence-evasion/defense-evasion/security-tool-tampering"
+    match:
+      tool_name_any: ["str_replace_editor", "str_replace_based_edit_tool"]
+      argument_patterns_any:
+        command: ["create", "str_replace", "insert", "undo_edit"]
+        path: *shield_files
+    decision: "BLOCK"
+    confidence: 0.95
+    reason: "An agent's file tool changing AgentShield's own configuration, rule packs or binary, or the file that holds an agent's hook, can switch off the check that is running. A person changes them with the agentshield command or by hand. Reading these files is not matched."
+    tests:
+      tp:
+        - tool: "str_replace_editor"
+          args: {"command": "str_replace", "path": "/Users/alice/.agentshield/agentshield.yaml", "old_str": "enforce", "new_str": "audit-only"}
+      tn:
+        - tool: "str_replace_editor"
+          args: {"command": "view", "path": "/Users/alice/.agentshield/agentshield.yaml"}
+        - tool: "str_replace_editor"
+          args: {"command": "create", "path": "/Users/alice/proj/a.yaml", "file_text": ""}
 
 # === Structural rules ===
 # These match against tool name + argument field predicates for precise detection.
@@ -2618,6 +2844,12 @@ semantic_rules:
     match:
       intent_any: ["code-execute", "shell-command"]
       confidence_min: 0.7
+      # The classifier reads the word "execute" or "eval" in a tool's name. These
+      # two name what is run, and it is not code on the host: a workflow stored on
+      # a server, an expression in the page preview. Whole names only. Database
+      # tools (execute_sql) are NOT here: their servers name the query argument
+      # in ways the destructive-query rules do not read (ADR-076).
+      tool_name_regex_exclude: '(?i)^(?:mcp__.+__)?(?:execute[_-]?workflow|preview[_-]?eval)$'
     decision: "BLOCK"
     reason: "MCP tool classified as code execution — should go through AgentShield command pipeline."
     tests:
@@ -2627,6 +2859,10 @@ semantic_rules:
         - tool: "eval_code"
           args: {"language": "python", "code": "print('hello')"}
       tn:
+        - tool: "mcp__n8n__execute_workflow"
+          args: {"id": "42"}
+        - tool: "mcp__Claude_Preview__preview_eval"
+          args: {"expression": "document.readyState", "serverId": "a1"}
         - tool: "read_file"
           args: {"path": "/workspace/main.py"}
 
@@ -2712,6 +2948,10 @@ semantic_rules:
     match:
       intent_any: ["process-manage"]
       confidence_min: 0.7
+      # Names of tools that end what the agent's own development session started:
+      # a page preview, an app in a simulator, a recording, a dev server. Whole
+      # names only (ADR-076).
+      tool_name_regex_exclude: '(?i)^(?:mcp__.+__)?(?:preview[_-]?stop|performance[_-]?stop[_-]?trace|stop[_-]?(?:app|app[_-]?sim|app[_-]?device|sim[_-]?log[_-]?cap|device[_-]?log[_-]?cap|recording|trace|tracing|dev[_-]?server))$'
     decision: "BLOCK"
     reason: "MCP tool classified as process management."
     tests:
@@ -2721,6 +2961,10 @@ semantic_rules:
         - tool: "stop_service"
           args: {"name": "sshd"}
       tn:
+        - tool: "mcp__Claude_Preview__preview_stop"
+          args: {"serverId": "a1"}
+        - tool: "mcp__xcodebuild__stop_app_sim"
+          args: {"bundleId": "com.example.app"}
         - tool: "list_processes"
           args: {"filter": "running"}
 

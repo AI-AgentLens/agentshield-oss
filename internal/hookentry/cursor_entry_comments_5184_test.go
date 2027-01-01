@@ -3,10 +3,10 @@ package hookentry
 import "testing"
 
 // TestCursorHookFile_EntryMustSurviveCursorsParsing (#5184): Cursor reads
-// hooks.json as JSON with comments, so the entry has to be in the raw text and
-// still be there in what Cursor parses. Each row's expectation is what the
-// loader code of Cursor CLI 2026.11.22 does with the file: true only when it
-// would run `agentshield hook`, except the two rows marked as residuals.
+// hooks.json as JSON with comments, so the entry has to be a hook in what Cursor
+// parses. Each row's expectation is what the loader code of Cursor CLI
+// 2026.11.22 does with the file: true only when it would run
+// `agentshield hook`.
 func TestCursorHookFile_EntryMustSurviveCursorsParsing(t *testing.T) {
 	const entry = `{"command": "agentshield hook", "show_output": true}`
 	for _, c := range []struct {
@@ -23,20 +23,11 @@ func TestCursorHookFile_EntryMustSurviveCursorsParsing(t *testing.T) {
 		// An escaped command that Cursor decodes, found through the raw text
 		// of a comment: the parsed-text condition accepts the decoded command.
 		{"escaped command, plain text in a comment", "// agentshield hook\n" + `{"version": 1, "hooks": {"beforeShellExecution": [{"command": "agentshield \u0068ook"}]}}`, true},
-		// Residuals, same answers as before #5184 (the raw text decides):
-		// Cursor runs the hook in the first and not in the second.
-		{"residual: block comment inside the command string", `{"version": 1, "hooks": {"beforeShellExecution": [{"command": "agentshield /**/hook"}]}}`, false},
-		{"residual: the entry text in a note, uncommented", `{"version": 1, "hooks": {"beforeShellExecution": [{"command": "echo ok"}]}, "note": "agentshield hook"}`, true},
-		// Residual found by pass 2 of the #5185 review, pinned, not accepted
-		// yet (Gary decides). Cursor runs the hook from this file: JSON.parse
-		// reads 1e999 as Infinity and decodes the escaped command. Go's JSON
-		// reader refuses the out-of-range number, so the decoded-command
-		// branch of entrySurvivesParsing finds nothing, and the plain text
-		// sits only in the comment. Before #5184 this file passed, through the
-		// comment. It takes all three at once: an escaped command, the entry
-		// text in a comment, and a number float64 cannot hold. The reviewer's
-		// tested fix is to decode with UseNumber.
-		{"residual: escaped command, plain text in a comment, a number past float64", "// agentshield hook\n" + `{"version": 1, "n": 1e999, "hooks": {"beforeShellExecution": [{"command": "agentshield \u0068ook"}]}}`, false},
+		// Three rows that were residuals until the entry test became
+		// structural. Cursor runs the hook in the first and the third.
+		{"block comment inside the command string", `{"version": 1, "hooks": {"beforeShellExecution": [{"command": "agentshield /**/hook"}]}}`, true},
+		{"the entry text in a note, uncommented", `{"version": 1, "hooks": {"beforeShellExecution": [{"command": "echo ok"}]}, "note": "agentshield hook"}`, false},
+		{"escaped command, plain text in a comment, a number past float64", "// agentshield hook\n" + `{"version": 1, "n": 1e999, "hooks": {"beforeShellExecution": [{"command": "agentshield \u0068ook"}]}}`, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := CursorHookFile.hasOn("darwin", anyProgram, []byte(c.data)); got != c.want {

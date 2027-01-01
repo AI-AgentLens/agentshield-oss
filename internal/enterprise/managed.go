@@ -315,8 +315,8 @@ const brewPrefixWord = `(?:` +
 // brewWrappers are the commands and keywords after which the next word, or a
 // later one, runs as a command.
 const brewWrappers = `sudo|doas|su-exec|gosu|runuser|env|command|builtin|exec|eval|` +
-	`nohup|setsid|time|nice|ionice|timeout|gtimeout|caffeinate|taskpolicy|arch|` +
-	`xargs|find|parallel|watch|entr|flock|stdbuf|unbuffer|rlwrap|script|chronic|` +
+	`g?nohup|setsid|time|g?nice|ionice|g?timeout|caffeinate|taskpolicy|arch|` +
+	`xargs|find|parallel|watch|entr|flock|g?stdbuf|unbuffer|rlwrap|script|chronic|` +
 	`noglob|nocorrect|sandbox-exec|launchctl|screen|chroot|unshare|nsenter|firejail|` +
 	`proxychains4?|torsocks|faketime|strace|ltrace|dtruss|valgrind|tini|dumb-init|ssh|` +
 	`uvx?|poetry|pdm|pipx|bundle|npx|bunx|pnpm|yarn|mise|asdf|direnv|nix|devbox|` +
@@ -967,6 +967,11 @@ func MatchSelfProtectCommand(cmd string) (ruleID string, matched bool) {
 // (#4778, Gary 2026-11-04: past the chain bound, every managed host BLOCKs).
 // No rule matched: the command was not parsed, so it names no taxonomy node.
 const ChainTooLongRuleID = "enterprise-chain-too-long"
+
+// FailClosedRuleID is the rule id of the BLOCK fail_closed makes of a call
+// that could not be evaluated: the hook's (failSafeVerdict in internal/cli)
+// and shield-server's (refuse). No rule matched, so it names no taxonomy node.
+const FailClosedRuleID = "enterprise-fail-closed"
 
 // MatchSelfProtectRawText reports whether the command AS WRITTEN matches a
 // self-protection rule: each rule's pattern and exclusion on the raw text,

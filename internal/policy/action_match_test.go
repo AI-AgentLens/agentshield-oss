@@ -168,6 +168,83 @@ var actionConformance = map[string][]actionRow{
 		{`{executable: tool, args_regex: ['a.c'], pipe_to: [bash]}`, `tool abc | cat`, false},
 	},
 
+	"redirects_to": {
+		{`{redirects_to: ['/x/f']}`, `echo a > /x/f`, true},
+		{`{redirects_to: ['/x/f']}`, `echo a >> /x/f`, true},
+		{`{redirects_to: ['/x/f']}`, `echo a >| /x/f`, true},
+		{`{redirects_to: ['/x/f']}`, `ls &> /x/f`, true},
+		{`{redirects_to: ['/x/f']}`, `ls &>> /x/f`, true},
+		{`{redirects_to: ['/x/f']}`, `ls >& /x/f`, true},
+		{`{redirects_to: ['/x/f']}`, `ls 2> /x/f`, true},
+		{`{redirects_to: ['/x/f']}`, `cat <> /x/f`, true},
+		{`{redirects_to: ['/x/f']}`, `> /x/f`, true},
+		{`{redirects_to: ['/x/f']}`, `: > /x/f`, true},
+		{`{redirects_to: ['/x/f']}`, `{ a; b; } > /x/f`, true},
+		{`{redirects_to: ['/x/f']}`, `for i in 1 2; do a; done > /x/f`, true},
+		{`{redirects_to: ['/x/f']}`, `bash -c 'echo a > /x/f'`, true},
+		{`{redirects_to: ['/x/f']}`, `echo $(a > /x/f)`, true},
+		{`{redirects_to: ['/x/f']}`, `ls && a > /x/f`, true},
+		{`{redirects_to: ['/x/f']}`, `echo a > '/x/f'`, true},
+		{`{redirects_to: ['/x/f']}`, `echo a > /x/y/../f`, true},
+		{`{redirects_to: ['/x/f']}`, `F=/x/f; echo a > $F`, true},
+		{`{redirects_to: ['/x/f']}`, `cat < /x/f`, false},
+		{`{redirects_to: ['/x/f']}`, `cat /x/f`, false},
+		{`{redirects_to: ['/x/f']}`, `tool /x/f`, false},
+		{`{redirects_to: ['/x/f']}`, `echo 'a > /x/f'`, false},
+		{`{redirects_to: ['/x/f']}`, `echo a > /x/ff`, false},
+		{`{redirects_to: ['/x/f']}`, `ls 2>&1`, false},
+		{`{redirects_to: ['/x/f']}`, "cat <<'E' > /x/g\na > /x/f\nE", false},
+		{`{redirects_to: ['1', '&1', '-']}`, `ls >&1`, false},
+		{`{redirects_to: ['1', '&1', '-']}`, `ls 2>&-`, false},
+		{`{executable: tool, redirects_to: ['/x/f']}`, `tool a > /x/f`, true},
+		{`{executable: tool, redirects_to: ['/x/f']}`, `echo a > /x/f`, false},
+		{`{executable: tool, redirects_to: ['/x/f']}`, `tool a; echo b > /x/f`, false},
+		{`{executable: tool, redirects_to: ['/x/f']}`, `{ tool a; } > /x/f`, false},
+		{`{executable: tool, redirects_to: ['/x/f']}`, `tool a`, false},
+	},
+
+	// A relative path counts from the folder a `cd` before it moved to.
+	"cd": {
+		{`{redirects_to: ['/x/f']}`, `cd /x && echo a > f`, true},
+		{`{redirects_to: ['/x/f']}`, `cd /x; echo a > ./f`, true},
+		{`{redirects_to: ['/x/f']}`, `cd /x/y && echo a > ../f`, true},
+		{`{redirects_to: ['/x/f']}`, `cd / && cd x && echo a > f`, true},
+		{`{redirects_to: ['/x/f']}`, `pushd /x && echo a > f`, true},
+		{`{redirects_to: ['/x/f']}`, `cd -P /x && echo a > f`, true},
+		{`{redirects_to: ['/x/f']}`, `cd /x && { a; b; } > f`, true},
+		{`{redirects_to: ['/x/f']}`, `cd /x && bash -c 'echo a > f'`, true},
+		{`{redirects_to: ['/x/f']}`, `bash -c 'cd /x; echo a > f'`, true},
+		{`{redirects_to: ['/x/f']}`, `echo a > f`, false},
+		{`{redirects_to: ['/x/f']}`, `cd /x && cd /y && echo a > f`, false},
+		{`{redirects_to: ['/x/f']}`, `cd /x && cd "$D" && echo a > f`, false},
+		{`{redirects_to: ['/x/f']}`, `cd /x && cd - && echo a > f`, false},
+		{`{redirects_to: ['/x/f']}`, `echo a > f && cd /x`, false},
+		{`{redirects_to: ['/x/f']}`, `cd /x && echo a > /f`, false},
+		{`{redirects_to: ['/x/f']}`, `cd /x && cat f`, false},
+		{`{redirects_to: ['/x/f']}`, `(cd /x && echo a > f)`, true},
+		{`{redirects_to: ['/x/f']}`, `cd /x && (echo a > f)`, true},
+		{`{redirects_to: ['/x/f']}`, `cd /x && (cd /y; ls); echo a > f`, true},
+		{`{redirects_to: ['/x/f']}`, `(cd /x; bash -c 'echo a > f')`, true},
+		{`{redirects_to: ['/x/f']}`, `(cd /x; > f)`, true},
+		{`{redirects_to: ['/x/f']}`, `(cd /x; (> f))`, true},
+		{`{redirects_to: ['/x/f']}`, `(cd /x; { a; b; } > f)`, true},
+		{`{redirects_to: ['/x/f']}`, `pushd /x && pushd /y && popd && echo a > f`, true},
+		{`{redirects_to: ['/x/f']}`, `cd /x && (pushd /y; popd; echo a > f)`, true},
+		{`{redirects_to: ['/x/f']}`, `(cd /x && ls); echo a > f`, false},
+		{`{redirects_to: ['/x/f']}`, `(cd /x && ls) > f`, false},
+		{`{redirects_to: ['/x/f']}`, `(cd /x; ls); bash -c 'echo a > f'`, false},
+		{`{redirects_to: ['/x/f']}`, `((cd /x; ls); echo a > f)`, false},
+		{`{redirects_to: ['/x/f']}`, `pushd /x && popd && echo a > f`, false},
+		{`{redirects_to: ['/x/f']}`, `cd /x && popd && echo a > f`, false},
+		{`{redirects_to: ['/x/f']}`, `pushd /x && (popd; echo a > f)`, false},
+		{`{executable: tool, args_regex: ['/x/f']}`, `cd /x && tool f`, true},
+		{`{executable: tool, args_regex: ['/x/f']}`, `cd /x && tool --opt=f`, true},
+		{`{executable: tool, args_regex: ['/x/f']}`, `cd /x && tool g`, false},
+		{`{executable: tool, args_regex: ['/x/f']}`, `cd /y && tool f`, false},
+		{`{executable: tool, args_at: {-1: '/x/f'}}`, `cd /x && tool a f`, true},
+		{`{executable: tool, args_at: {-1: '/x/f'}}`, `cd /x && tool f a`, false},
+	},
+
 	"args_at": {
 		{`{executable: tool, args_at: {1: a, 2: b}}`, `tool a b`, true},
 		{`{executable: tool, args_at: {1: a, 2: b}}`, `tool a b c`, true},
@@ -700,7 +777,7 @@ func TestActionRule_InertOnOlderBinaries(t *testing.T) {
 	shapes := map[string]string{
 		"map":       body,
 		"list":      `[` + body + `, {executable: ls}]`,
-		"later key": `[{executable: ls}, {redirects_to: ['.*']}]`,
+		"later key": `[{executable: ls}, {assigns: ['.*']}]`,
 		"scalar":    `chmod`,
 		"null":      ``,
 	}
@@ -745,7 +822,7 @@ var actionOffRows = []actionOff{
 	{"a glob that does not parse", `{executable: tool, args_any: ['x', 'a[']}`, `{executable: tool, args_any: ['x']}`, "tool x", "args_any"},
 	{"a subcommand that decodes to nothing", `{executable: git, subcommand: !!binary "\n"}`, `{executable: git, subcommand: push}`, "git push", "subcommand"},
 	{"a list item that decodes to nothing", `{executable: tool, flags_none: [!!binary "\n"]}`, `{executable: tool, flags_none: [y]}`, "tool x", "flags_none"},
-	{"a key of a later step", `{executable: tool, redirects_to: ['/x']}`, `{executable: tool}`, "tool x", "redirects_to"},
+	{"a key of a later step", `{executable: tool, assigns: ['/x']}`, `{executable: tool}`, "tool x", "assigns"},
 	{"a misspelt key", `{executable: tool, arg_regex: ['z']}`, `{executable: tool}`, "tool x", "arg_regex"},
 	{"in the second block", `[{executable: tool}, {executable: ls, assigns: ['A=.*']}]`, `[{executable: tool}, {executable: ls}]`, "tool x", "assigns"},
 	{"in the first block", `[{executable: ls, assigns: ['A=.*']}, {executable: tool}]`, `[{executable: ls}, {executable: tool}]`, "tool x", "assigns"},
@@ -858,7 +935,7 @@ func TestActionRule_UnknownKeySwitchesTheRuleOff(t *testing.T) {
 		})
 	}
 	t.Run("a disabled rule does not warn", func(t *testing.T) {
-		pol := actionPolicy(t, actionRule("r", `{executable: tool, redirects_to: ['/x']}`))
+		pol := actionPolicy(t, actionRule("r", `{executable: tool, assigns: ['/x']}`))
 		pol.DisableRules = []string{"r"}
 		if w := pol.ConfigWarnings(); len(w) > 0 {
 			t.Errorf("warned about a rule the user switched off: %v", w)
@@ -964,8 +1041,8 @@ func TestActionRule_SurvivesARewrite(t *testing.T) {
 		}
 		return &pol
 	}
-	off := rewrite(t, "rules:\n"+actionRule("r", `{executable: tool, redirects_to: ['/x']}`))
-	if w := off.ConfigWarnings(); len(w) != 1 || !strings.Contains(w[0], "redirects_to") {
+	off := rewrite(t, "rules:\n"+actionRule("r", `{executable: tool, assigns: ['/x']}`))
+	if w := off.ConfigWarnings(); len(w) != 1 || !strings.Contains(w[0], "assigns") {
 		t.Errorf("the unknown key is gone after a rewrite: warnings %v", w)
 	}
 	if fires(actionEngine(t, off), "r", "tool x") {
@@ -1013,7 +1090,7 @@ func TestShippedActionRules_Valid(t *testing.T) {
 
 	t.Run("control: a broken rule is reported", func(t *testing.T) {
 		pol := actionPolicy(t, actionRule("good", `{executable: tool}`)+
-			actionRule("unknown", `{executable: tool, redirects_to: ['x']}`)+
+			actionRule("unknown", `{executable: tool, assigns: ['x']}`)+
 			actionRule("pattern", `{executable: tool, args_regex: ['(']}`)+
 			strings.Replace(actionRule("allows", `{executable: tool}`), "BLOCK", "ALLOW", 1))
 		off, count := actionRulesOff(pol)

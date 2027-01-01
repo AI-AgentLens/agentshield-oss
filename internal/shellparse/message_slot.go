@@ -182,7 +182,8 @@ var (
 	// plainRefused: names a plain command may not have, because they run
 	// text, read a program from a file or stdin, or run their arguments as
 	// a command. The plain-word alphabet already keeps inline programs out;
-	// this list is the second layer.
+	// this list is the second layer. ExecWrappers is asked beside it, so a
+	// wrapper added there is refused here too (#5703).
 	plainRefused = map[string]bool{
 		// shells
 		"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "mksh": true,
@@ -233,7 +234,7 @@ func classifyLineCall(src string, st *syntax.Stmt, call *syntax.CallExpr) lineCa
 	if navigationCommands[name] {
 		return lineCallNavigation
 	}
-	if !bareCommandRe.MatchString(name) || pureCommands[name] || plainRefused[name] {
+	if !bareCommandRe.MatchString(name) || pureCommands[name] || plainRefused[name] || ExecWrappers[name] {
 		return lineCallRejected
 	}
 	if _, interp := codeInterpreters[name]; interp {
